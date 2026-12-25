@@ -1,0 +1,70 @@
+namespace bloodtest;
+
+/// How long things take, in seconds, for machines that share the work. It is in Git, so that all of
+/// them divide it in the same way.
+pub const TIMES_FILE: str = "bloodtest.times"
+const TIMES_HEAD: str = "bloodtest times 1"
+
+pub fn times_text(units: Vec<Unit>, ms: Map<str, u64>) -> str {
+    let out = "$TIMES_HEAD\n"
+    let sorted = [u.key.clone() for u in units if ms.contains(u.key)]
+    sorted.sort()
+    for k in sorted { out.push("${std.num.max(1, ((ms.get(k) ?? 0) + 500) / 1000)}\t${enc(k)}\n") }
+    out
+}
+
+pub fn parse_times(text: str) -> Map<str, u64> {
+    let out: Map<str, u64> = Map.new()
+    let lines = text.lines()
+    if lines.len() == 0 || lines[0] != TIMES_HEAD { return out }
+    for l in lines {
+        let p = l.split("\t")
+        if p.len() == 2 { out.insert(dec(p[1]), std.num.parse_u64(p[0]) ?? continue) }
+    }
+    out
+}
+
+/// One of several machines: the first is 1.
+@derive(Copy)
+pub struct Shard { pub at: u64, pub of: u64 }
+
+pub fn Shard.parse(s: str) -> Option<Shard> {
+    let p = s.split("/")
+    if p.len() != 2 { return .None }
+    let at = std.num.parse_u64(p[0]) ?? return .None
+    let of = std.num.parse_u64(p[1]) ?? return .None
+    if at == 0 || at > of { .None } else { .Some(Shard { at, of }) }
+}
+
+/// The machine of each unit, counted from 1. It depends on nothing but the units, their kinds and the
+/// times in Git, never on what a machine knows of earlier runs: two that disagreed would both leave
+/// something to the other. Each kind is divided by itself, as `--only` may leave out the others.
+pub fn divided(units: Vec<Unit>, kinds: Vec<Kind>, times: Map<str, u64>, of: u64) -> Vec<u64> {
+    let known: Vec<u64> = []
+    for u in units { if times.lookup(u.key) is .Some(t) { known.push(t) } }
+    known.sort_u64()
+    let usual = if known.is_empty() { 1 } else { known[known.len() / 2] }
+    let out: Vec<u64> = Vec.filled(units.len(), 1)
+    let first: u64 = 0
+    for kind in [Kind.Unit, Kind.Integration, Kind.Proof, Kind.E2e] {
+        let all: Vec<(u64, str, u64)> = []
+        for i in 0..units.len() { if kinds[i] == kind { all.push((times.get(units[i].key) ?? usual, units[i].key.clone(), i)) } }
+        // The longest first, each to the machine that has the least so far.
+        all.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { b.0.cmp(a.0) } }
+        let load: Vec<u64> = Vec.filled(of, 0)
+        for x in all {
+            let least = first % of
+            for k in 0..of { if load[k] < load[least] { least = k } }
+            load[least] += x.0
+            out[x.2] = least + 1
+        }
+        first += all.len()
+    }
+    out
+}
+
+/// A span of time as a person says it.
+pub fn span(ms: u64) -> str {
+    let s = (ms + 500) / 1000
+    if ms < 1000 { "less than 1 s" } else if s < 120 { "$s s" } else { "${(s + 30) / 60} min" }
+}

@@ -33,9 +33,31 @@ test "lean: a hole in a proof is a failure" {
     assert read_verdict([u.clone()], b, 1, "", "error: Top/Base.lean:1:8: unsolved goals", Map.new()).failed == [0]
 }
 
-test "blood says which tests failed, with or without a namespace" {
-    let said = "query-v2 test scope=local\na.bad: one (depth 0, Direct) native\n  fail cases=1: x\nok (depth 0, Direct) unprepared\nrefused c: incomplete reach: [check] x\nrefused ok: [check] rejected\n"
-    assert blood_failures(said) == ["a.bad: one", "ok"]
-    assert blood_failures("refused request: [load] rejected syntax_error").is_empty()
-    assert declares("test \"bad: one\" {}", "a.bad: one") && !declares("test \"bad: one two\" {}", "a.bad: one")
+test "blood: too late is not wrong" {
+    assert blood_late("a.b (depth 0, Direct) native\n  timeout cases=1: case timed out after 3000 ms\n")
+    assert !blood_late("  timeout cases=1: x\n  fail cases=1: y\n") && !blood_late("ok\n")
+}
+
+test "blood: as many at once as there are cores and memory for" {
+    assert blood_width(28, 18, .Some(30000000000), 0) == 9
+    assert blood_width(28, 18, .Some(4000000000), 0) == 3
+    assert blood_width(28, 18, .Some(5), 0) == 1
+    assert blood_width(3, 18, .None, 0) == 3 && blood_width(28, 18, .None, 2) == 2
+}
+
+test "vm_stat says what is free" {
+    assert vm_free("Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:      10.\nPages active:   99.\nPages inactive:  5.\n") == .Some(245760)
+}
+
+test "a shard is the same for all who divide, and none is left out" {
+    let units: Vec<Unit> = [cargo_unit("a"), cargo_unit("b"), cargo_unit("c"), cargo_unit("d")]
+    let kinds: Vec<Kind> = [.Unit, .Unit, .Unit, .Unit]
+    let times: Map<str, u64> = Map.new()
+    times.insert("c", 9)
+    times.insert("a", 3)
+    times.insert("b", 3)
+    times.insert("d", 3)
+    assert divided(units, kinds, times, 2) == [2, 2, 1, 2]
+    assert Shard.parse("3/2").is_none() && Shard.parse("0/2").is_none() && Shard.parse("2/2").is_some()
+    assert parse_times(times_text(units, times)).len() == 4
 }

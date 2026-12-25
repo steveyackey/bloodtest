@@ -34,6 +34,8 @@ pub struct Unit {
     pub target: str
     /// What a person calls it.
     pub name: str
+    /// Which part of a large package it is, such as ` (1 of 2)`.
+    pub part: str = ""
     pub node: u64
 }
 
@@ -1381,12 +1383,30 @@ fn packs(nodes: Vec<Node>, man: Map<str, str>, lang: Lang, manifest: str, runner
         // Blood is told a folder, from the workspace's.
         let base = nearest(k.dir, spaces) ?? k.dir.clone()
         let target = if k.dir == base { "." } else { below(k.dir, base) }
-        let u = p.unit(runner, base, target, if k.dir.is_empty() { "." } else { k.dir.clone() }, lang)
-        p.graph.link(u, lib)
-        for t in for_tests { p.graph.link(u, t) }
-        for i in files { p.graph.link(u, i) }
+        let name = if k.dir.is_empty() { "." } else { k.dir.clone() }
+        // A large package runs in parts, side by side, and only those that failed run again.
+        let with_tests = [below(nodes[i].path, base) for i in files if nodes[i].facts.tests]
+        let parts = std.num.min(MOST_PARTS, (with_tests.len() + PART_FILES - 1) / PART_FILES)
+        for part in 0..parts {
+            let u = p.unit(runner, base, target, name, lang)
+            let n = p.units.len() - 1
+            if parts > 1 {
+                let size = (with_tests.len() + parts - 1) / parts
+                p.units[n].part = " (${part + 1} of $parts)"
+                p.units[n].key.push(p.units[n].part)
+                p.units[n].target = std.text.join(with_tests.slice(part * size, std.num.min(with_tests.len(), (part + 1) * size)), "|")
+            }
+            if part > 0 { continue }
+            p.graph.link(u, lib)
+            for t in for_tests { p.graph.link(u, t) }
+            for i in files { p.graph.link(u, i) }
+        }
     }
 }
+
+/// How many files with tests of a Blood package run together, and in how many parts it runs at most.
+const PART_FILES: u64 = 60
+const MOST_PARTS: u64 = 4
 
 fn Plan.unit(mut p: Plan, runner: Runner, dir: str, target: str, name: str, lang: Lang) -> u64 {
     let key = "${runner.tag()} $name"

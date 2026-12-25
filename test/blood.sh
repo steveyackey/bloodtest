@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# Packages of Blood side by side, each with a store of its own; what an ended run leaves behind;
+# limits, parts, and the tool's version. usage: test/blood.sh [path/to/bloodtest]
+set -uo pipefail
+here=$(cd "$(dirname "$0")/.." && pwd)
+bt=$(cd "$(dirname "${1:-$here/build/bloodtest}")" && pwd)/$(basename "${1:-bloodtest}")
+work=$(mktemp -d "${TMPDIR:-/tmp}/bloodtest-blood.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+unset CI BLOOD_DB BLOOD_JOBS BLOOD_TEST_TIMEOUT_MS
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+bad=0
+ok() { echo "ok    $1"; }
+no() { echo "WRONG $1"; sed 's/^/      /' "$work/out" | tail -${2:-25}; bad=1; }
+has() { if grep -qE -- "$2" "$work/out"; then ok "$1"; else no "$1"; fi; }
+hasnt() { if grep -qE -- "$2" "$work/out"; then no "$1"; else ok "$1"; fi; }
+run() { "$bt" "$@" >"$work/out" 2>&1; }
+loops() { pgrep -f '/\.k2-cohort\.|\.blood-tmp-|--internal-arm64-test-worker' | wc -l | tr -d ' '; }
+
+mkdir "$work/repo" && cd "$work/repo" || exit 1
+git init -q
+printf 'Workspace {\n    members: ["swap", "calm", "more"]\n}\n' >workspace.blood
+for p in swap calm more; do mkdir $p; printf 'Package {\n    name: "%s"\n}\n' $p >$p/package.blood; done
+cat >swap/lib.blood <<'E'
+namespace swap;
+
+const A: u32 = 10
+const B: u32 = 3
+fn g(a: u32, b: u32) -> u32 { if a > b { a - b - b } else { a + b + b } }
+pub fn f() -> u32 { g(A, B) }
+E
+printf 'namespace swap;\n\ntest "f is four" { assert f() == 4 }\n' >swap/lib_tests.blood
+printf 'namespace calm;\n\npub fn one() -> u32 { 1 }\n' >calm/lib.blood
+printf 'namespace calm;\n\ntest "one" { assert one() == 1 }\n' >calm/calm_tests.blood
+printf 'namespace more;\n\npub fn two() -> u32 { 2 }\n' >more/lib.blood
+printf 'namespace more;\n\ntest "two is two" { assert two() == 2 }\n' >more/more_tests.blood
+sed -i.bak 's/"one"/"one is one"/' calm/calm_tests.blood && rm calm/*.bak
+git add -A && git commit -qm start
+
+run; has "three packages pass, each by itself" '3 passed, 0 failed'
+hasnt "a pass from nothing is for all" 'counts in this checkout only'
+if [ "$(ls .bloodtest/blood | wc -l | tr -d ' ')" = 3 ]; then ok "each has a store"; else no "each has a store"; fi
+run; has "then nothing runs" '0 to run, 3 unchanged'
+git worktree add -q ../other && (cd ../other && "$bt" >"$work/out" 2>&1); has "nor in another worktree" '0 to run, 3 unchanged'
+
+sed -i.bak 's/{ 1 }/{ 2 - 1 }/' calm/lib.blood && rm calm/*.bak
+run; has "an edit runs one package" '1 to run, 2 unchanged'
+has "a pass on a warm store is for this checkout" '1 passed with what Blood had kept'
+run; has "where it counts" '0 to run'
+cp calm/lib.blood ../other/calm/
+(cd ../other && "$bt" list >"$work/out" 2>&1); has "in another worktree it does not" '1 to run'
+CI=1 "$bt" list >"$work/out" 2>&1; has "nor in CI" 'passed only with what Blood had kept'
+run --fresh; has "--fresh runs it from nothing" '1 passed, 0 failed, 2 unchanged'
+hasnt "and then it is for all" 'counts in this checkout only'
+(cd ../other && "$bt" list >"$work/out" 2>&1); has "also in the other worktree" '0 to run'
+
+sed -i.bak 's/g(A, B)/g(B, A)/' swap/lib.blood && rm swap/*.bak
+run --fresh; has "arguments that changed places fail from nothing" 'failed: blood test swap'
+said=$(sed -n 's/^all it said is in //p' "$work/out" | head -1)
+if [ -s "$said" ] && grep -q 'fail cases' "$said"; then ok "what it said is kept"; else no "what it said is kept"; fi
+git checkout -q swap calm
+
+run nothing 2>/dev/null; has "a path that is not there" 'no such file or folder'
+mkdir docs && echo hi >docs/a.md
+run docs; code=$?
+if [ $code = 2 ]; then has "a path without tests is an error" 'no tests at docs'; else no "a path without tests is an error ($code)"; fi
+
+# Tests that go on for ever.
+before=$(loops)
+cat >calm/loop_tests.blood <<'E'
+namespace calm;
+
+test "goes on" {
+    let n: u64 = 0
+    loop {
+        if n == 18446744073709551615 { break }
+        n = (n + 1) % 1000
+    }
+    assert n == 3
+}
+E
+run --timeout 4; has "too long is said to be so" 'timed out: blood test calm'
+has "and counted" '1 failed \(1 timed out\)'
+run list --json; if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert [r["path"] for r in d["run"]]==["calm"] and d["unchanged"]==2' "$work/out"; then ok "list --json"; else no "list --json"; fi
+run list --summary; has "list --summary" '^blood test: 1 to run, about'
+waits() { for _ in $(seq 100); do [ "$(loops)" -gt "$before" ] && return; sleep 0.2; done; echo "      no test program was seen"; bad=1; }
+ends() { for _ in $(seq 50); do [ "$(loops)" -le "$before" ] && { ok "$1"; return; }; sleep 0.2; done; no "$1"; }
+"$bt" --timeout 100 >"$work/out" 2>&1 & pid=$!
+waits; kill -INT $pid; wait $pid; code=$?
+if [ $code = 130 ]; then ok "ends when interrupted"; else no "ends when interrupted ($code)"; fi
+ends "and leaves no test program behind"
+"$bt" --timeout 100 >"$work/out" 2>&1 & pid=$!
+waits; kill -KILL $pid; wait $pid 2>/dev/null
+rm calm/loop_tests.blood
+run; has "after one that was killed, the next run works" '0 failed'
+ends "and ends what that one had left"
+"$bt" list >"$work/out" 2>&1; has "all is well again" '0 to run'
+
+# A tool that a signal ends has said nothing about the tests.
+mkdir "$work/bin"
+real=$(command -v blood)
+printf '#!/bin/sh\n[ "$1" = test ] && [ -e "%s/deadly" ] && kill -9 $$\n[ "$1" = --version ] && [ -e "%s/newer" ] && { echo "blood 9.9.9"; exit; }\nexec "%s" "$@"\n' "$work" "$work" "$real" >"$work/bin/blood"
+chmod +x "$work/bin/blood"
+export PATH="$work/bin:$PATH"
+run; has "the same version elsewhere changes nothing" '0 to run'
+echo '// new' >>more/lib.blood; echo 'pub fn three() -> u32 { 3 }' >>more/lib.blood
+touch "$work/deadly"; run; code=$?
+has "a signal is no verdict" 'ended by signal 9, which is no verdict: mostly the system'
+if [ $code = 1 ]; then has "but no success either" 'no result: blood test more'; else no "but no success either ($code)"; fi
+rm "$work/deadly"; run; has "and it runs again" '1 passed, 0 failed'
+touch "$work/newer" "$work/bin/blood"; run list; has "a new version runs all" '3 to run'
+has "and says so" 'version of blood'
+rm "$work/newer"; touch "$work/bin/blood"
+
+# A large package in parts, and a run for two machines.
+mkdir big; printf 'Package {\n    name: "big"\n}\n' >big/package.blood
+sed -i.bak 's/"more"/"more", "big"/' workspace.blood && rm ./*.bak
+for i in $(seq 70); do printf 'namespace big;\n\ntest "number %s" { assert "%s".len() > 0 }\n' $i $i >big/n${i}_tests.blood; done
+run big; has "a large package runs in parts" 'big \(2 of 2\): passed'
+sum=$(sed -n 's/.*picked=\([0-9]*\).*/\1/p' .bloodtest/said/* 2>/dev/null | paste -sd+ - | bc 2>/dev/null)
+sed -i.bak 's/len() > 0/len() > 7/' big/n1_tests.blood && rm big/*.bak
+run big; has "of which only one has failed" '1 passed, 1 failed'
+run big; has "and only that one runs again" '^1 to run'
+run times; has "times are written" 'bloodtest.times is written'
+"$bt" list --all --shard 1/2 >"$work/one" 2>&1; "$bt" list --all --shard 2/2 >"$work/two" 2>&1
+cat "$work/one" "$work/two" >"$work/out"
+n=$(grep -c '^  ' "$work/out"); u=$(grep '^  ' "$work/out" | sort -u | wc -l | tr -d ' ')
+if [ "$n" = 5 ] && [ "$u" = 5 ]; then ok "two shards are the whole, and nothing twice"; else no "two shards are the whole, and nothing twice ($n, $u)"; fi
+exit $bad

@@ -5,6 +5,15 @@ namespace bloodtest;
 @derive(Copy, Eq)
 pub enum Kind { Unit, Integration, E2e, Proof }
 
+pub fn Kind.name(k: Kind) -> str {
+    match k {
+        .Unit => "unit",
+        .Integration => "integration",
+        .E2e => "e2e",
+        .Proof => "proof",
+    }
+}
+
 pub fn Kind.from_name(s: str) -> Option<Kind> {
     if s == "unit" { return .Some(.Unit) }
     if s == "integration" { return .Some(.Integration) }

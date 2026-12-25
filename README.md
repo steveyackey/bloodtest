@@ -11,6 +11,9 @@ bloodtest list               # what would run, and why
 bloodtest run --all          # everything
 bloodtest web/ api/          # only below these
 bloodtest run --since main   # for CI: pass over what is as it was where the branch left main
+bloodtest run --shard 1/2    # for CI: the part of the first of two machines
+bloodtest --timeout 60       # the limit for a test, in seconds
+bloodtest list --summary     # a line for each tool; --json for programs
 bloodtest --e2e              # browser tests too, which are otherwise only listed
 bloodtest --e2e --pick       # of those, only the ones whose requests lead to a change
 bloodtest --only unit        # or integration, e2e, proof; several with commas
@@ -20,7 +23,9 @@ bloodtest graph --check      # is the graph in Git up to date?
 
 In another repository's flake, add this one as an input and put `inputs.bloodtest.packages.${system}.default` into the dev shell. To work on bloodtest itself: `nix develop`, then `blood build bloodtest.main --release -o build/bloodtest`.
 
-It exits with 0 if all is well, 1 if a test failed or gave no result, and 2 if it could not work.
+It exits with 0 if all is well, 1 if a test failed or gave no result, and 2 if it could not work. A path without any tests is such a case, so that a typing error does not look like success.
+
+What a failed run printed is kept in `.bloodtest/said/` until the next run, and its path is said. (On a terminal, tools that write there themselves are not recorded.)
 
 ## How it decides
 
@@ -44,7 +49,7 @@ Comments and layout count in no language, also not between the tags of JSX or in
 
 When it cannot tell, it runs more. Code that computes an import or uses reflection depends on all files of its language. A manifest or lock file reruns its language, and a file of unknown kind reruns everything. Markdown, pictures, styles and SQL count only where code names them or speaks of a database. Files without an ending in `scripts/`, `bin/` and the like, and those of a shell, count for the tests that name them, with what they read; if no test names one, for all.
 
-A test that opens a file or lists a folder depends on that, as text. Its path is followed from `CARGO_MANIFEST_DIR`, `__dirname`, `import.meta.url` or `__file__` through what is joined to it, variables and helper functions. Temporary folders and `/proc` do not count. Where the path cannot be told, the test depends on every file; [a comment or a rule](#what-a-test-reads) can say better. A test that reads an environment variable depends on its value.
+A test that opens a file or lists a folder depends on that, as text. Its path is followed from `CARGO_MANIFEST_DIR`, `__dirname`, `import.meta.url` or `__file__` through what is joined to it, variables and helper functions. Temporary folders and `/proc` do not count. Where the path cannot be told, the test depends on every file; [a comment or a rule](#what-a-test-reads) can say better. A test that reads an environment variable depends on its value, and every test on the version of its tool: Blood, `rustc`, Go, .NET, Node, Bun, Python, Lean or Java.
 
 A TLA+ model that shows what goes wrong without a safeguard is meant to fail. Say so in its `.cfg`:
 
@@ -117,6 +122,18 @@ A change to the API's code runs the API's tests. The front end's tests run when 
 
 If the client is generated, generate it before `bloodtest`: a client that Git ignores counts as it is on disk. If a type of the API changed and a client that names it did not, `bloodtest` says so.
 
+### How tests are run
+
+**Limits.** `--timeout SEC` is for one test, where the tool knows such a limit: Vitest, Jest, Mocha, Bun, Playwright, Go, nextest, VSTest and Blood. For the others (pytest, `cargo test`, `node --test`, Lean, TLA+) a whole call may take that long for each file or crate in it, with what it builds. What took too long is listed as "timed out". Without the option the tools' own limits hold, but for Blood, where it is 120 s instead of 30, as a good test can miss that on a busy machine.
+
+**Signals.** A tool that was ended by a signal has said nothing about the tests: they have "no result" and run again. Signal 9 is mostly the system, out of memory.
+
+**What is left behind.** Each tool runs in a session of its own. When `bloodtest` is interrupted it ends them, and the test programs that Blood 0.0.22 would leave running for ever. If `bloodtest` itself is killed, the next run in the checkout does it. Descriptors that whoever started `bloodtest` left open are not passed on.
+
+**Blood** runs package by package, side by side, as many as half the cores and the free memory allow (1.3 GB for each); `--jobs N` sets it. A package with more than 60 files of tests runs in up to four parts. Each has its own store in `.bloodtest/blood/`, up to 6 GB together, or `BLOODTEST_STORES_GB`.
+
+Blood 0.0.22 can run old code from its store: after `g(a, b)` became `g(b, a)`, with two values of one type, the test may run what was there before. So a pass counts for everybody only if the store was empty. One with a store in use counts in this checkout alone, not in other worktrees and not in CI. `bloodtest --fresh` runs those from nothing; with `CI` set, that is always so.
+
 ## Several worktrees and agents
 
 Any number of worktrees can run or watch at the same time.
@@ -136,7 +153,7 @@ Commit `bloodtest.graph`: a line for each source file, with its hashes and the n
 
     bloodtest.graph merge=union linguist-generated
 
-`.bloodtest/` has file times and which tests passed on this machine. It ignores itself.
+`.bloodtest/` has file times, which tests passed on this machine and how long they took. It ignores itself.
 
 ## In CI
 
@@ -148,9 +165,21 @@ Commit `bloodtest.graph`: a line for each source file, with its hashes and the n
 
 `--since` trusts that the tests passed there, so run everything on main itself. Without it, and with `.bloodtest/` kept in the CI's cache, a run passes over whatever has passed in an earlier one.
 
+Two machines or more can share the work:
+
+```yaml
+strategy: { matrix: { part: [1, 2] } }
+steps:
+  - run: bloodtest run --all --shard ${{ matrix.part }}/2
+```
+
+What belongs to which part depends on the commit alone, so together they run everything, whatever each has in its cache. `bloodtest times` writes how long things took here into `bloodtest.times`; commit it now and then, and the parts take about equally long. `bloodtest list --json` says beforehand what would run, with tool, kind and time, for a job that starts others.
+
+**CI should not choose by bloodtest alone yet.** Run everything on main, or each night, and see that nothing fails there that a branch had passed over.
+
 ## What it does not see
 
-- Versions of tools, databases and the network. Use `run --all` after changing those.
+- Databases, the network, and versions of tools other than those named above. Use `run --all` after changing those.
 - C# is matched by name, without Roslyn: equal names in different namespaces of the same projects count as one, which runs too much. Dependency injection that is only wired up in a file no test reaches is missed, unless an interface or base class connects the two.
 - Python tests are found by the usual names (`test_*.py`); other patterns in pytest's settings are not read. `testRegex` of Jest is not read either.
 - Tests of Cypress and Detox are not run; their number is said.
@@ -167,6 +196,7 @@ Commit `bloodtest.graph`: a line for each source file, with its hashes and the n
 | `test/vue_dotnet.sh` | Vue with automatic imports and ASP.NET in one repository |
 | `test/browser.sh` | Playwright in front of a back end in C#, without a browser |
 | `test/picks.sh` | Vue, ASP.NET and Playwright in Chrome: each file broken once, and each test that fails must have been picked |
+| `test/blood.sh` | Blood packages side by side, old code in their stores, limits, signals, what killed runs leave, parts and shards |
 | `test/ci.sh` | `--since`, `watch`, interrupted runs |
 | `test/worktrees.sh` | ten worktrees that watch at once, two runs in one |
 | `nix flake check` | the package, `grow.sh`, `ci.sh` and `worktrees.sh`, on Linux too |

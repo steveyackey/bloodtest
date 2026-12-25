@@ -1,0 +1,216 @@
+namespace bloodtest;
+
+/// What the standard library has no word for.
+pub shareable extern service Kernel {
+    fn getsid(pid: i32) -> i32 = "getsid";
+    fn kill(pid: i32, signal: i32) -> i32 = "kill";
+    fn ioctl(fd: i32, what: u64) -> i32 = "ioctl";
+    fn leave(code: i32) = "_exit";
+}
+
+/// How a tool ended: Late when it was stopped for taking too long.
+@derive(Copy)
+pub enum End { Code { code: u8 }, Signal { number: u8 }, Late }
+
+pub struct Told { pub end: End, pub said: str }
+
+/// Whether the output of a tool goes to the terminal by itself, is shown as it comes and kept, or is
+/// only kept.
+@derive(std.Eq, Copy)
+pub enum Voice { Straight, Shown, Kept }
+
+const SIGKILL: i32 = 9
+const TICK_NS: u64 = 50000000
+
+/// Lets no program that is started from here have a file that whoever started us left open: there are
+/// tests that count their own.
+pub fn close_to_children() needs { Kernel, std.sys.Fs } {
+    let what: u64 = if std.os.target() is .Linux { 0x5451 } else { 0x20006601 }
+    let open = std.sys.Fs.list("/dev/fd") ?? return
+    for e in open {
+        let fd = std.num.parse_i64(e.name) ?? continue
+        if fd > 2 { let _ = Kernel.ioctl(fd.to_i32(), what) }
+    }
+}
+
+/// Where the tools that run now are noted, by the numbers of their sessions.
+fn running_dir(root: str) -> str { "$root/.bloodtest/running" }
+
+/// The programs of this machine that can be seen, with their command lines.
+fn programs() -> Vec<(i32, str)> needs { std.sys.Fs, std.sys.Process } {
+    let out: Vec<(i32, str)> = []
+    if std.sys.Fs.exists("/proc/self/cmdline") ?? false {
+        let all = std.sys.Fs.list("/proc") ?? return out
+        for e in all {
+            let pid = std.num.parse_i64(e.name) ?? continue
+            out.push((pid.to_i32(), read_or_nothing("/proc/${e.name}/cmdline").replace("\0", " ")))
+        }
+        return out
+    }
+    let cmd = std.sys.argv_command(["ps", "-Axo", "pid=,command="])
+    cmd.stdout = std.sys.Stream.Capture
+    let done = std.sys.run_bytes(cmd, 67108864) ?? return out
+    for l in std.text.from_utf8_lossy(done.stdout).lines() {
+        let line = l.trim().clone()
+        let at = line.find(" ") ?? continue
+        let pid = std.num.parse_i64(line[0..at]) ?? continue
+        out.push((pid.to_i32(), line[at..line.len()].clone()))
+    }
+    out
+}
+
+/// Whether a command line is that of a program in which Blood runs tests: one made of them, or, on
+/// macOS, Blood itself as a worker.
+pub fn runs_tests(line: str) -> bool { line.contains("/.k2-cohort.") || line.contains(".blood-tmp-") || line.contains("--internal-arm64-test-worker") }
+
+/// Ends the test programs that Blood has left behind in a session: one that loops goes on for ever
+/// when its `blood test` is stopped. Each is a group of its own, but
+/// the session stays the same.
+fn end_left(session: i32) needs { Kernel, std.sys.Fs, std.sys.Process } {
+    for p in programs() { if runs_tests(p.1) && Kernel.getsid(p.0) == session { let _ = Kernel.kill(p.0, SIGKILL) } }
+}
+
+/// When a program was started, as the system writes it: two that had the same number differ in that.
+fn born_at(pid: i32) -> str needs { std.sys.Fs, std.sys.Process } {
+    let stat = read_or_nothing("/proc/$pid/stat")
+    if !stat.is_empty() {
+        // The name, in brackets, can have spaces.
+        let rest = std.text.split_whitespace(stat[(stat.find(") ") ?? return "") + 2..stat.len()])
+        return if rest.len() > 19 { rest[19].clone() } else { "" }
+    }
+    let cmd = std.sys.argv_command(["ps", "-o", "lstart=", "-p", "$pid"])
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Null
+    let done = std.sys.run_bytes(cmd, 65536) ?? return ""
+    std.text.from_utf8_lossy(done.stdout).trim().clone()
+}
+
+/// Ends what an earlier bloodtest in this checkout had started and did not live to end.
+pub fn end_earlier(root: str) needs { Kernel, std.sys.Fs, std.sys.Process } {
+    let notes = std.sys.Fs.list(running_dir(root)) ?? return
+    for e in notes {
+        let session = (std.num.parse_i64(e.name) ?? 0).to_i32()
+        let note = "${running_dir(root)}/${e.name}"
+        if session > 1 {
+            let then = read_or_nothing(note)
+            if !then.is_empty() && born_at(session) == then { let _ = Kernel.kill(-session, SIGKILL) }
+            end_left(session)
+        }
+        std.sys.Fs.remove(note) ?? ()
+    }
+}
+
+/// The note that all is to end, after which no tool's end means anything.
+fn stop_note(root: str) -> str { "${running_dir(root)}/stop" }
+
+/// Ends all that runs, as whoever watches asked for it: politely at first.
+pub fn end_all(root: str) needs { Kernel, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    std.sys.write_text(stop_note(root), "") ?? return
+    let sessions: Vec<i32> = []
+    let notes = std.sys.Fs.list(running_dir(root)) ?? return
+    for e in notes {
+        let session = std.num.parse_i64(e.name) ?? continue
+        if session > 1 { sessions.push(session.to_i32()) }
+    }
+    for s in sessions { let _ = Kernel.kill(-s, 2) }
+    for _ in 0..60 {
+        if !sessions.any({ s => Kernel.kill(-s, 0) == 0 }) { break }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    for s in sessions {
+        let _ = Kernel.kill(-s, SIGKILL)
+        end_left(s)
+    }
+    std.sys.Fs.remove_tree(running_dir(root)) ?? ()
+}
+
+/// Starts a tool in a session of its own and waits for its end. `limit_ns` is how long it may take, 0
+/// for as long as it likes.
+pub fn run_tool(root: str, line: Vec<str>, dir: str, voice: Voice, limit_ns: u64) -> Told needs { Kernel, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let cmd = std.sys.argv_command(line)
+    std.sys.in_dir(mut cmd, dir)
+    let straight = voice == .Straight
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: if straight { std.sys.Stream.Inherit } else { std.sys.Stream.Capture },
+        stderr: if straight { std.sys.Stream.Inherit } else { std.sys.Stream.MergeStdout },
+        own_group: true,
+        reset_sigpipe: true,
+        detached: true,
+    })?
+    let session = child.pid().to_i64().to_i32()
+    let note = "${running_dir(root)}/$session"
+    std.sys.Fs.make_dir_all(running_dir(root)) ?? ()
+    std.sys.write_text(note, born_at(session)) ?? ()
+    let said = std.bytes.Bytes.new()
+    let from = std.sys.Clock.now()
+    let end = End.Late
+    let done = false
+    while !done {
+        let part = std.bytes.Bytes.new()
+        let n: u64 = if straight { 0 } else { child.read_stdout_within(mut part, TICK_NS) ?? 0 }
+        if n > 0 {
+            if voice == .Shown { std.sys.Stdio.write_out(part.view_of()) ?? () }
+            said.push_bytes(part.view_of())
+        } else if (child.wait_within(TICK_NS) ?? .Some(.Unknown)) is .Some(how) {
+            end = match how {
+                .Code { code } => End.Code { code },
+                .Signal { number } => End.Signal { number },
+                .Unknown => End.Signal { number: 0 },
+            }
+            done = true
+        }
+        if !done && limit_ns > 0 && std.sys.Clock.now() - from > limit_ns { break }
+    }
+    if done && !straight {
+        // What it said last. Something it left running may still hold the other end.
+        loop {
+            let part = std.bytes.Bytes.new()
+            let n = child.read_stdout_within(mut part, 1000000) ?? 0
+            if n == 0 { break }
+            if voice == .Shown { std.sys.Stdio.write_out(part.view_of()) ?? () }
+            said.push_bytes(part.view_of())
+        }
+    }
+    if done {
+        match std.sys.IoChild.detach(move child) {
+            .Ok(_) => {}
+            .Err(e) => {
+                let std.sys.IoDetachError { child: left, error: _ } = move e
+                left.abort()
+            }
+        }
+    } else { child.abort() }
+    while std.sys.Fs.exists(stop_note(root)) ?? false { std.sys.Clock.sleep(std.time.millis(1000)) }
+    if made_programs(line) || !done { end_left(session) }
+    std.sys.Fs.remove(note) ?? ()
+    Told { end, said: std.text.from_utf8_lossy(said.view_of()) }
+}
+
+/// Whether the call is one of Blood's, behind the variables it is given.
+fn made_programs(line: Vec<str>) -> bool { line.contains("blood") }
+
+/// How much memory can be had without taking it from others, if the system says so.
+pub fn free_memory() -> Option<u64> needs { std.sys.Fs, std.sys.Process } {
+    for l in read_or_nothing("/proc/meminfo").lines() {
+        if l.starts_with("MemAvailable:") { return .Some((std.num.parse_u64(std.text.split_whitespace(l)[1]) ?? return .None) * 1024) }
+    }
+    if !(std.os.target() is .MacOs) { return .None }
+    let cmd = std.sys.argv_command(["vm_stat"])
+    cmd.stdout = std.sys.Stream.Capture
+    let done = std.sys.run_bytes(cmd, 1048576) ?? return .None
+    vm_free(std.text.from_utf8_lossy(done.stdout))
+}
+
+/// The same from what vm_stat of macOS prints.
+pub fn vm_free(text: str) -> Option<u64> {
+    let page: u64 = 0
+    let pages: u64 = 0
+    for l in text.lines() {
+        if l.contains("page size of ") { page = std.num.parse_u64(l.split("page size of ")[1].split(" ")[0]) ?? 0 }
+        if ["Pages free:", "Pages inactive:", "Pages speculative:", "Pages purgeable:"].any({ w => l.starts_with(w) }) {
+            pages += std.num.parse_u64(l.split(":")[1].replace(".", "").trim()) ?? 0
+        }
+    }
+    if page == 0 { .None } else { .Some(page * pages) }
+}

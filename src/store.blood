@@ -24,9 +24,15 @@ pub struct Local {
     pub failed: Set<str>
     /// What browser tests asked for when they passed, the newest last.
     pub picks: Map<str, Vec<Pick>>
+    /// Like `passes`, of Blood with what it had kept of earlier runs: they count here, and for nobody else.
+    pub desk: Map<str, Vec<str>>
+    /// How long things took last time, in milliseconds.
+    pub ms: Map<str, u64>
+    /// The stamp and the version of each tool, by its path.
+    pub tools: Map<str, Vec<str>>
 }
 
-pub fn Local.new() -> Local { Local { seen: Map.new(), ran: Map.new(), passes: Map.new(), failed: Set.new(), picks: Map.new() } }
+pub fn Local.new() -> Local { Local { seen: Map.new(), ran: Map.new(), passes: Map.new(), failed: Set.new(), picks: Map.new(), desk: Map.new(), ms: Map.new(), tools: Map.new() } }
 
 /// To be raised with every change to what strip.blood or facts.blood write: an older graph is then
 /// read anew instead of believed.
@@ -144,6 +150,9 @@ pub fn local_text(l: Local) -> str {
     for k in l.ran.keys_view() { if l.ran.get_view(k) is .Some(h) { out.push("r\t${enc(k)}\t${h}\n") } }
     for k in l.passes.keys_view() { if l.passes.get_view(k) is .Some(v) { out.push("p\t${enc(k)}\t${list(v)}\n") } }
     for k in l.failed.items_view() { out.push("f\t${enc(k)}\n") }
+    for k in l.desk.keys_view() { if l.desk.get_view(k) is .Some(v) { out.push("d\t${enc(k)}\t${list(v)}\n") } }
+    for k in l.ms.keys_view() { out.push("t\t${enc(k)}\t${l.ms.get(k) ?? 0}\n") }
+    for k in l.tools.keys_view() { if l.tools.get_view(k) is .Some(v) { out.push("v\t${enc(k)}\t${list(v)}\n") } }
     out.push(picks_text(l.picks))
     out
 }
@@ -165,6 +174,14 @@ pub fn parse_local(text: str) -> Local {
             l.ran.insert(key, p[2].clone())
         } else if p[0] == "p" && p.len() == 3 {
             l.passes.insert(key, unlist(p[2]))
+        } else if p[0] == "d" && p.len() == 3 {
+            l.desk.insert(key, unlist(p[2]))
+        } else if p[0] == "v" && p.len() == 3 {
+            // A stamp that is empty leaves one word.
+            let said = unlist(p[2])
+            if said.len() == 2 { l.tools.insert(key, said) }
+        } else if p[0] == "t" && p.len() == 3 {
+            l.ms.insert(key, std.num.parse_u64(p[2]) ?? continue)
         } else if p[0] == "n" && p.len() == 4 { remember_pick(mut l.picks, key, Pick { print: p[2].clone(), asks: unlist(p[3]) }) } else if p[0] == "f" { l.failed.insert(key) }
     }
     l
@@ -250,7 +267,7 @@ fn look_at(root: str, path: str, known: Map<str, Node>, mode: Mode, before: Map<
 /// whose content no graph line knows.
 pub fn scan(root: str, paths: Vec<str>, known: Map<str, Node>, mode: Mode, before: Map<str, Seen>, mut local: Local, mut work: Work) -> Vec<Node> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
     let now = std.sys.Clock.wall().ns
-    let wanted: Vec<str> = [p.clone() for p in paths if p != GRAPH_FILE]
+    let wanted: Vec<str> = [p.clone() for p in paths if p != GRAPH_FILE && p != TIMES_FILE]
     let looks = std.tasks.par_map_dynamic(wanted, 64) { path => look_at(root, path, known, mode, before, now) }
     let nodes: Vec<Node> = []
     for l in move looks {

@@ -1,0 +1,82 @@
+namespace bloodtest;
+
+/// What the tests of a runner are run with, and how to ask for its version.
+fn tool_for(r: Runner) -> (str, Vec<str>) {
+    match r {
+        .Vitest | .VitePlus | .Jest | .Mocha | .Node | .Tsx | .Playwright => ("node", ["--version"]),
+        .Bun => ("bun", ["--version"]),
+        .Pytest => ("python3", ["--version"]),
+        .Dotnet => ("dotnet", ["--version"]),
+        .Go => ("go", ["version"]),
+        .Cargo => ("rustc", ["-vV"]),
+        .Blood => ("blood", ["--version"]),
+        .Lake => ("lean", ["--version"]),
+        .Tlc => ("java", ["-version"]),
+        .Tlapm => ("tlapm", ["--version"]),
+    }
+}
+
+fn in_path(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    for d in (std.sys.Env.var("PATH") ?? "").split(":") {
+        if !d.is_empty() && (std.sys.Fs.exists("$d/$name") ?? false) { return .Some("$d/$name") }
+    }
+    .None
+}
+
+fn stamp(path: str) -> str needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) ?? return ""
+    "${st.modified.ns}:${st.len}"
+}
+
+/// What tells that a tool is still the one whose version is known; empty if nothing does. A stand-in
+/// of rustup or elan stays as it is when the tool behind it changes, so its folder is looked at too.
+fn tool_stamp(path: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    if path.contains("/shims/") { return "" }
+    let real = std.sys.Fs.resolve(path) ?? return ""
+    let out = "$real:${stamp(real)}"
+    let home = std.sys.Env.var("HOME") ?? ""
+    for m in [("rustup", std.sys.Env.var("RUSTUP_HOME") ?? "$home/.rustup"), ("elan", std.sys.Env.var("ELAN_HOME") ?? "$home/.elan")] {
+        if !real.ends_with("/${m.0}") && !real.contains("/.elan/bin/") && !real.contains("/.cargo/bin/") { continue }
+        out.push(":${stamp("${m.1}/settings.toml")}:${stamp("${m.1}/toolchains")}:${std.sys.Env.var("RUSTUP_TOOLCHAIN") ?? ""}")
+    }
+    out
+}
+
+/// The version of the tool at `path`, asked for only when its file is not as before.
+fn version_at(root: str, path: str, ask: Vec<str>, mut known: Map<str, Vec<str>>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let mark = tool_stamp(path)
+    if known.get_view(path) is .Some(k) { if !mark.is_empty() && k[0] == mark { return k[1].clone() } }
+    let line: Vec<str> = [path.clone()]
+    line.append_cloned(ask)
+    let cmd = std.sys.argv_command(line)
+    std.sys.in_dir(mut cmd, root)
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Capture
+    let done = std.sys.run_bytes(cmd, 1048576) ?? return "none"
+    let said = "${std.text.from_utf8_lossy(done.stdout)}${std.text.from_utf8_lossy(done.stderr)}".trim().clone()
+    known.insert(path.clone(), [mark, said.clone()])
+    said
+}
+
+/// Lets every test depend on the version of its tool and on the kind of machine: what passed with
+/// another Blood or another `rustc` says nothing.
+fn add_tools(root: str, mut p: Plan, mut known: Map<str, Vec<str>>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let system = if std.os.target() is .MacOs { "macos" } else { "linux" }
+    let met: Map<str, u64> = Map.new()
+    for i in 0..p.units.len() {
+        let u = p.units[i].clone()
+        let (name, ask) = tool_for(u.runner)
+        // Python is that of the nearest environment.
+        let own: Option<str> = if u.runner == .Pytest { tool_above(root, u.dir, ".venv/bin/python") } else { .None }
+        let path = own ?? in_path(name) ?? ""
+        if !met.contains(path) || path.is_empty() {
+            let version = if path.is_empty() { "none" } else { version_at(root, path, ask, mut known) }
+            let node = p.graph.set(if own.is_some() { "version of $name in ${path[root.len() + 1..path.len()]}" } else { "version of $name" })
+            p.graph.hash[node] = hash_of(std.bytes.of_str("$system\n$version"))
+            met.insert(path.clone(), node)
+            p.graph.link(u.node, node)
+            continue
+        }
+        p.graph.link(u.node, met.get(path) ?? continue)
+    }
+}

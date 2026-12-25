@@ -1,8 +1,32 @@
 namespace bloodtest;
 
 /// Which units of one call passed and which failed; a unit in neither has no result.
-/// `said` is what Cargo reported on its way.
-pub struct Verdict { pub passed: Vec<u64>, pub failed: Vec<u64>, pub said: str = "", pub asked: str = "" }
+/// `said` is what the tool printed, `late` those of the failed that took too long, `ms` how long each took.
+/// `lost`: the signal that ended the tool, or 0. `warm`: with what Blood had kept of earlier runs.
+pub struct Verdict {
+    pub passed: Vec<u64>
+    pub failed: Vec<u64>
+    pub said: str = ""
+    pub asked: str = ""
+    pub late: Vec<u64> = []
+    pub lost: u64 = 0
+    pub warm: bool = false
+    pub ms: Map<u64, u64> = Map.new()
+}
+
+/// Takes in how another call went.
+fn Verdict.join(mut v: Verdict, more: Verdict) {
+    v.passed.append_copy(more.passed)
+    v.failed.append_copy(more.failed)
+    v.late.append_copy(more.late)
+    if more.lost > 0 { v.lost = more.lost }
+    v.said.push(more.said)
+    for k in more.ms.keys_view() { v.ms.insert(k, more.ms.get(k) ?? 0) }
+}
+
+/// How tests are run. `seconds`: the limit for a test, 0 for that of its tool. `fresh`: Blood from
+/// nothing; `ci`: and nothing is kept of it. `straight`: tools write to the terminal themselves.
+pub struct How { pub root: str, pub man: Map<str, str>, pub seconds: u64, pub fresh: bool, pub ci: bool, pub jobs: u64, pub straight: bool }
 
 fn read_or_nothing(path: str) -> str needs { std.sys.Fs } { std.text.from_utf8_lossy(std.sys.Fs.read(path) ?? []) }
 
@@ -36,8 +60,8 @@ pub fn batches(units: Vec<Unit>, chosen: Vec<u64>) -> Vec<Batch> {
     let out: Vec<Batch> = []
     for i in chosen {
         let u = units[i].clone()
-        // These tell how it went by their exit status alone.
-        let alone = u.runner == .Tlc || u.runner == .Tlapm || (u.runner == .Lake && !u.target.starts_with("+"))
+        // These tell how it went by their exit status alone; packages of Blood run side by side.
+        let alone = u.runner == .Blood || u.runner == .Tlc || u.runner == .Tlapm || (u.runner == .Lake && !u.target.starts_with("+"))
         let n = out.len()
         let joins = n > 0 && !alone && fits(units, chosen, out[n - 1], u) && out[n - 1].runner == u.runner && out[n - 1].dir == u.dir && out[n - 1].units.len() < MOST
         if joins { out[n - 1].units.push(i) } else { out.push(Batch { runner: u.runner, dir: u.dir.clone(), units: [i], whole: false }) }
@@ -225,7 +249,7 @@ pub fn command_line(root: str, units: Vec<Unit>, b: Batch, report: str, man: Map
         .Cargo => { cmd = cargo_line(units, b, "") }
         .Blood => {
             cmd = ["blood", "test"]
-            cmd.append_cloned(targets)
+            for t in targets { cmd.append_cloned(t.split("|")) }
         }
         .Lake => {
             if targets[0].starts_with("+") {
@@ -513,11 +537,92 @@ pub fn read_verdict(units: Vec<Unit>, b: Batch, code: u8, report: str, out: str,
     }
 }
 
-pub fn run_batch(root: str, units: Vec<Unit>, b: Batch, man: Map<str, str>, name: str) -> Verdict needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+/// The files whose tests took too long, of those in a report or in what a tool printed.
+fn late_names(r: Runner, report: str, said: str) -> Vec<str> {
+    let out: Vec<str> = []
+    match r {
+        .Vitest | .VitePlus | .Jest => {
+            let v = std.json.Value.parse(report) ?? return out
+            if v.get_view("testResults") is .Some(all) { for i in 0..all.len() { if all.at_view(i) is .Some(t) {
+                let text = t.encode()
+                if !text.contains("timed out in ") && !text.contains("Exceeded timeout of ") { continue }
+                if t.get_view("name") is .Some(n) { out.push(n.as_str() ?? "") }
+            } } }
+        }
+        .Playwright => {
+            let v = std.json.Value.parse(report) ?? return out
+            if v.get_view("suites") is .Some(all) { for i in 0..all.len() { if all.at_view(i) is .Some(f) {
+                if !f.encode().contains("\"timedOut\"") { continue }
+                if f.get_view("file") is .Some(n) { out.push(n.as_str() ?? "") }
+            } } }
+        }
+        .Pytest => {
+            let at = ""
+            for t in tags(report) {
+                if t.0 == "testcase" { at = t.1.get("file") ?? "" }
+                if t.0 == "failure" && (t.1.get("message") ?? "").contains("Timeout") { out.push(at.clone()) }
+            }
+        }
+        .Go => {
+            let on = false
+            for l in said.lines() {
+                if l.starts_with("panic: test timed out after") { on = true }
+                if on && l.starts_with("FAIL\t") {
+                    out.push(std.text.split_whitespace(l)[1].clone())
+                    on = false
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// How long files took, in milliseconds, where the report says so.
+fn times_said(r: Runner, report: str) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    match r {
+        .Vitest | .VitePlus | .Jest => {
+            let v = std.json.Value.parse(report) ?? return out
+            if v.get_view("testResults") is .Some(all) { for i in 0..all.len() { if all.at_view(i) is .Some(t) {
+                let name = if t.get_view("name") is .Some(n) { n.as_str() ?? "" } else { "" }
+                let from = if t.get_view("startTime") is .Some(n) { n.as_f64() ?? 0.0 } else { 0.0 }
+                let to = if t.get_view("endTime") is .Some(n) { n.as_f64() ?? 0.0 } else { 0.0 }
+                if to >= from { out.push((name, (to - from).to_u64())) }
+            } } }
+        }
+        .Pytest | .Bun => {
+            for t in tags(report) { if t.0 == "testcase" { out.push((t.1.get("file") ?? "", ((std.num.parse_f64(t.1.get("time") ?? "0") ?? 0.0) * 1000.0).to_u64())) } }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Tells the tool the limit for a test, if it knows one. For the others the whole call has a limit.
+fn with_limit(r: Runner, seconds: u64, platform: bool, mut line: Vec<str>) -> bool {
+    if seconds == 0 { return true }
+    let ms = seconds * 1000
+    match r {
+        .Vitest | .VitePlus | .Jest => line.push("--testTimeout=$ms"),
+        .Mocha | .Bun => line.append_cloned(["--timeout", "$ms"]),
+        .Playwright => line.push("--timeout=$ms"),
+        .Go => line.push("-timeout=${seconds}s"),
+        .Dotnet => {
+            if platform { return false }
+            line.append_cloned(["--blame-hang-timeout", "${seconds}s", "--blame-hang-dump-type", "none"])
+        }
+        _ => { return false }
+    }
+    true
+}
+
+pub fn run_batch(how: How, units: Vec<Unit>, b: Batch, name: str) -> Verdict needs { Kernel, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let root = how.root.clone()
     // Some .NET frameworks refuse any other ending.
     let report = if b.runner == .Dotnet { "$name.trx" } else { name.clone() }
     if std.sys.Fs.exists(report)? { std.sys.Fs.remove(report)? }
-    let line = command_line(root, units, b, report, man)
+    let line = command_line(root, units, b, report, how.man)
     if b.runner == .Mocha {
         std.sys.write_text("$report.reporter.cjs", MOCHA_REPORTER)?
         std.sys.write_text("$report.rc.cjs", MOCHA_SETTINGS)?
@@ -527,50 +632,78 @@ pub fn run_batch(root: str, units: Vec<Unit>, b: Batch, man: Map<str, str>, name
         std.sys.write_text("$report.record", "")?
     }
     let docs: Vec<str> = []
+    let nextest = false
     if b.runner == .Cargo {
         // A repository that has settings for nextest wants its tests run by it.
-        let nextest = std.sys.Fs.exists("$root/${in_dir(b.dir, ".config/nextest.toml")}")? && has_nextest()
+        nextest = std.sys.Fs.exists("$root/${in_dir(b.dir, ".config/nextest.toml")}")? && has_nextest()
         docs = docs_left(units, b, nextest)
         if nextest {
-            std.sys.write_text("$name.toml", "[profile.default.junit]\npath = \"$report\"\n")?
+            let slow = if how.seconds > 0 { "[profile.default]\nslow-timeout = { period = \"${how.seconds}s\", terminate-after = 1 }\n" } else { "" }
+            std.sys.write_text("$name.toml", "$slow[profile.default.junit]\npath = \"$report\"\n")?
             line = cargo_line(units, b, "$name.toml")
         }
     }
-    // These say only in what they print how each part went. It is shown and kept.
-    let keep = b.runner == .Lake || b.runner == .Tlapm || b.runner == .Cargo || b.runner == .Blood
-    let kept = if b.runner == .Cargo && line[1] != "test" { "$name.errors" } else { report.clone() }
-    if keep {
-        let all: Vec<str> = ["sh", "-c", if b.runner == .Cargo { ERRORS_KEPT } else { ALL_KEPT }, "sh", kept.clone()]
-        all.append_cloned(line)
-        line = move all
+    let told = with_limit(b.runner, how.seconds, b.runner == .Dotnet && new_platform(b.dir, how.man), mut line) || nextest
+    let limit = if told { 0 } else { how.seconds * 1000000000 * b.units.len() }
+    // These say only in what they print how each part went.
+    let needed = b.runner == .Lake || b.runner == .Tlapm || b.runner == .Cargo || b.runner == .Go
+    let voice: Voice = if needed || !how.straight { .Shown } else { .Straight }
+    let from = std.sys.Clock.now()
+    let done = run_tool(root, line, start_dir(root, b), voice, limit)?
+    let took = (std.sys.Clock.now() - from) / 1000000
+    let text = if std.sys.Fs.exists(report)? { std.text.from_utf8_lossy(std.sys.Fs.read(report)?) } else if needed { done.said.clone() } else { "" }
+    let v = match done.end {
+        .Late => Verdict { passed: [], failed: b.units.clone(), late: b.units.clone() },
+        .Signal { number } => Verdict { passed: [], failed: [], lost: if number == 0 { 255 } else { number.to_u64() } },
+        // What a shell or a wrapper says when a signal ended what it started.
+        .Code { code } => if code == 137 { Verdict { passed: [], failed: [], lost: 9 } } else if code == 127 && line[0] == "env" { fail std.sys.io(.NotFound, line[0]) } else { read_verdict(units, b, code, text, done.said, how.man) },
     }
-    let cmd = std.sys.argv_command(line)
-    std.sys.in_dir(mut cmd, start_dir(root, b))
-    // Go says how each package went only in what it prints.
-    cmd.stdout = if b.runner == .Go { std.sys.Stream.Capture } else { std.sys.Stream.Inherit }
-    cmd.stderr = std.sys.Stream.Inherit
-    let done = std.sys.Process.run_status(cmd)?
-    if !done.stdout.is_empty() { std.sys.Stdio.write_out(done.stdout)? }
-    let code: u8 = match done.status {
-        .Code { code } => code,
-        .Signal { .. } | .Unknown => 255,
+    for n in late_names(b.runner, text, done.said) {
+        for i in v.failed { if !v.late.contains(i) && (same_file(units[i], n) || (b.runner == .Go && n.ends_with(units[i].target.replace("./", "/")))) { v.late.push(i) } }
     }
-    let text = if std.sys.Fs.exists(report)? { std.text.from_utf8_lossy(std.sys.Fs.read(report)?) } else { "" }
-    let v = read_verdict(units, b, code, text, if keep { text } else { done.stdout }, man)
-    if keep { v.said = read_or_nothing(kept) }
+    // Where nothing says how long each took, all took the same.
+    for i in b.units { v.ms.insert(i, took / b.units.len()) }
+    let own: Map<u64, u64> = Map.new()
+    for t in times_said(b.runner, text) { for i in b.units { if same_file(units[i], t.0) { own.insert(i, (own.get(i) ?? 0) + t.1) } } }
+    for i in own.keys_view() { v.ms.insert(i, own.get(i) ?? 0) }
+    v.said = done.said.clone()
     if b.record { v.asked = read_or_nothing("$report.record") }
     if docs.len() > 0 && v.passed.len() > 0 {
         let more: Vec<str> = ["cargo", "test", "--doc"]
         for d in docs { more.append_cloned(["-p", d.clone()]) }
-        let cmd2 = std.sys.argv_command(more)
-        std.sys.in_dir(mut cmd2, start_dir(root, b))
-        cmd2.stdout = std.sys.Stream.Inherit
-        cmd2.stderr = std.sys.Stream.Inherit
-        if std.sys.Process.run_status(cmd2)?.status != (std.sys.Exit.Code { code: 0 }) {
+        let also = run_tool(root, more, start_dir(root, b), .Shown, how.seconds * 1000000000 * docs.len())?
+        v.said.push(also.said)
+        if !(also.end is .Code { code: 0 }) {
             for i in b.units { if units[i].target.ends_with("|lib+docs") && !v.failed.contains(i) { v.failed.push(i) } }
             v.passed = [i for i in v.passed if !v.failed.contains(i)]
         }
     }
+    v
+}
+
+/// Tests one package of Blood, or a part of it, and prints nothing.
+pub fn run_blood(how: How, u: Unit, i: u64) -> Verdict needs { Kernel, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let store = store_of(how.root, u)
+    let warm = open_store(store, how.fresh)?
+    let from = std.sys.Clock.now()
+    let done = run_tool(how.root, blood_line(u, store, how.jobs, how.seconds), if u.dir.is_empty() { how.root.clone() } else { "${how.root}/${u.dir}" }, .Kept, 0)?
+    let v = Verdict { passed: [], failed: [], warm }
+    match done.end {
+        .Code { code } => {
+            if code == 127 { fail std.sys.io(.NotFound, "blood") }
+            if code == 137 { v.lost = 9 } else {
+                std.sys.write_text("$store/whole", "")?
+                // It ends well too when there was nothing to run.
+                if code == 0 { if done.said.contains("picked=") && !done.said.contains("picked=0 ") { v.passed.push(i) } } else { v.failed.push(i) }
+                if code != 0 && blood_late(done.said) { v.late.push(i) }
+            }
+        }
+        .Signal { number } => { v.lost = if number == 0 { 255 } else { number.to_u64() } }
+        .Late => {}
+    }
+    if how.ci { std.sys.Fs.remove_tree(store) ?? () }
+    v.ms.insert(i, (std.sys.Clock.now() - from) / 1000000)
+    v.said = done.said.clone()
     v
 }
 
@@ -584,110 +717,46 @@ fn has_nextest() -> bool needs { std.sys.Process } {
 
 /// Runs a call and, when it fails without saying which of several packages did, each by itself:
 /// one that cannot be built takes the others with it.
-/// The tests that Blood says failed or could not be built; nothing when it did not get that far.
-pub fn blood_failures(said: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let last = ""
-    for l in said.lines() {
-        if l.starts_with("refused request:") { return [] }
-        if l.starts_with("  fail ") { out.push(last.clone()) } else if l.starts_with("refused ") && !l.contains(": incomplete reach") {
-            let rest = l[8..l.len()].clone()
-            // A name can have a colon itself; the reason starts in one of these ways.
-            let at = rest.find(": [") ?? rest.find(": ") ?? rest.len()
-            out.push(rest[0..at].clone())
-        } else if l.contains(" (depth ") { last = l[0..l.find(" (depth ") ?? 0].clone() }
-    }
-    out
-}
-
-/// Whether a source declares the test, whose name may stand behind that of its namespace.
-pub fn declares(text: str, name: str) -> bool {
-    let rest = name.clone()
-    loop {
-        if text.contains("test \"$rest\"") { return true }
-        let cut = rest.find(".") ?? return false
-        rest = rest[cut + 1..rest.len()].clone()
-    }
-}
-
-/// Which of several packages have failed, or `.None` if that cannot be told.
-fn blood_verdict(root: str, units: Vec<Unit>, b: Batch, said: str) -> Option<Verdict> needs { std.sys.Fs } {
-    let names = blood_failures(said)
-    if names.is_empty() { return .None }
-    let bad: Set<u64> = Set.new()
-    let found: Set<str> = Set.new()
-    for i in b.units {
-        let next: Vec<str> = ["$root/${units[i].name}"]
-        while next.len() > 0 {
-            let dir = next.pop() ?? break
-            for e in std.sys.Fs.list(dir) ?? return .None {
-                if e.name.starts_with(".") { continue }
-                if e.kind == .Dir { next.push("$dir/${e.name}") }
-                if !e.name.ends_with(".blood") { continue }
-                let text = read_or_nothing("$dir/${e.name}")
-                for n in names {
-                    if declares(text, n) {
-                        bad.insert(i)
-                        found.insert(n.clone())
-                    }
-                }
-            }
-        }
-    }
-    if names.any({ n => !found.contains(n) }) { return .None }
-    .Some(Verdict { passed: [i for i in b.units if !bad.contains(i)], failed: [i for i in b.units if bad.contains(i)] })
-}
-
-pub fn run_apart(root: str, units: Vec<Unit>, b: Batch, man: Map<str, str>, name: str) -> Verdict needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
-    let v = run_batch(root, units, b, man, name)?
+pub fn run_apart(how: How, units: Vec<Unit>, b: Batch, name: str) -> Verdict needs { Kernel, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let v = run_batch(how, units, b, name)?
+    if v.lost > 0 || (v.late.len() > 0 && v.late.len() == b.units.len()) { return v }
     if b.runner == .Mocha || b.runner == .Bun || b.runner == .Node || b.runner == .Tsx {
         // A file that cannot be loaded takes the others with it, and Node says only that one failed.
         let rest = if v.failed.len() == b.units.len() { b.units.clone() } else { [i for i in b.units if !v.passed.contains(i) && !v.failed.contains(i)] }
         if rest.is_empty() || b.units.len() == 1 { return v }
-        if rest.len() == b.units.len() { v = Verdict { passed: [], failed: [] } }
+        if rest.len() == b.units.len() { v = Verdict { passed: [], failed: [], said: v.said.clone() } }
         let half = (rest.len() + 1) / 2
         for part in [rest.slice(0, half), rest.slice(half, rest.len())] {
             if part.is_empty() { continue }
-            let more = run_apart(root, units, Batch { runner: b.runner, dir: b.dir.clone(), units: part.clone(), whole: false }, man, name)?
-            v.passed.append_copy(more.passed)
-            v.failed.append_copy(more.failed)
+            let more = run_apart(how, units, Batch { runner: b.runner, dir: b.dir.clone(), units: part.clone(), whole: false }, name)?
+            v.join(more)
         }
         return v
     }
-    if (b.runner != .Cargo && b.runner != .Blood) || v.failed.len() < b.units.len() { return v }
-    // The whole workspace has to load, so each alone would fail in the same way.
-    if b.runner == .Blood && v.said.contains("\nrefused request: ") { return v }
-    if b.runner == .Blood && b.units.len() > 1 { if blood_verdict(root, units, b, v.said) is .Some(w) { return w } }
-    if b.runner == .Cargo {
-        // The compiler says which it could not build; the others go together again.
-        let lost: Set<str> = Set.new()
-        for l in v.said.lines() {
-            if l.starts_with("error: could not compile `") { lost.insert(l.split("`")[1].clone()) }
-        }
-        let rest = [i for i in b.units if !lost.contains(crate_of(units[i]))]
-        if rest.len() > 0 && rest.len() < b.units.len() {
-            let more = run_apart(root, units, Batch { runner: .Cargo, dir: b.dir.clone(), units: rest.clone(), whole: false }, man, name)?
-            for i in b.units { if !rest.contains(i) { more.failed.push(i) } }
-            return more
-        }
+    if b.runner != .Cargo || v.failed.len() < b.units.len() { return v }
+    // The compiler says which it could not build; the others go together again.
+    let lost: Set<str> = Set.new()
+    for l in v.said.lines() {
+        if l.starts_with("error: could not compile `") { lost.insert(l.split("`")[1].clone()) }
+    }
+    let rest = [i for i in b.units if !lost.contains(crate_of(units[i]))]
+    let all = Verdict { passed: [], failed: [], said: v.said.clone() }
+    if rest.len() > 0 && rest.len() < b.units.len() {
+        all.join(run_apart(how, units, Batch { runner: .Cargo, dir: b.dir.clone(), units: rest.clone(), whole: false }, name)?)
+        for i in b.units { if !rest.contains(i) { all.failed.push(i) } }
+        return all
     }
     let parts: Vec<Batch> = []
     for i in b.units {
         let n = parts.len()
-        if n > 0 && b.runner == .Cargo && crate_of(units[parts[n - 1].units[0]]) == crate_of(units[i]) { parts[n - 1].units.push(i) } else { parts.push(Batch { runner: b.runner, dir: b.dir.clone(), units: [i], whole: false }) }
+        if n > 0 && crate_of(units[parts[n - 1].units[0]]) == crate_of(units[i]) { parts[n - 1].units.push(i) } else { parts.push(Batch { runner: b.runner, dir: b.dir.clone(), units: [i], whole: false }) }
     }
     if parts.len() < 2 { return v }
-    let all = Verdict { passed: [], failed: [] }
     for p in parts {
-        let one = run_batch(root, units, p, man, name)?
-        all.passed.append_copy(one.passed)
-        all.failed.append_copy(one.failed)
+        all.join(run_batch(how, units, p, name)?)
     }
     all
 }
-
-const ERRORS_KEPT: str = "exec 3>&1; r=\"$$1\"; shift; { \"$$@\" 2>&1 >&3 3>&-; echo $$? > \"$$r.code\"; } | tee \"$$r\" >&2; exit $$(cat \"$$r.code\")"
-const ALL_KEPT: str = "r=\"$$1\"; shift; { \"$$@\" 2>&1; echo $$? > \"$$r.code\"; } | tee \"$$r\"; exit $$(cat \"$$r.code\")"
 
 /// Loads a file into Node, beside what is loaded already.
 const RECORDED: str = "r=\"$$1\"; shift; NODE_OPTIONS=\"$${NODE_OPTIONS:-} --require=\\\"$$r\\\"\" exec \"$$@\""
