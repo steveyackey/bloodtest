@@ -1,0 +1,134 @@
+namespace bloodtest;
+
+/// What a file is to the graph. `Data` can change how code behaves without being named by it
+/// (manifests, fixtures, unknown files); `Inert` cannot, unless some code names it.
+@derive(Copy, Eq)
+pub enum Lang { Ts, Py, Cs, Go, Rust, Blood, Lean, Tla, Data, Inert }
+
+pub fn Lang.tag(l: Lang) -> str {
+    match l {
+        .Ts => "ts",
+        .Py => "py",
+        .Cs => "cs",
+        .Go => "go",
+        .Rust => "rs",
+        .Blood => "blood",
+        .Lean => "lean",
+        .Tla => "tla",
+        .Data => "data",
+        .Inert => "inert",
+    }
+}
+
+pub fn Lang.from_tag(s: str) -> Option<Lang> {
+    for l in code_langs() { if l.tag() == s { return .Some(l) } }
+    if s == "data" { return .Some(.Data) }
+    if s == "inert" { return .Some(.Inert) }
+    .None
+}
+
+pub fn code_langs() -> [Lang; 8] { [Lang.Ts, Lang.Py, Lang.Cs, Lang.Go, Lang.Rust, Lang.Blood, Lang.Lean, Lang.Tla] }
+
+/// The part after the last `/`.
+pub fn base_name(path: str) -> str {
+    let at = std.text.rfind(path, "/") ?? return path.clone()
+    path[at + 1..path.len()].clone()
+}
+
+/// The folder of a path, `""` at the root.
+pub fn dir_name(path: str) -> str {
+    let at = std.text.rfind(path, "/") ?? return ""
+    path[0..at].clone()
+}
+
+/// `dir/name`, or `name` at the root.
+pub fn in_dir(dir: str, name: str) -> str {
+    if dir.is_empty() { name.clone() } else { "$dir/$name" }
+}
+
+/// Whether `path` lies somewhere below `dir` (`""` is the root).
+pub fn under(path: str, dir: str) -> bool {
+    dir.is_empty() || (path.len() > dir.len() && path.starts_with(dir) && path.byte(dir.len()) == '/')
+}
+
+/// `path` as seen from `dir`, which it lies under.
+pub fn below(path: str, dir: str) -> str { if dir.is_empty() { path.clone() } else { path[dir.len() + 1..path.len()].clone() } }
+
+pub fn ends_with_any(s: str, tails: Vec<str>) -> bool { tails.any { t => s.ends_with(t) } }
+
+pub fn inert_exts() -> Vec<str> {
+    [".md", ".mdx", ".rst", ".adoc", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".svg", ".pdf", ".woff", ".woff2", ".ttf", ".otf", ".mp4", ".mov"]
+}
+
+pub fn style_exts() -> Vec<str> { [".css", ".scss", ".sass", ".less", ".styl", ".pcss"] }
+
+/// Code that the languages here cannot build in. C and C++ are not among it: Go and Rust can.
+fn foreign_exts() -> Vec<str> { [".java", ".kt", ".kts", ".scala", ".ex", ".exs", ".erl", ".php", ".rb", ".swift", ".dart", ".fs", ".vb", ".lua", ".clj"] }
+
+pub fn is_js(path: str) -> bool {
+    ends_with_any(path, [".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs", ".vue", ".svelte", ".astro"])
+}
+
+fn has_part(path: str, part: str) -> bool { path.starts_with("$part/") || path.contains("/$part/") }
+
+pub fn Lang.of(path: str) -> Lang {
+    let base = base_name(path)
+    let fixture = has_part(path, "testdata") || has_part(path, "fixtures") || has_part(path, "__fixtures__") || has_part(path, "__snapshots__")
+    if base == "package.blood" || base == "workspace.blood" { return .Data }
+    if has_part(path, "vendor") || has_part(path, "testdata") { return .Data }
+    if is_js(path) { return .Ts }
+    if ends_with_any(path, [".py", ".pyi"]) { return .Py }
+    if path.ends_with(".cs") { return .Cs }
+    if path.ends_with(".go") { return .Go }
+    if path.ends_with(".rs") { return .Rust }
+    if path.ends_with(".blood") { return .Blood }
+    if path.ends_with(".lean") { return .Lean }
+    if path.ends_with(".tla") { return .Tla }
+    if fixture { return .Data }
+    if ends_with_any(base, inert_exts()) || ends_with_any(base, foreign_exts()) { return .Inert }
+    if base.starts_with("LICENSE") || base == "NOTICE" || base == "CODEOWNERS" || base == ".gitignore" || base == ".gitattributes" || base == ".editorconfig" { return .Inert }
+    if path.starts_with(".github/") || path.starts_with(".vscode/") || path.starts_with(".idea/") || path.starts_with(".claude/") { return .Inert }
+    .Data
+}
+
+/// The one language a data file can matter to, or `.None` when it may matter to all.
+pub fn data_scope(path: str) -> Option<Lang> {
+    let base = base_name(path)
+    let ts: Vec<str> = ["package.json", "package-lock.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "yarn.lock", "bun.lock", "bun.lockb", ".npmrc", ".babelrc", "nx.json", "turbo.json"]
+    if ts.contains(base) || (base.starts_with("tsconfig") && base.ends_with(".json")) || base.ends_with(".snap") || base.starts_with(".eslintrc") || base.starts_with(".prettierrc") { return .Some(.Ts) }
+    if ends_with_any(base, [".esproj"]) { return .Some(.Ts) }
+    if ends_with_any(base, [".csproj", ".sln", ".slnx", ".props", ".targets", ".cshtml", ".razor", ".resx", ".runsettings"]) { return .Some(.Cs) }
+    let cs: Vec<str> = ["global.json", "nuget.config", "NuGet.config", "NuGet.Config", "packages.lock.json"]
+    if cs.contains(base) || (base.starts_with("appsettings.") && base.ends_with(".json")) || base == "launchSettings.json" { return .Some(.Cs) }
+    let py: Vec<str> = ["pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini", "uv.lock", "poetry.lock", "Pipfile", "Pipfile.lock", ".python-version"]
+    if py.contains(base) || (base.contains("requirements") && base.ends_with(".txt")) { return .Some(.Py) }
+    let go: Vec<str> = ["go.mod", "go.sum", "go.work", "go.work.sum"]
+    if go.contains(base) || base.ends_with(".go") { return .Some(.Go) }
+    let rs: Vec<str> = ["Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"]
+    if rs.contains(base) || base.ends_with(".rs") || path.ends_with(".cargo/config.toml") { return .Some(.Rust) }
+    let lean: Vec<str> = ["lean-toolchain", "lakefile.toml", "lake-manifest.json"]
+    if lean.contains(base) || base.ends_with(".lean") { return .Some(.Lean) }
+    if base.ends_with(".tla") { return .Some(.Tla) }
+    let blood: Vec<str> = ["package.blood", "workspace.blood", "package.lock", "blood-lint.json"]
+    if blood.contains(base) || base.ends_with(".blood") { return .Some(.Blood) }
+    .None
+}
+
+/// Whether the tools of `path`'s language take it for a test by its name.
+pub fn test_name(path: str, lang: Lang) -> bool {
+    let base = base_name(path)
+    match lang {
+        .Ts => base.contains(".test.") || base.contains(".spec.") || (has_part(path, "__tests__") && is_js(path)),
+        .Py => (base.starts_with("test_") && base.ends_with(".py")) || base.ends_with("_test.py"),
+        .Go => base.ends_with("_test.go"),
+        .Blood => base.ends_with("_tests.blood") || base.ends_with("_spec.blood") || base == "tests.blood",
+        .Cs | .Rust | .Lean | .Tla | .Data | .Inert => false,
+    }
+}
+
+/// JavaScript that a test tool loads by itself, before any test.
+pub fn js_config_name(path: str) -> bool {
+    let base = base_name(path)
+    let tools: Vec<str> = ["vite", "vitest", "jest", "babel", "nuxt", "svelte", "astro", "postcss", "tailwind", "uno", "unocss", "swc", "vue", "metro"]
+    (base.contains(".config.") && tools.contains(base.split(".")[0])) || base.contains(".setup.") || base.starts_with(".mocharc.") || base.starts_with(".babelrc.") || base.contains(".workspace.") || base.starts_with("setupTests.") || base.starts_with("vitest.") || base.starts_with("jest.")
+}

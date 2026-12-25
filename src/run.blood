@@ -1,0 +1,573 @@
+namespace bloodtest;
+
+/// Which units of one call passed and which failed; a unit in neither has no result.
+/// `said` is what Cargo reported on its way.
+pub struct Verdict { pub passed: Vec<u64>, pub failed: Vec<u64>, pub said: str = "" }
+
+fn read_or_nothing(path: str) -> str needs { std.sys.Fs } { std.text.from_utf8_lossy(std.sys.Fs.read(path) ?? []) }
+
+/// The units of one call to a tool, as places in `Plan.units`.
+pub struct Batch { pub runner: Runner, pub dir: str, pub units: Vec<u64>, pub whole: bool }
+
+/// More names than this in one call come near what a command line can hold.
+const MOST: u64 = 300
+
+/// The crate of a unit of Cargo.
+fn crate_of(u: Unit) -> str { u.target.split("|")[0].clone() }
+
+/// Whether one call can run the unit with those of the batch, and no more than was chosen. Cargo
+/// takes names of files for all crates of a call, so only crates that run in full go together.
+fn fits(units: Vec<Unit>, chosen: Vec<u64>, b: Batch, u: Unit) -> bool {
+    let last = units[b.units[b.units.len() - 1]].clone()
+    if u.runner == .Lake { return last.target.starts_with("+") }
+    if u.runner != .Cargo { return true }
+    if crate_of(last) == crate_of(u) { return true }
+    in_full(units, chosen, last) && in_full(units, chosen, u)
+}
+
+/// Whether all units of the unit's crate are chosen.
+fn in_full(units: Vec<Unit>, chosen: Vec<u64>, u: Unit) -> bool {
+    for i in 0..units.len() { if units[i].runner == .Cargo && units[i].dir == u.dir && crate_of(units[i]) == crate_of(u) && !chosen.contains(i) { return false } }
+    true
+}
+
+/// Units that one call of their tool can run together.
+pub fn batches(units: Vec<Unit>, chosen: Vec<u64>) -> Vec<Batch> {
+    let out: Vec<Batch> = []
+    for i in chosen {
+        let u = units[i].clone()
+        // These tell how it went by their exit status alone.
+        let alone = u.runner == .Node || u.runner == .Tsx || u.runner == .Mocha || u.runner == .Bun || u.runner == .Tlc || u.runner == .Tlapm || (u.runner == .Lake && !u.target.starts_with("+"))
+        let n = out.len()
+        let joins = n > 0 && !alone && fits(units, chosen, out[n - 1], u) && out[n - 1].runner == u.runner && out[n - 1].dir == u.dir && out[n - 1].units.len() < MOST
+        if joins { out[n - 1].units.push(i) } else { out.push(Batch { runner: u.runner, dir: u.dir.clone(), units: [i], whole: false }) }
+    }
+    for b in mut out {
+        let all: u64 = 0
+        for u in units { if u.runner == b.runner && u.dir == b.dir { all += 1 } }
+        b.whole = all == b.units.len()
+    }
+    out
+}
+
+fn tool_above(root: str, dir: str, rel: str) -> Option<str> needs { std.sys.Fs } {
+    for d in upward(dir) {
+        let path = "$root/${in_dir(d, rel)}"
+        if std.sys.Fs.exists(path) ?? false { return .Some(path) }
+    }
+    .None
+}
+
+fn js_tool(root: str, dir: str, name: str) -> Vec<str> needs { std.sys.Fs } {
+    if tool_above(root, dir, "node_modules/.bin/$name") is .Some(p) { [p.clone()] } else if name == "vp" { [name.clone()] } else { ["npx", "--no-install", name.clone()] }
+}
+
+/// Whether `dotnet test` hands over to Microsoft.Testing.Platform, which has options of its own.
+/// The nearest global.json decides.
+pub fn new_platform(project: str, man: Map<str, str>) -> bool {
+    for d in upward(dir_name(project)) { if man.get_view(in_dir(d, "global.json")) is .Some(text) { return text.contains("Microsoft.Testing.Platform") } }
+    false
+}
+
+/// `dotnet test` for that platform. Filters and reports are the test framework's there.
+pub fn platform_line(project: str, classes: Vec<str>, whole: bool, report: str, man: Map<str, str>) -> Vec<str> {
+    let text = std.text.ascii_lower_str(man.get(project) ?? "")
+    for d in upward(dir_name(project)) { text.push(std.text.ascii_lower_str(man.get(in_dir(d, "Directory.Build.props")) ?? "")) }
+    let cmd: Vec<str> = ["dotnet", "test", "--project", base_name(project)]
+    let to: Vec<str> = ["--results-directory", dir_name(report)]
+    if text.contains("xunit.v3") {
+        cmd.append_cloned(["--report-xunit-trx", "--report-xunit-trx-filename", base_name(report)])
+        cmd.append_cloned(to)
+        if !whole { for c in classes { cmd.append_cloned(["--filter-class", "*$c"]) } }
+        return cmd
+    }
+    if text.contains("mstest.sdk") || text.contains("trxreport") {
+        cmd.append_cloned(["--report-trx", "--report-trx-filename", base_name(report)])
+        cmd.append_cloned(to)
+    }
+    // Of other frameworks, such as TUnit, all tests run.
+    if !whole && (text.contains("mstest") || text.contains("nunit")) {
+        cmd.append_cloned(["--filter", std.text.join([ "FullyQualifiedName~$c" for c in classes ], "|")])
+    }
+    cmd
+}
+
+/// What to run, without the shell.
+pub fn command_line(root: str, units: Vec<Unit>, b: Batch, report: str, man: Map<str, str>) -> Vec<str> needs { std.sys.Fs } {
+    let targets = [units[i].target.clone() for i in b.units]
+    let cmd: Vec<str> = []
+    match b.runner {
+        .Vitest => {
+            cmd = js_tool(root, b.dir, "vitest")
+            cmd.append_cloned(["run", "--reporter=default", "--reporter=json", "--outputFile.json=$report"])
+            cmd.append_cloned(targets)
+        }
+        .VitePlus => {
+            cmd = js_tool(root, b.dir, "vp")
+            cmd.append_cloned(["test", "run", "--reporter=default", "--reporter=json", "--outputFile.json=$report"])
+            cmd.append_cloned(targets)
+        }
+        .Node => { cmd = ["node", "--test", targets[0].clone()] }
+        .Tsx => {
+            cmd = js_tool(root, b.dir, "tsx")
+            cmd.append_cloned(["--test", targets[0].clone()])
+        }
+        .Jest => {
+            cmd = js_tool(root, b.dir, "jest")
+            cmd.append_cloned(["--json", "--outputFile=$report", "--runTestsByPath"])
+            cmd.append_cloned(targets)
+        }
+        .Mocha => {
+            cmd = js_tool(root, b.dir, "mocha")
+            cmd.push(targets[0].clone())
+        }
+        .Bun => { cmd = ["bun", "test", "./${targets[0]}"] }
+        .Pytest => {
+            if std.sys.Fs.exists("$root/${in_dir(b.dir, "uv.lock")}") ?? false {
+                cmd = ["uv", "run", "python", "-m", "pytest"]
+            } else if std.sys.Fs.exists("$root/${in_dir(b.dir, "poetry.lock")}") ?? false {
+                cmd = ["poetry", "run", "python", "-m", "pytest"]
+            } else if tool_above(root, b.dir, ".venv/bin/python") is .Some(p) {
+                cmd = [p.clone(), "-m", "pytest"]
+            } else { cmd = ["python3", "-m", "pytest"] }
+            cmd.append_cloned(["--junitxml=$report", "-o", "junit_family=xunit1"])
+            cmd.append_cloned(targets)
+        }
+        .Dotnet => {
+            let classes: Vec<str> = []
+            for t in targets { for c in t.split("|") { classes.push(c.clone()) } }
+            if new_platform(b.dir, man) { return platform_line(b.dir, classes, b.whole, report, man) }
+            cmd = ["dotnet", "test", base_name(b.dir), "--logger", "trx;LogFileName=$report"]
+            if !b.whole { cmd.append_cloned(["--filter", std.text.join([ "FullyQualifiedName~$c" for c in classes ], "|")]) }
+        }
+        .Go => {
+            cmd = ["go", "test"]
+            cmd.append_cloned(targets)
+        }
+        .Cargo => { cmd = cargo_line(units, b, "") }
+        .Blood => {
+            cmd = ["blood", "test"]
+            cmd.append_cloned(targets)
+        }
+        .Lake => {
+            if targets[0].starts_with("+") {
+                cmd = ["lake", "build"]
+                cmd.append_cloned(targets)
+            } else if (std.sys.Fs.exists("$root/${in_dir(b.dir, "lakefile.toml")}") ?? false) || (std.sys.Fs.exists("$root/${in_dir(b.dir, "lakefile.lean")}") ?? false) {
+                cmd = ["lake", "env", "lean", targets[0].clone()]
+            } else { cmd = ["lean", targets[0].clone()] }
+        }
+        .Tlc => {
+            let t = targets[0].split("|")
+            // The version that the repository keeps, if it does.
+            cmd = if std.sys.Fs.exists("$root/${in_dir(b.dir, "tla2tools.jar")}") ?? false { ["java", "-XX:+UseParallelGC", "-cp", "tla2tools.jar", "tlc2.TLC"] } else { ["tlc"] }
+            cmd.append_cloned(["-workers", "auto", "-cleanup", "-metadir", "$report.states", "-config", t[0].clone(), t[1].clone()])
+        }
+        .Tlapm => { cmd = ["tlapm", targets[0].clone()] }
+    }
+    cmd
+}
+
+/// The call that tests the crates of a batch: by nextest, with its settings in the file `with`, or
+/// by Cargo itself.
+fn cargo_line(units: Vec<Unit>, b: Batch, with: str) -> Vec<str> {
+    let cmd: Vec<str> = if with.is_empty() { ["cargo", "test", "--no-fail-fast"] } else { ["cargo", "nextest", "run", "--no-fail-fast", "--no-tests=pass", "--tool-config-file", "bloodtest:$with"] }
+    let crates: Vec<str> = []
+    for i in b.units {
+        let k = crate_of(units[i])
+        if crates.contains(k) { continue }
+        cmd.append_cloned(["-p", k.clone()])
+        crates.push(k)
+    }
+    if in_full(units, b.units, units[b.units[0]]) { return cmd }
+    for i in b.units {
+        let t = units[i].target.split("|")
+        if t.len() == 3 { cmd.append_cloned(["--test", t[2].clone()]) } else {
+            if t[1].starts_with("lib") { cmd.push("--lib") }
+            cmd.append_cloned(["--bins", "--examples"])
+        }
+    }
+    cmd
+}
+
+/// The crates whose examples in comments the call of `cargo_line` leaves out.
+fn docs_left(units: Vec<Unit>, b: Batch, nextest: bool) -> Vec<str> {
+    if !nextest && in_full(units, b.units, units[b.units[0]]) { return [] }
+    [crate_of(units[i]) for i in b.units if units[i].target.ends_with("|lib+docs")]
+}
+
+/// What failed, by the end of what Cargo prints: lines such as `-p a --test b` in backquotes.
+pub fn cargo_failures(text: str) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = []
+    let on = false
+    for l in text.lines() {
+        if l.starts_with("error: ") && (l.contains("target failed") || l.contains("targets failed")) { on = true }
+        if !on || !l.trim().starts_with("`") { continue }
+        let w = std.text.split_whitespace(l.replace("`", " "))
+        let k = ""
+        let name = ""
+        for i in 0..w.len() {
+            if i + 1 >= w.len() { break }
+            if w[i] == "-p" { k = w[i + 1].split("@")[0].clone() }
+            if w[i] == "--test" { name = w[i + 1].clone() }
+        }
+        out.push(("$k|$name", false))
+    }
+    out
+}
+
+/// The same from the report of nextest, whose suites are `crate`, `crate::bin/x` or `crate::test`.
+pub fn nextest_results(text: str) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = []
+    for t in tags(text) {
+        if t.0 == "testsuite" {
+            let n = (t.1.get("name") ?? "").split("::")
+            out.push(("${n[0]}|${if n.len() > 1 && !n[1].contains("/") { n[1].clone() } else { "" }}", true))
+        }
+        if (t.0 == "failure" || t.0 == "error") && out.len() > 0 {
+            let n = out.len() - 1
+            out[n].1 = false
+        }
+    }
+    out
+}
+
+fn is_target(u: Unit, name: str) -> bool {
+    let t = u.target.split("|")
+    let n = name.split("|")
+    if n[0] != t[0] && !n[0].is_empty() { return false }
+    t.len() == 1 || (if t.len() == 3 { t[2] == n[1] } else { n[1].is_empty() })
+}
+
+/// All that ran passed but for what is said to have failed.
+fn all_but(units: Vec<Unit>, b: Batch, results: Vec<(str, bool)>, is_of: (Unit, str) -> bool) -> Verdict {
+    let v = Verdict { passed: [], failed: [] }
+    for i in b.units {
+        let bad = false
+        for r in results { if !r.1 && is_of(units[i], r.0) { bad = true } }
+        if bad { v.failed.push(i) } else { v.passed.push(i) }
+    }
+    if v.failed.len() == 0 { return Verdict { passed: [], failed: b.units.clone() } }
+    v
+}
+
+/// The files that Lean says something about: `error: A/B.lean:3:1: ..`.
+fn lean_said(out: str, what: str) -> Vec<(str, bool)> {
+    let found: Vec<(str, bool)> = []
+    for l in out.lines() {
+        if !l.contains(what) { continue }
+        let at = l.find(".lean:") ?? continue
+        let words = std.text.split_whitespace(l[0..at + 5])
+        found.push((words[words.len() - 1].clone(), false))
+    }
+    found
+}
+
+/// The folder a tool starts in. For .NET `dir` is the project file.
+pub fn start_dir(root: str, b: Batch) -> str {
+    let d = if b.runner == .Dotnet { dir_name(b.dir) } else { b.dir.clone() }
+    if d.is_empty() { root.clone() } else { "$root/$d" }
+}
+
+/// From a report that says for each unit how it went, given in pairs of a name and whether that
+/// passed. A failure that belongs to no unit makes all of the report worthless.
+fn judge(units: Vec<Unit>, b: Batch, results: Vec<(str, bool)>, is_of: (Unit, str) -> bool) -> Verdict {
+    let v = Verdict { passed: [], failed: [] }
+    let bad: Set<u64> = Set.new()
+    let good: Set<u64> = Set.new()
+    for r in results {
+        let hit = false
+        for i in b.units {
+            if !is_of(units[i], r.0) { continue }
+            hit = true
+            if r.1 { good.insert(i) } else { bad.insert(i) }
+        }
+        if !hit && !r.1 { return Verdict { passed: [], failed: b.units.clone() } }
+    }
+    // The tool failed, and no result says why.
+    if bad.len() == 0 { return Verdict { passed: [], failed: b.units.clone() } }
+    for i in b.units {
+        if bad.contains(i) { v.failed.push(i) } else if good.contains(i) { v.passed.push(i) }
+    }
+    v
+}
+
+pub fn js_results(text: str) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = []
+    let v = std.json.Value.parse(text) ?? return out
+    if v.get_view("testResults") is .Some(all) {
+        for i in 0..all.len() {
+            if all.at_view(i) is .Some(t) {
+                let name = if t.get_view("name") is .Some(n) { n.as_str() ?? "" } else { "" }
+                let status = if t.get_view("status") is .Some(s) { s.as_str() ?? "" } else { "" }
+                out.push((name, status == "passed"))
+            }
+        }
+    }
+    out
+}
+
+/// Calls `each` with every opening tag of an XML text.
+fn tags(text: str) -> Vec<(str, Map<str, str>)> {
+    let out: Vec<(str, Map<str, str>)> = []
+    let s = xml.Scanner.new()
+    s.push(std.bytes.of_str(text))
+    s.finish()
+    loop {
+        let step = s.next() ?? break
+        match step {
+            .Token { token } => {
+                if token.kind != .StartTag && token.kind != .EmptyTag { continue }
+                let attrs: Map<str, str> = Map.new()
+                let it = token.attrs(s.buffer())
+                while it.next(s.buffer()) is .Some(a) { attrs.insert(std.text.from_utf8_lossy(a.local(s.buffer())), a.value(s.buffer())) }
+                out.push((std.text.from_utf8_lossy(token.local(s.buffer())), move attrs))
+            }
+            .NeedMore | .Eof => break,
+        }
+    }
+    out
+}
+
+pub fn pytest_results(text: str) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = []
+    for t in tags(text) {
+        if t.0 == "testcase" { out.push((t.1.get("file") ?? "", true)) }
+        if (t.0 == "failure" || t.0 == "error") && out.len() > 0 {
+            let n = out.len() - 1
+            out[n].1 = false
+        }
+    }
+    out
+}
+
+pub fn dotnet_results(text: str) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = []
+    let class_of: Map<str, str> = Map.new()
+    let id = ""
+    let all = tags(text)
+    for t in all {
+        if t.0 == "UnitTest" { id = t.1.get("id") ?? "" }
+        if t.0 == "TestMethod" { class_of.insert(id.clone(), t.1.get("className") ?? "") }
+    }
+    for t in all {
+        if t.0 != "UnitTestResult" { continue }
+        let outcome = t.1.get("outcome") ?? ""
+        out.push((class_of.get(t.1.get("testId") ?? "") ?? "", outcome == "Passed" || outcome == "NotExecuted"))
+    }
+    out
+}
+
+pub fn go_results(text: str) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = []
+    for l in text.lines() {
+        let w = l.split("\t")
+        if w.len() < 2 { continue }
+        let first = w[0].trim()
+        if first == "ok" || first == "?" { out.push((w[1].trim(), true)) }
+        if first == "FAIL" { out.push((std.text.split_whitespace(w[1])[0].clone(), false)) }
+    }
+    out
+}
+
+fn class_name(full: str) -> str {
+    // NUnit adds the arguments of a fixture: `N.Tests(1.5)`, `N.Tests<int>`.
+    let s = full.split("(")[0].split("<")[0].split(",")[0].split("`")[0].replace("+", ".")
+    let parts = s.split(".")
+    parts[parts.len() - 1].clone()
+}
+
+/// Whether `path`, which a tool gave in full or from its own folder, is the unit's file.
+fn same_file(u: Unit, path: str) -> bool { path == u.target || path.ends_with("/${u.name}") }
+
+pub fn read_verdict(units: Vec<Unit>, b: Batch, code: u8, report: str, out: str, man: Map<str, str>) -> Verdict {
+    // The proof system can end well with steps that it could not prove.
+    if b.runner == .Tlapm && (out.contains("obligation failed") || out.contains("obligations failed") || out.contains("[ERROR]")) { return Verdict { passed: [], failed: b.units.clone() } }
+    if b.runner == .Tlc {
+        // A model of what goes wrong without a safeguard has to go wrong: 10 to 13 are violations.
+        let text = man.get(in_dir(b.dir, units[b.units[0]].target.split("|")[0])) ?? ""
+        let holds = if text.contains("bloodtest: must fail") { code >= 10 && code <= 13 } else { code == 0 }
+        return if holds { Verdict { passed: b.units.clone(), failed: [] } } else { Verdict { passed: [], failed: b.units.clone() } }
+    }
+    if b.runner == .Lake {
+        // A proof with a hole in it is none.
+        let holes = lean_said(out, "declaration uses")
+        if code == 0 && holes.len() == 0 { return Verdict { passed: b.units.clone(), failed: [] } }
+        let bad = lean_said(out, "error")
+        bad.append_cloned(holes)
+        let v = all_but(units, b, bad) { u, name => same_file(u, name) || u.name == in_dir(u.dir, name) }
+        // What did not come to be built has no result.
+        if code != 0 { v.passed = [] }
+        return v
+    }
+    if code == 0 { return Verdict { passed: b.units.clone(), failed: [] } }
+    match b.runner {
+        .Vitest | .VitePlus | .Jest => judge(units, b, js_results(report)) { u, name => same_file(u, name) },
+        // 5: there was no test in the files.
+        .Pytest => if code == 5 { Verdict { passed: b.units.clone(), failed: [] } } else { judge(units, b, pytest_results(report)) { u, name => same_file(u, name) } },
+        .Dotnet => {
+            // With several frameworks each writes over the report of the one before.
+            if (man.get(b.dir) ?? "").contains("<TargetFrameworks>") { return Verdict { passed: [], failed: b.units.clone() } }
+            judge(units, b, dotnet_results(report)) { u, name => u.target.split("|").contains(class_name(name)) }
+        }
+        .Go => {
+            let module = go_module(man.get(in_dir(b.dir, "go.mod")) ?? "")
+            judge(units, b, go_results(out)) { u, name => name == module && u.target == "." || name == "$module/${u.target.replace("./", "")}" }
+        }
+        .Cargo => if code == 101 { all_but(units, b, cargo_failures(report)) { u, name => is_target(u, name) } } else if code == 100 { all_but(units, b, nextest_results(report)) { u, name => is_target(u, name) } } else { Verdict { passed: [], failed: b.units.clone() } },
+        .Blood | .Node | .Tsx | .Mocha | .Bun | .Lake | .Tlc | .Tlapm => Verdict { passed: [], failed: b.units.clone() },
+    }
+}
+
+pub fn run_batch(root: str, units: Vec<Unit>, b: Batch, man: Map<str, str>, name: str) -> Verdict needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    // Some .NET frameworks refuse any other ending.
+    let report = if b.runner == .Dotnet { "$name.trx" } else { name.clone() }
+    if std.sys.Fs.exists(report)? { std.sys.Fs.remove(report)? }
+    let line = command_line(root, units, b, report, man)
+    let docs: Vec<str> = []
+    if b.runner == .Cargo {
+        // A repository that has settings for nextest wants its tests run by it.
+        let nextest = std.sys.Fs.exists("$root/${in_dir(b.dir, ".config/nextest.toml")}")? && has_nextest()
+        docs = docs_left(units, b, nextest)
+        if nextest {
+            std.sys.write_text("$name.toml", "[profile.default.junit]\npath = \"$report\"\n")?
+            line = cargo_line(units, b, "$name.toml")
+        }
+    }
+    // These say only in what they print how each part went. It is shown and kept.
+    let keep = b.runner == .Lake || b.runner == .Tlapm || b.runner == .Cargo || b.runner == .Blood
+    let kept = if b.runner == .Cargo && line[1] != "test" { "$name.errors" } else { report.clone() }
+    if keep {
+        let all: Vec<str> = ["sh", "-c", if b.runner == .Cargo { ERRORS_KEPT } else { ALL_KEPT }, "sh", kept.clone()]
+        all.append_cloned(line)
+        line = move all
+    }
+    let cmd = std.sys.argv_command(line)
+    std.sys.in_dir(mut cmd, start_dir(root, b))
+    // Go says how each package went only in what it prints.
+    cmd.stdout = if b.runner == .Go { std.sys.Stream.Capture } else { std.sys.Stream.Inherit }
+    cmd.stderr = std.sys.Stream.Inherit
+    let done = std.sys.Process.run_status(cmd)?
+    if !done.stdout.is_empty() { std.sys.Stdio.write_out(done.stdout)? }
+    let code: u8 = match done.status {
+        .Code { code } => code,
+        .Signal { .. } | .Unknown => 255,
+    }
+    let text = if std.sys.Fs.exists(report)? { std.text.from_utf8_lossy(std.sys.Fs.read(report)?) } else { "" }
+    let v = read_verdict(units, b, code, text, if keep { text } else { done.stdout }, man)
+    if keep { v.said = read_or_nothing(kept) }
+    if docs.len() > 0 && v.passed.len() > 0 {
+        let more: Vec<str> = ["cargo", "test", "--doc"]
+        for d in docs { more.append_cloned(["-p", d.clone()]) }
+        let cmd2 = std.sys.argv_command(more)
+        std.sys.in_dir(mut cmd2, start_dir(root, b))
+        cmd2.stdout = std.sys.Stream.Inherit
+        cmd2.stderr = std.sys.Stream.Inherit
+        if std.sys.Process.run_status(cmd2)?.status != (std.sys.Exit.Code { code: 0 }) {
+            for i in b.units { if units[i].target.ends_with("|lib+docs") && !v.failed.contains(i) { v.failed.push(i) } }
+            v.passed = [i for i in v.passed if !v.failed.contains(i)]
+        }
+    }
+    v
+}
+
+fn has_nextest() -> bool needs { std.sys.Process } {
+    let cmd = std.sys.argv_command(["cargo", "nextest", "--version"])
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Capture
+    let done = std.sys.Process.run_status(cmd) ?? return false
+    done.status == (std.sys.Exit.Code { code: 0 })
+}
+
+/// Runs a call and, when it fails without saying which of several packages did, each by itself:
+/// one that cannot be built takes the others with it.
+/// The tests that Blood says failed or could not be built; nothing when it did not get that far.
+pub fn blood_failures(said: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let last = ""
+    for l in said.lines() {
+        if l.starts_with("refused request:") { return [] }
+        if l.starts_with("  fail ") { out.push(last.clone()) } else if l.starts_with("refused ") && !l.contains(": incomplete reach") {
+            let rest = l[8..l.len()].clone()
+            // A name can have a colon itself; the reason starts in one of these ways.
+            let at = rest.find(": [") ?? rest.find(": ") ?? rest.len()
+            out.push(rest[0..at].clone())
+        } else if l.contains(" (depth ") { last = l[0..l.find(" (depth ") ?? 0].clone() }
+    }
+    out
+}
+
+/// Whether a source declares the test, whose name may stand behind that of its namespace.
+pub fn declares(text: str, name: str) -> bool {
+    let rest = name.clone()
+    loop {
+        if text.contains("test \"$rest\"") { return true }
+        let cut = rest.find(".") ?? return false
+        rest = rest[cut + 1..rest.len()].clone()
+    }
+}
+
+/// Which of several packages have failed, or `.None` if that cannot be told.
+fn blood_verdict(root: str, units: Vec<Unit>, b: Batch, said: str) -> Option<Verdict> needs { std.sys.Fs } {
+    let names = blood_failures(said)
+    if names.is_empty() { return .None }
+    let bad: Set<u64> = Set.new()
+    let found: Set<str> = Set.new()
+    for i in b.units {
+        let next: Vec<str> = ["$root/${units[i].name}"]
+        while next.len() > 0 {
+            let dir = next.pop() ?? break
+            for e in std.sys.Fs.list(dir) ?? return .None {
+                if e.name.starts_with(".") { continue }
+                if e.kind == .Dir { next.push("$dir/${e.name}") }
+                if !e.name.ends_with(".blood") { continue }
+                let text = read_or_nothing("$dir/${e.name}")
+                for n in names {
+                    if declares(text, n) {
+                        bad.insert(i)
+                        found.insert(n.clone())
+                    }
+                }
+            }
+        }
+    }
+    if names.any({ n => !found.contains(n) }) { return .None }
+    .Some(Verdict { passed: [i for i in b.units if !bad.contains(i)], failed: [i for i in b.units if bad.contains(i)] })
+}
+
+pub fn run_apart(root: str, units: Vec<Unit>, b: Batch, man: Map<str, str>, name: str) -> Verdict needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let v = run_batch(root, units, b, man, name)?
+    if (b.runner != .Cargo && b.runner != .Blood) || v.failed.len() < b.units.len() { return v }
+    // The whole workspace has to load, so each alone would fail in the same way.
+    if b.runner == .Blood && v.said.contains("\nrefused request: ") { return v }
+    if b.runner == .Blood && b.units.len() > 1 { if blood_verdict(root, units, b, v.said) is .Some(w) { return w } }
+    if b.runner == .Cargo {
+        // The compiler says which it could not build; the others go together again.
+        let lost: Set<str> = Set.new()
+        for l in v.said.lines() {
+            if l.starts_with("error: could not compile `") { lost.insert(l.split("`")[1].clone()) }
+        }
+        let rest = [i for i in b.units if !lost.contains(crate_of(units[i]))]
+        if rest.len() > 0 && rest.len() < b.units.len() {
+            let more = run_apart(root, units, Batch { runner: .Cargo, dir: b.dir.clone(), units: rest.clone(), whole: false }, man, name)?
+            for i in b.units { if !rest.contains(i) { more.failed.push(i) } }
+            return more
+        }
+    }
+    let parts: Vec<Batch> = []
+    for i in b.units {
+        let n = parts.len()
+        if n > 0 && b.runner == .Cargo && crate_of(units[parts[n - 1].units[0]]) == crate_of(units[i]) { parts[n - 1].units.push(i) } else { parts.push(Batch { runner: b.runner, dir: b.dir.clone(), units: [i], whole: false }) }
+    }
+    if parts.len() < 2 { return v }
+    let all = Verdict { passed: [], failed: [] }
+    for p in parts {
+        let one = run_batch(root, units, p, man, name)?
+        all.passed.append_copy(one.passed)
+        all.failed.append_copy(one.failed)
+    }
+    all
+}
+
+const ERRORS_KEPT: str = "exec 3>&1; r=\"$$1\"; shift; { \"$$@\" 2>&1 >&3 3>&-; echo $$? > \"$$r.code\"; } | tee \"$$r\" >&2; exit $$(cat \"$$r.code\")"
+const ALL_KEPT: str = "r=\"$$1\"; shift; { \"$$@\" 2>&1; echo $$? > \"$$r.code\"; } | tee \"$$r\"; exit $$(cat \"$$r.code\")"

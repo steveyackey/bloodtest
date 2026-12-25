@@ -1,0 +1,2 @@
+# A line counts only for the content it names, so keeping both sides of a merge is safe.
+bloodtest.graph merge=union linguist-generated

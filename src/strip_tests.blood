@@ -1,0 +1,55 @@
+namespace bloodtest;
+
+fn plain(lang: Lang, s: str) -> str {
+    let c = strip("x.ts", lang, std.bytes.of_str(s))
+    if !c.exact { return "UNSURE" }
+    std.text.from_utf8_lossy(c.text)
+}
+
+test "comments and layout do not count" {
+    assert plain(.Ts, "// a\nlet x = 1 /* b */\n\n\n  let y = [ 2, 3 ]\n") == "let x = 1\nlet y =[2,3]"
+    assert plain(.Cs, "class A { // hi\n  int X;\n}\n") == "class A{int X;}"
+    assert plain(.Go, "package a\n\n// F does\nfunc F() {}\n") == "package a\nfunc F(){}"
+    assert plain(.Rust, "fn a() {} /* x /* y */ z */ fn b() {}") == "fn a(){}fn b(){}"
+    assert plain(.Blood, "fn a() { 1 } // one\n") == "fn a(){1}"
+}
+
+test "python keeps indentation and drops blank and comment lines" {
+    assert plain(.Py, "if a:\n    b = 1  # one\n\n# two\n    c = 2\n") == "if a:\n    b = 1\n    c = 2"
+    assert plain(.Py, "if a:\n    b\nc\n") != plain(.Py, "if a:\n    b\n    c\n")
+}
+
+test "strings are kept as they are" {
+    assert plain(.Ts, "a = 'x  // y'") == "a = 'x  // y'"
+    assert plain(.Ts, "a = `x $${ f('}') } // y`") == "a = `x $${ f('}') } // y`"
+    assert plain(.Py, "a = '''# no\n\n  x'''") == "a = '''# no\n\n  x'''"
+    assert plain(.Cs, "a = @\"c:\\\" + \"// x\";") == "a = @\"c:\\\" + \"// x\";"
+    assert plain(.Rust, "a = r#\"\" // \"#; 'x' 'a: '\\'' b") == "a = r#\"\" // \"#;'x' 'a: '\\'' b"
+}
+
+test "regular expressions are told from division" {
+    assert plain(.Ts, "a = b / c // d") == "a = b / c"
+    assert plain(.Ts, "a = /[/*]\\/\"/.test(b) // d") == "a = /[/*]\\/\"/.test(b)"
+    assert plain(.Ts, "return /'/") == "return /'/"
+}
+
+test "what is not certain is said" {
+    assert plain(.Ts, "(a) / b") == "UNSURE"
+    assert plain(.Py, "f\"{d[\"#\"]}\"") == "UNSURE"
+    assert plain(.Ts, "a = 'x\n") == "UNSURE"
+}
+
+test "comments that tools read count" {
+    assert plain(.Ts, "// @vitest-environment jsdom\nx") != plain(.Ts, "x")
+    assert plain(.Go, "//go:embed a.txt\nvar x string") != plain(.Go, "var x string")
+    assert plain(.Go, "// Output: 1\n}") != plain(.Go, "// Output: 2\n}")
+    assert plain(.Rust, "/// a\nfn x() {}") != plain(.Rust, "/// b\nfn x() {}")
+}
+
+test "lean and tla+ keep their columns" {
+    assert plain(.Lean, "/-- doc -/\ndef a := 1 -- one\n\n  /- x /- y -/ -/ def b' := '\"' -- two\n") == "def a := 1\n                  def b' := '\"'\n"
+    assert plain(.Lean, "def s := \"-- no /- \"\n") == "def s := \"-- no /- \"\n"
+    assert plain(.Lean, "/-- 1 -/\n#guard_msgs in\n") != plain(.Lean, "/-- 2 -/\n#guard_msgs in\n")
+    assert plain(.Tla, "A == /\\ x \\* one\n     /\\ y (* two\n *)\n") == "A == /\\ x\n     /\\ y\n"
+    assert plain(.Tla, "\\* bloodtest: must fail\n") == "\\* bloodtest: must fail\n"
+}

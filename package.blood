@@ -1,0 +1,5 @@
+Package {
+    name: "bloodtest"
+    entry: "bloodtest.main"
+    deps: [Dep { name: "xml", source: .Blood }]
+}

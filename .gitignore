@@ -1,0 +1,9 @@
+.blood/
+.bloodtest/
+/build/
+node_modules/
+__pycache__/
+.pytest_cache/
+bin/
+obj/
+result

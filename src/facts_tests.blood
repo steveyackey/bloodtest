@@ -1,0 +1,109 @@
+namespace bloodtest;
+
+fn facts(path: str, s: str) -> Facts {
+    let lang = Lang.of(path)
+    let c = strip(path, lang, std.bytes.of_str(s))
+    facts_of(path, lang, c.text, false)
+}
+
+fn refs(path: str, s: str) -> str { std.text.join(facts(path, s).refs, " ") }
+
+test "javascript names its imports" {
+    assert refs("a.ts", "import a from './a'\nimport 'b'\nexport * from \"../c\"\nconst d = require('d')\nvi.mock('./e')\n// from './no'\n") == "../c ./a ./e b d"
+    assert refs("a.ts", "new Worker(new URL('./w.ts', import.meta.url))") == "!crate ~./w.ts"
+    assert refs("a.tsx", "<p>don't</p>; const x = lazy(() => import('./x'))").contains("./x")
+    assert std.text.join([r.clone() for r in refs("vitest.config.ts", "export default { setupFiles: ['test/setup.ts'] }").split(" ") if !r.starts_with("?")], " ") == "%test/setup.ts ~./test/setup.ts"
+}
+
+test "javascript that computes an import may use everything" {
+    assert facts("a.ts", "await import(name)").opaque
+    assert facts("a.ts", "await import(`./x/$${n}`)").opaque
+    assert facts("a.ts", "import.meta.glob(where)").opaque
+    assert !facts("a.ts", "await import('./x')").opaque
+}
+
+test "python names modules" {
+    assert refs("a.py", "import a.b as c, d\nfrom .x import (y,\n    z as q)\nfrom .. import w\n") == ".. ..w .x .x.y .x.z a.b d"
+    assert refs("a.py", "if x: from m import *\n") == "m"
+    assert refs("a.py", "patch('app.db.connect')") == "%app.db.connect app.db.connect"
+    assert facts("a.py", "importlib.import_module(x)").opaque
+}
+
+test "c# declares types, bases and extension methods" {
+    let f = facts("a.cs", "namespace N;\npublic class Foo<T>(IBar b) : Base<T>, IFoo where T : class\n{\n  [Fact] public void A() => b.Go();\n}\npublic record struct P(int X);\nstatic class E { public static int Twice(this int x) => x; }")
+    assert f.defs.contains("Foo") && f.defs.contains("P") && f.defs.contains("E") && f.defs.contains("Twice")
+    assert std.text.join(f.bases, " ") == "Base IFoo T"
+    assert f.tests && !f.opaque && !f.ambient
+    assert facts("a.cs", "global using System;").ambient
+    assert facts("a.cs", "var a = typeof(X).Assembly;").opaque
+}
+
+test "go names its imports only" {
+    assert refs("a.go", "package a\nimport \"fmt\"\nimport (\n  x \"m/b\"\n  _ \"m/c\"\n)\nvar s = \"m/d\"\n") == "fmt m/b m/c"
+    assert facts("a.go", "package a\n//go:embed x\nvar s string").embeds
+}
+
+test "a file that a string names counts" { assert refs("a.rs", "include_str!(\"../README.md\")") == "%../README.md @README.md" }
+
+test "vue templates name components that no import brings" {
+    let f = facts("a.vue", "<script setup>\nimport OldCard from './OldCard.vue'\n</script>\n<template><div v-focus><my-button/><BasePrice /><OldCard/><component :is=\"'SideBar'\"/></div></template>")
+    assert std.text.join(f.refs, " ") == "./OldCard.vue <baseprice <mybutton <sidebar <vfocus"
+    assert std.text.join(facts("main.ts", "app.component('MyButton', X)\napp.directive('focus', y)").defs, " ") == "<mybutton <vfocus"
+    assert refs("a.test.ts", "mount({ template: '<MyButton/>' })") == "<mybutton"
+}
+
+test "automatic imports: names used without an import, and names exported" {
+    let f = facts_of("composables/use-cart.ts", .Ts, "import { ref } from 'vue'\nexport default () => ref(useTax())\nexport const LIMIT = 3\nexport { a as other }", true)
+    assert f.refs.contains("=useTax") && !f.refs.contains("=ref")
+    assert f.defs.contains("=useCart") && f.defs.contains("=LIMIT") && f.defs.contains("=other")
+}
+
+test "c#: top-level statements are Program, and controllers are found by reflection" {
+    let f = facts("Api/Program.cs", "var b = WebApplication.CreateBuilder(args);\nb.Services.AddControllers();")
+    assert f.defs.contains("Program") && f.opaque
+}
+
+test "prose and keys are no imports" {
+    assert !std.text.join(refs("a.vue", "<p>Move from \"Groceries\"</p>").split(" ").filter { r => r == "Groceries" }, "").contains("G")
+    assert refs("a.ts", "crypto.subtle.importKey('raw', k)") == ""
+    assert refs("a.vue", "<script>import { a, // why\n b } from 'x'</script>") == "x"
+}
+
+test "a glob names a folder" {
+    let f = facts("a.ts", "const p = import.meta.glob(['./icons/*.svg', '!./icons/x.svg'], { eager: true })")
+    assert !f.opaque && f.refs.contains("*./icons/*.svg")
+}
+
+test "c#: namespaces are no classes, and attributes of the assembly stand apart" {
+    let f = facts("a.cs", "using Shop.Extensions;\nglobal using Web.Models;\nnamespace Shop.Tools;\nusing static Shop.Calc;\nusing X = Shop.Price;\n[assembly: Fixture(typeof(Db))]\nclass A { void M() { using var s = Open.It(); } }")
+    for n in ["Extensions", "Models", "Tools"] { assert !f.refs.contains(n) }
+    for n in ["Calc", "Price", "Db", "&Db", "Open"] { assert f.refs.contains(n) }
+    assert !f.refs.contains("&Open")
+}
+
+test "a configuration does not use what it leaves out" {
+    let r = refs("vitest.config.ts", "import a from './a'\nexport default { test: { setupFiles: ['./s.ts'], coverage: { x: [1], exclude: ['src/no.ts'] }, exclude: ['e2e/no.ts'] } }")
+    assert r.contains("./a") && r.contains("./s.ts") && !r.contains("no.ts")
+}
+
+test "rust names the files of its crate" {
+    let r = refs("tests/a.rs", "mod common;\n#[path = \"x/y.rs\"]\nmod z;\nmod inline { }\ninclude!(\"w.rs\");\ninclude!(")
+    assert r.contains("+common") && r.contains("+=x/y.rs") && r.contains("+=w.rs") && !r.contains("+z") && !r.contains("+inline")
+}
+
+test "rust: only code in comments is an example" {
+    assert !refs("src/a.rs", "/// ```text\n/// a\n/// ```\nfn a() {}").contains("!docs")
+    assert refs("src/a.rs", "/// ```text\n/// a\n/// ```\n/// ```\n/// a();\n/// ```\nfn a() {}").contains("!docs")
+}
+
+test "c#: the name of a property is no use of a class" {
+    let r = refs("a.cs", "class Db { DbSet<Todo> Todos => Set<Todo>(); public Tax Prices { get; set; } int M(object o) => o switch { Cat => 1, Dog { } => 2, _ => new Bird { get = 1 }.N }; }")
+    for n in ["Todo", "Tax", "Cat", "Dog", "Bird"] { assert r.contains(n) }
+    assert !r.contains("Todos") && !r.contains("Prices")
+}
+
+test "a folder of the machine is none of the repository" {
+    assert !facts("a_tests.blood", "test \"a\" { std.sys.Fs.list(\"/proc/self/fd\") }").walks
+    assert facts("a_tests.blood", "test \"a\" { std.sys.Fs.list(\"/proc/self/fd\"); std.sys.Fs.list(d) }").walks
+    assert !facts("a_test.py", "import os\nos.listdir('/dev')").walks && facts("a_test.py", "import os\nos.listdir('dev')").walks
+}

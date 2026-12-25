@@ -1,0 +1,86 @@
+# bloodtest
+
+Runs only the tests that a change can reach, in Blood, Rust, Go, C#, Python and TypeScript, and the proofs in Lean and TLA+. For one repository of one language or a monorepo of all. Written in Blood.
+
+```sh
+nix develop
+blood build bloodtest.main --release -o build/bloodtest
+
+bloodtest                    # run what has not passed as it now is
+bloodtest watch              # and again whenever files change
+bloodtest list               # what would run, and why
+bloodtest run --all          # everything
+bloodtest web/ api/          # only below these
+bloodtest run --since main   # for CI: pass over what is as it was where the branch left main
+bloodtest graph [FILE]       # what depends on what
+bloodtest graph --check      # is the graph in Git up to date?
+```
+
+It exits with 0 if all is well, 1 if a test failed or gave no result, and 2 if it could not work.
+
+## How it decides
+
+1. Git lists the files. One whose size and times are as before is not read; one whose content the graph knows is not parsed.
+2. Each file is reduced to its code hash, without comments and layout, and to the names it uses (`src/strip.blood`, `src/facts.blood`).
+3. The names are resolved to files, afresh each time, as that depends on which files there are (`src/resolve.blood`).
+4. A test's fingerprint covers all files it can reach. If it has passed with this fingerprint, it is not run. So no base commit is needed, and going back to a branch runs nothing.
+
+| Language | What is run or passed over | How it is resolved |
+|---|---|---|
+| TypeScript, JavaScript, Vue (vitest, vite-plus, jest, mocha, bun, `node --test`) | a test file | imports, `paths`, aliases in the settings of Vite, Jest, Babel and Metro, packages of the repository, components and composables without an import (Nuxt, unplugin), `.ios`/`.android`/`.native` files and `__mocks__` of React Native |
+| Python (pytest) | a test file | imports, `conftest.py`, modules named in strings |
+| C# (xunit, NUnit, MSTest, also on Microsoft.Testing.Platform) | a test file | names of types and extension methods, within the projects that the test's own refers to; an interface leads to what implements it; `WebApplicationFactory<Program>` leads to the app; EF Core, MediatR, AutoMapper, FluentValidation and controllers lead to the classes they find by themselves |
+| Go | a package | imports, `go:embed` |
+| Rust (`cargo test`, or nextest where `.config/nextest.toml` is) | a crate's own tests, and each file in `tests/` | `Cargo.toml`; a change to test code alone does not reach other crates |
+| Blood | a package | `package.blood`; `test_deps` count for tests only |
+| Lean | a module | `import`; a proof with `sorry` fails |
+| TLA+ | a `.cfg` beside its module, with TLC; proofs with tlapm | `EXTENDS`, `INSTANCE` |
+
+When it cannot tell, it runs more. Code that computes an import or uses reflection depends on all files of its language. A manifest or lock file reruns its language, and a file of unknown kind reruns everything. Markdown, pictures, styles and SQL count only where code names them or speaks of a database. A test that opens a file or lists a folder depends on that, and one that reads an environment variable depends on its value.
+
+A TLA+ model that shows what goes wrong without a safeguard is meant to fail. Say so in its `.cfg`:
+
+    \* bloodtest: must fail
+
+### Front end and back end
+
+A change to the API's code runs the API's tests. The front end runs when the client it imports changes. If that client is generated, generate it before `bloodtest`: a client that Git ignores counts as it is on disk. A client that is out of date looks unchanged.
+
+## What goes into Git
+
+Commit `bloodtest.graph`: a line for each source file, with its hashes and the names it uses. A clone then parses nothing. Each line is tied to the content of its file, so one that is out of date is only read anew. Add this to `.gitattributes`:
+
+    bloodtest.graph merge=union linguist-generated
+
+`.bloodtest/` has file times and which tests passed on this machine. It ignores itself.
+
+## In CI
+
+```yaml
+- uses: actions/checkout@v4
+  with: { fetch-depth: 0 }     # --since looks for the commit where the branch began
+- run: bloodtest run --since origin/main
+```
+
+`--since` trusts that the tests passed there, so run everything on main itself. Without it, and with `.bloodtest/` kept in the CI's cache, a run passes over whatever has passed in an earlier one.
+
+## What it does not see
+
+- Versions of tools, databases and the network. Use `run --all` after changing those.
+- C# is matched by name, without Roslyn: equal names in different namespaces of the same projects count as one, which runs too much. Dependency injection that is only wired up in a file no test reaches is missed, unless an interface or base class connects the two.
+- Test files are found by the usual names (`*.test.ts`, `test_*.py`); other patterns in a tool's settings are not read.
+- Tests in a browser or on a phone (Playwright, Cypress, Detox) are not run.
+- TUnit runs a whole project. tlapm is written but has not been tried.
+
+## Tests
+
+| | |
+|---|---|
+| `blood test` | the parts |
+| `test/grow.sh` | an application grown step by step, each file changed once, against what a person says has to run |
+| `test/e2e.sh` | every language with its real tools |
+| `test/dotnet.sh` | EF Core, MediatR, NUnit, xunit v3 |
+| `test/vue_dotnet.sh` | Vue with automatic imports and ASP.NET in one repository |
+| `test/ci.sh` | `--since`, `watch`, interrupted runs |
+
+Those with real tools need `nix develop` and the network.

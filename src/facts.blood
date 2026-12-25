@@ -1,0 +1,976 @@
+namespace bloodtest;
+
+/// What one file says about others, read from that file alone, so that it can be kept for as long
+/// as the file's bytes stay the same. What the names mean is worked out anew each time
+/// (resolve.blood), as that depends on which other files there are.
+pub struct Facts {
+    /// What it names: import paths, modules, or in C# every capitalized identifier. In JavaScript
+    /// `~` marks a path that no import names, `<` a component or directive of a template, `=` a name
+    /// that an automatic import may bring. In all languages `%a/b.md` is a string that may be a path,
+    /// `$NAME` one that may be an environment variable, and in C#
+    /// `^IHandler` asks for all classes of a kind, `!setup` is for each test of the project, `!loads` may load other projects, and `@x.md` is a file named in a string.
+    pub refs: Vec<str>
+    /// C#: the types and extension methods it declares. JavaScript: the components it registers
+    /// (`<`), and what it exports (`=`) where imports are automatic.
+    pub defs: Vec<str>
+    /// C#: the types that its own types extend or implement.
+    pub bases: Vec<str>
+    /// It finds code in a way that cannot be read from its text, so it may use all of its language.
+    pub opaque: bool
+    /// C#: it acts on its whole project without being named.
+    pub ambient: bool
+    /// Go: it embeds files of its folder.
+    pub embeds: bool
+    /// It opens files, so a string in it may name a folder of them.
+    pub reads: bool
+    /// It lists folders, so what it reads cannot be told from its text.
+    pub walks: bool
+    /// It opens files, and does not only list them.
+    pub opens: bool
+    /// It has tests, for the languages in which its name does not say so.
+    pub tests: bool
+}
+
+pub fn Facts.none() -> Facts {
+    Facts { refs: [], defs: [], bases: [], opaque: false, ambient: false, embeds: false, reads: false, walks: false, opens: false, tests: false }
+}
+
+fn text(d: [u8]) -> str { std.text.from_utf8_lossy(d) }
+
+fn tidy(mut v: Vec<str>) {
+    v.sort_unstable()
+    v.dedup()
+}
+
+/// The word that ends at `end` once white space and opening brackets before it are passed over.
+fn word_before(d: [u8], end: u64) -> str {
+    let e = end
+    while e > 0 && (d[e - 1] == ' ' || d[e - 1] == '\n' || d[e - 1] == '\t' || d[e - 1] == '(') { e -= 1 }
+    let s = e
+    while s > 0 && is_word(d[s - 1]) { s -= 1 }
+    text(d[s..e])
+}
+
+/// Whether `word` stands at `i` with no word character on either side.
+fn word_at(d: [u8], i: u64, word: str) -> bool {
+    d[i..d.len()].starts_with(word) && !is_word(at(d, i + word.len())) && (i == 0 || !is_word(d[i - 1]))
+}
+
+/// Every place of `needle`.
+fn places(d: [u8], needle: str) -> Vec<u64> {
+    let found: Vec<u64> = []
+    let i: u64 = 0
+    while i < d.len() {
+        i = std.bytes.find(d, i, d.len(), needle)
+        if i < d.len() { found.push(i) }
+        i += 1
+    }
+    found
+}
+
+fn skip_space(d: [u8], from: u64) -> u64 {
+    let i = from
+    while i < d.len() && (d[i] == ' ' || d[i] == '\n' || d[i] == '\t' || d[i] == '\r') { i += 1 }
+    i
+}
+
+/// The names of inert files (`notes.md`) that stand in the text: a file named there counts.
+fn named_files(d: [u8], mut refs: Vec<str>) {
+    for ext in inert_exts() {
+        for p in places(d, ext) {
+            if is_word(at(d, p + ext.len())) { continue }
+            let s = p
+            while s > 0 && (is_word(d[s - 1]) || d[s - 1] == '-' || d[s - 1] == '.') { s -= 1 }
+            if s < p { refs.push("@${text(d[s..p + ext.len()])}") }
+        }
+    }
+}
+
+/// Vue takes `<my-button>` and `<MyButton>` for the same component.
+pub fn plain_name(s: str) -> str { std.text.ascii_lower_str(s).replace("-", "").replace("_", "") }
+
+/// `use-cart` as `useCart`.
+fn camel(s: str) -> str {
+    let out = ""
+    for p in s.split("-") {
+        if out.is_empty() || p.is_empty() { out.push(p) } else {
+            out.push(std.text.upper(p[0..p.floor_char_boundary(1)]))
+            out.push(p[p.floor_char_boundary(1)..p.len()])
+        }
+    }
+    out
+}
+
+/// The names that import statements bind.
+fn imported(d: [u8]) -> Set<str> {
+    let names: Set<str> = Set.new()
+    for p in places(d, "import") {
+        if !word_at(d, p, "import") { continue }
+        let found: Vec<str> = []
+        let i = p + 6
+        while i < d.len() {
+            if is_word(d[i]) || d[i] == '$' {
+                let s = i
+                while i < d.len() && (is_word(d[i]) || d[i] == '$') { i += 1 }
+                let w = text(d[s..i])
+                if w == "from" {
+                    for n in found { names.insert(n.clone()) }
+                    break
+                }
+                found.push(w)
+                continue
+            }
+            if d[i] != ' ' && d[i] != '\n' && d[i] != '\r' && d[i] != '\t' && d[i] != ',' && d[i] != '{' && d[i] != '}' && d[i] != '*' { break }
+            i += 1
+        }
+    }
+    names
+}
+
+fn html_tag(s: str) -> bool {
+    let all: Vec<str> = ["a", "article", "aside", "b", "body", "br", "button", "canvas", "code", "component", "dd", "div", "dl", "dt", "em", "fieldset", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hr", "html", "i", "iframe", "img", "input", "label", "legend", "li", "link", "main", "meta", "nav", "ol", "optgroup", "option", "p", "path", "picture", "pre", "script", "section", "select", "slot", "small", "source", "span", "strong", "style", "svg", "table", "tbody", "td", "template", "textarea", "tfoot", "th", "thead", "title", "tr", "ul", "video"]
+    all.contains(s)
+}
+
+/// Components and directives that a template uses, which a plug-in or `app.component` may bring
+/// without an import.
+fn template_facts(path: str, d: [u8], bound: Set<str>, mut f: Facts) {
+    let known: Set<str> = Set.new()
+    for n in bound.items_view() { known.insert(plain_name(n)) }
+    let vue = path.ends_with(".vue")
+    let templates = vue || has(d, "template")
+    let resolves = vue || has(d, "resolveComponent") || has(d, "resolveDynamicComponent")
+    for i in 0..d.len() {
+        let c = d[i]
+        let from = i + 1
+        let e = from
+        while e < d.len() && (is_word(d[e]) || d[e] == '-') { e += 1 }
+        if e == from { continue }
+        let tag = templates && c == '<'
+        let quoted = resolves && (c == '"' || c == '\'') && at(d, e) == c && d[from] >= 'A' && d[from] <= 'Z'
+        let directive = templates && (c == ' ' || c == '\n' || c == '\t') && d[from..e].starts_with("v-")
+        if !tag && !quoted && !directive { continue }
+        let w = text(d[from..e])
+        let name = plain_name(w)
+        if (tag && html_tag(w)) || (!directive && known.contains(name)) { continue }
+        f.refs.push("<$name")
+    }
+    // app.component("MyButton", ..) and app.directive("focus", ..)
+    let kinds: Vec<str> = ["component", "directive"]
+    for kind in kinds {
+        for p in places(d, ".$kind") {
+            let i = skip_space(d, p + 1 + kind.len())
+            if at(d, i) != '(' { continue }
+            i = skip_space(d, i + 1)
+            let q = at(d, i)
+            if q != '"' && q != '\'' && q != 96 { continue }
+            let e = std.bytes.find_byte(d, i + 1, d.len(), q)
+            let name = plain_name(text(d[i + 1..e]))
+            f.defs.push(if kind == "component" { "<$name" } else { "<v$name" })
+        }
+    }
+}
+
+/// For automatic imports: every name a file uses and has no import for, and every name it exports.
+fn auto_facts(path: str, d: [u8], bound: Set<str>, mut f: Facts) {
+    let words = cs_words(d)
+    let skip: Vec<str> = ["async", "default", "declare", "abstract", "function", "const", "let", "var", "class", "enum", "type", "interface"]
+    for i in 0..words.len() {
+        let w = words[i].word.clone()
+        let before: u8 = if words[i].from > 0 { d[words[i].from - 1] } else { 0 }
+        let spread = words[i].from > 1 && d[words[i].from - 2] == '.'
+        if w.len() > 2 && !(w.byte(0) >= '0' && w.byte(0) <= '9') && (before != '.' || spread) && !bound.contains(w) { f.refs.push("=$w") }
+        if w != "export" { continue }
+        let j = i + 1
+        let own = false
+        while j < words.len() && skip.contains(words[j].word) {
+            if words[j].word == "default" { own = true }
+            j += 1
+        }
+        if own {
+            let base = base_name(path).split(".")[0].clone()
+            if base == "index" { base = base_name(dir_name(path)) }
+            f.defs.push("=${camel(base)}")
+            f.defs.push("=$base")
+        }
+        let s = skip_space(d, words[i].to)
+        if at(d, s) == '{' {
+            let e = std.bytes.find_byte(d, s, d.len(), '}')
+            for t in cs_words(d[s..e]) { f.defs.push("=${t.word}") }
+        } else if at(d, s) == '*' {
+            // Its names stand elsewhere; that file has them, and this one passes them on.
+        } else if j < words.len() { f.defs.push("=${words[j].word}") }
+    }
+}
+
+/// Whether the `from` that ends at `end` belongs to an import or export, and is no plain English.
+fn binds(d: [u8], end: u64) -> bool {
+    let i = end
+    while i > 0 && !is_word(d[i - 1]) { i -= 1 }
+    while i > 0 && is_word(d[i - 1]) { i -= 1 }
+    let first = true
+    while i > 0 {
+        let c = d[i - 1]
+        if is_word(c) || c == '$' {
+            let e = i
+            while i > 0 && (is_word(d[i - 1]) || d[i - 1] == '$') { i -= 1 }
+            let w = text(d[i..e])
+            if w == "import" || w == "export" { return true }
+            first = false
+            continue
+        }
+        // Brackets, or a comment between the names: too unusual for prose.
+        if (first && c == '}') || c == '/' { return true }
+        if c != ' ' && c != '\n' && c != '\r' && c != '\t' && c != ',' && c != '{' && c != '}' && c != '*' { return false }
+        i -= 1
+    }
+    false
+}
+
+/// Names that a configuration gives to folders and files, for Vite, Babel, Metro and Jest alike:
+/// `'@ui': './src/ui'`, `'@': path.resolve(__dirname, 'src')`, `'^@/(.*)$': '<rootDir>/src/$1'`.
+pub fn alias_pairs(d: [u8]) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for p in places(d, ":") {
+        // The name before the colon.
+        let e = p
+        while e > 0 && d[e - 1] == ' ' { e -= 1 }
+        if e == 0 { continue }
+        let key = ""
+        let q = d[e - 1]
+        if q == '"' || q == '\'' {
+            let s = e - 1
+            while s > 0 && d[s - 1] != q && d[s - 1] != '\n' { s -= 1 }
+            key = text(d[s..e - 1])
+        } else {
+            let s = e
+            while s > 0 && is_word(d[s - 1]) { s -= 1 }
+            key = text(d[s..e])
+        }
+        // The last string of the value, which a comma, a brace or the end of the line ends.
+        let i = p + 1
+        let depth: u64 = 0
+        let last = ""
+        while i < d.len() && d[i] != '\n' && d[i] != '}' && d[i] != '{' && d[i] != ';' && !(d[i] == ',' && depth == 0) {
+            if d[i] == '(' { depth += 1 }
+            if d[i] == ')' {
+                if depth == 0 { break }
+                depth -= 1
+            }
+            if d[i] == '"' || d[i] == '\'' {
+                let to = std.bytes.find_byte(d, i + 1, d.len(), d[i])
+                last = text(d[i + 1..to])
+                i = to
+            }
+            i += 1
+        }
+        let located = i <= d.len() && (has(d[p..i], "resolve(") || has(d[p..i], "join(") || has(d[p..i], "URL("))
+        if last.starts_with("<rootDir>/") { last = "./${last[10..last.len()]}" }
+        if !last.starts_with("./") && !last.starts_with("../") {
+            if !located || last.is_empty() { continue }
+            last = "./$last"
+        }
+        for tail in ["$", "(.*)", "(.+)", "*", "/"] { if key.ends_with(tail) { key = key[0..key.len() - tail.len()].clone() } }
+        if key.starts_with("^") { key = key[1..key.len()].clone() }
+        for tail in [r"$1", "*", "/"] { if last.ends_with(tail) { last = last[0..last.len() - tail.len()].clone() } }
+        if key.is_empty() || key.contains("(") || key.contains("\\") || key.contains("=") { continue }
+        out.push((key, last))
+    }
+    out
+}
+
+fn js_facts(path: str, d: [u8], auto: bool, mut f: Facts) {
+    let bound = imported(d)
+    template_facts(path, d, bound, mut f)
+    if auto { auto_facts(path, d, bound, mut f) }
+    let config = js_config_name(path)
+    for i in 0..d.len() {
+        let q = d[i]
+        if q != '"' && q != '\'' && q != 96 { continue }
+        // Each quote may open a string: text in markup has quotes that pair with nothing.
+        let e = i + 1
+        while e < d.len() && e - i < 300 && d[e] != q && d[e] != '\n' { e += 1 }
+        if at(d, e) != q || e == i + 1 { continue }
+        let s = text(d[i + 1..e])
+        let before = word_before(d, i)
+        let calls: Vec<str> = ["import", "require", "resolve", "importActual", "importOriginal", "importMock", "requireActual", "requireMock", "createRequire"]
+        // resolve("dist") of node:path is no import, resolve("./x") is one.
+        let imports = (before == "from" && q != 96 && binds(d, i)) || (calls.contains(before) && (before != "resolve" || s.starts_with("."))) || before == "mock" || before.ends_with("Mock")
+        if imports && q == 96 && s.contains(r"${") { f.opaque = true }
+        if imports {
+            f.refs.push(s)
+        } else if s.starts_with("./") || s.starts_with("../") {
+            f.refs.push("~$s")
+        } else if config && is_js(s) {
+            f.refs.push("~./${s.replace("<rootDir>/", "")}")
+        }
+    }
+    if config { for a in alias_pairs(d) { f.refs.push("?${a.0}=${a.1}") } }
+    // What could be the name of an alias.
+    if config { for t in cs_words(d) { f.refs.push("?${t.word}") } }
+    let calls: Vec<str> = ["import", "require"]
+    for call in calls {
+        for p in places(d, call) {
+            if !word_at(d, p, call) { continue }
+            let i = skip_space(d, p + call.len())
+            if at(d, i) != '(' { continue }
+            let a = at(d, skip_space(d, i + 1))
+            if a != '"' && a != '\'' && a != 96 { f.opaque = true }
+        }
+    }
+    if has(d, "require.context") { f.opaque = true }
+    for p in places(d, "import.meta.glob") {
+        let i = p
+        while i < d.len() && d[i] != '(' { i += 1 }
+        let e = closing(d, i)
+        let known = false
+        while i < e {
+            let q = d[i]
+            if q != '"' && q != '\'' && q != 96 {
+                i += 1
+                continue
+            }
+            let to = std.bytes.find_byte(d, i + 1, d.len(), q)
+            let s = text(d[i + 1..to])
+            i = to + 1
+            if s.starts_with("./") || s.starts_with("../") {
+                f.refs.push("*$s")
+                known = true
+            } else if s.starts_with("/") || s.starts_with("@/") || s.starts_with("~") || s.contains(r"${") { f.opaque = true }
+        }
+        if !known { f.opaque = true }
+    }
+}
+
+fn is_dotted(s: str) -> bool {
+    let b = std.bytes.of_str(s)
+    if b.len() == 0 || !s.contains(".") || s.starts_with(".") || s.ends_with(".") { return false }
+    for c in b { if !is_word(c) && c != '.' { return false } }
+    true
+}
+
+fn py_names(list: str) -> Vec<str> {
+    let names: Vec<str> = []
+    for part in list.replace("(", " ").replace(")", " ").replace("\\", " ").split(",") {
+        let words = std.text.split_whitespace(part)
+        if words.len() > 0 { names.push(words[0].clone()) }
+    }
+    names
+}
+
+fn py_facts(path: str, d: [u8], mut f: Facts) {
+    for p in places(d, "import") {
+        if !word_at(d, p, "import") { continue }
+        let s = p
+        while s > 0 && d[s - 1] != '\n' && d[s - 1] != ';' { s -= 1 }
+        let head = text(d[s..p])
+        // The names go to the end of the line, or of the brackets.
+        let e = p + 6
+        let open = at(d, skip_space(d, e)) == '('
+        while e < d.len() {
+            if open && d[e] == ')' { break }
+            if !open && (d[e] == ';' || d[e] == '#' || (d[e] == '\n' && d[e - 1] != '\\')) { break }
+            e += 1
+        }
+        // A comment can stand between names in brackets when the file is as it is.
+        let list = ""
+        for l in text(d[p + 6..e]).split("\n") {
+            list.push(" ")
+            list.push(l.split("#")[0])
+        }
+        let words = std.text.split_whitespace(head)
+        let n = words.len()
+        if n >= 2 && words[n - 2] == "from" {
+            let from = words[n - 1].clone()
+            f.refs.push(from.clone())
+            for name in py_names(list) {
+                if name != "*" { f.refs.push(if from.ends_with(".") { "$from$name" } else { "$from.$name" }) }
+            }
+        } else if n >= 1 && words[n - 1].starts_with("from.") {
+            // `from.x import y` is legal; nobody writes it.
+            f.opaque = true
+        } else {
+            for name in move py_names(list) { f.refs.push(name) }
+        }
+    }
+    // Modules named in strings: mock.patch("app.db.connect"), settings, plug-ins.
+    for i in 0..d.len() {
+        let q = d[i]
+        if q != '"' && q != '\'' { continue }
+        let e = i + 1
+        while e < d.len() && e - i < 200 && (is_word(d[e]) || d[e] == '.') { e += 1 }
+        if at(d, e) != q { continue }
+        let s = text(d[i + 1..e])
+        if is_dotted(s) { f.refs.push(s) }
+    }
+    if has(d, "import_module") || has(d, "__import__") || has(d, "pytest_plugins") || has(d, "iter_modules") || has(d, "runpy") { f.opaque = true }
+}
+
+fn upper(b: u8) -> bool { (b >= 'A' && b <= 'Z') || b == '_' || b >= 128 }
+
+struct Tok { word: str, from: u64, to: u64 }
+
+/// The identifiers outside strings.
+fn cs_words(d: [u8]) -> Vec<Tok> {
+    let words: Vec<Tok> = []
+    let i: u64 = 0
+    while i < d.len() {
+        if !is_word(d[i]) {
+            i += 1
+            continue
+        }
+        let s = i
+        while i < d.len() && is_word(d[i]) { i += 1 }
+        words.push(Tok { word: text(d[s..i]), from: s, to: i })
+    }
+    words
+}
+
+/// The types after the colon of a type's head, which starts at `from`.
+fn cs_bases(d: [u8], from: u64, mut bases: Vec<str>) {
+    let i = from
+    let round: u64 = 0
+    let on = false
+    while i < d.len() && d[i] != '{' && !(d[i] == ';' && round == 0) {
+        let c = d[i]
+        if c == '(' { round += 1 }
+        if c == ')' && round > 0 { round -= 1 }
+        if c == ':' && round == 0 { on = true }
+        if is_word(c) {
+            let s = i
+            while i < d.len() && is_word(d[i]) { i += 1 }
+            let w = text(d[s..i])
+            if w == "where" { return }
+            if on && round == 0 && upper(c) { bases.push(w) }
+            continue
+        }
+        i += 1
+    }
+}
+
+/// Where the bracket that opens at `open` closes. Strings may hold brackets of their own.
+fn closing(d: [u8], open: u64) -> u64 {
+    let depth: u64 = 0
+    let i = open
+    while i < d.len() {
+        if d[i] == '"' {
+            i += 1
+            while i < d.len() && d[i] != '"' { i += if d[i] == '\\' { 2 } else { 1 } }
+        } else if d[i] == '(' { depth += 1 } else if d[i] == ')' {
+            depth -= 1
+            if depth == 0 { return i }
+        }
+        i += 1
+    }
+    open
+}
+
+/// The kinds of classes that a well-known call finds by reflection, or none. It can use no others,
+/// so who calls it does not depend on everything.
+fn cs_seeks(call: str) -> Vec<str> {
+    let migrations: Vec<str> = ["Migrate", "MigrateAsync", "GetMigrations", "GetPendingMigrations", "GetPendingMigrationsAsync", "GetAppliedMigrations", "GetAppliedMigrationsAsync", "HasPendingModelChanges", "IMigrator", "IMigrationsAssembly"]
+    if migrations.contains(call) { return ["Migration", "ModelSnapshot"] }
+    if call == "ApplyConfigurationsFromAssembly" { return ["IEntityTypeConfiguration"] }
+    if call == "AddMediatR" || call.starts_with("RegisterServicesFromAssembl") {
+        return ["IRequestHandler", "INotificationHandler", "IStreamRequestHandler", "IPipelineBehavior", "IStreamPipelineBehavior", "IRequestPreProcessor", "IRequestPostProcessor", "IRequestExceptionHandler", "IRequestExceptionAction", "INotificationPublisher"]
+    }
+    if call.starts_with("AddValidatorsFromAssembl") { return ["AbstractValidator", "InlineValidator", "IValidator"] }
+    if call == "AddAutoMapper" { return ["Profile", "IValueResolver", "IMemberValueResolver", "ITypeConverter", "IValueConverter", "IMappingAction"] }
+    []
+}
+
+/// Calls that find types by reflection: controllers, consumers, plug-ins.
+fn cs_finders() -> Vec<str> {
+    ["Activator", "GetTypes", "GetExportedTypes", "MapControllers", "MapControllerRoute", "MapDefaultControllerRoute", "AddControllers", "AddControllersWithViews", "AddMvc", "AddMvcCore", "MapRazorPages", "AddRazorPages", "MapRazorComponents", "AddCarter", "MapCarter", "AddFastEndpoints", "UseFastEndpoints", "AddMediator", "UseWolverine", "AddConsumers", "FromApplicationDependencies", "DefinedTypes", "ExportedTypes", "EndpointConfiguration", "DistributedApplicationTestingBuilder"]
+}
+
+/// Where a `using A.B;` or a `namespace A.B` that starts before `from` ends, or `from` when it is
+/// something else: an alias, `using static`, or a resource to dispose of.
+fn cs_namespace_end(d: [u8], from: u64) -> u64 {
+    let i = skip_space(d, from)
+    if i == from { return from }
+    let s = i
+    while i < d.len() && (is_word(d[i]) || d[i] == '.' || d[i] == ':') { i += 1 }
+    let e = skip_space(d, i)
+    if i > s && (at(d, e) == ';' || at(d, e) == '{') { i } else { from }
+}
+
+/// `DbSet<Todo> Todos => ..` or `Tax Prices { get; }` names a property, which is no use of a
+/// class that happens to have its name.
+fn cs_property(d: [u8], last: Tok, w: Tok) -> bool {
+    let after = skip_space(d, w.to)
+    let body = at(d, after) == '=' && at(d, after + 1) == '>'
+    if at(d, after) == '{' {
+        let k = skip_space(d, after + 1)
+        for s in ["get", "set", "init", "private", "protected", "internal"] { if word_at(d, k, s) { body = true } }
+    }
+    if !body { return false }
+    let s = w.from
+    while s > 0 && (d[s - 1] == ' ' || d[s - 1] == '\n' || d[s - 1] == '\t' || d[s - 1] == '\r') { s -= 1 }
+    if s == 0 || s == w.from { return false }
+    let c = d[s - 1]
+    if c == '>' || c == '?' || c == ']' { return true }
+    let plain: Vec<str> = ["string", "bool", "int", "long", "decimal", "double", "float", "object", "byte", "short", "char", "uint", "ulong"]
+    s == last.to && (upper(at(std.bytes.of_str(last.word), 0)) || plain.contains(last.word))
+}
+
+fn cs_facts(path: str, d: [u8], mut f: Facts) {
+    // A program of top-level statements is the class Program, which no text declares.
+    if base_name(path) == "Program.cs" || has(d, "WebApplication.Create") || has(d, "Host.Create") { f.defs.push("Program") }
+    let words = cs_words(d)
+    let kinds: Vec<str> = ["class", "struct", "interface", "enum", "record"]
+    let finders = cs_finders()
+    // It may start or load what its project does not refer to.
+    let loads: Vec<str> = ["LoadFrom(", "LoadFile(", "LoadFromAssemblyPath", "UnsafeLoadFrom", "AssemblyResolve"]
+    let starts = has(d, "ProcessStartInfo") || has(d, "Process.Start")
+    if loads.any({ l => has(d, l) }) || (starts && (has(d, "dotnet") || has(d, ".dll") || has(d, ".exe"))) { f.refs.push("!loads") }
+    for p in places(d, ".csproj") {
+        let s = p
+        while s > 0 && (is_word(d[s - 1]) || d[s - 1] == '.' || d[s - 1] == '-') { s -= 1 }
+        f.refs.push(if s == p || at(d, s - 1) == '}' { "!loads" } else { "!project ${text(d[s..p])}.csproj" })
+    }
+    let extends_all = false
+    let known: u64 = 0
+    let past: u64 = 0
+    let bound: u64 = 0
+    for i in 0..words.len() {
+        if words[i].from < past { continue }
+        let w = words[i].word.clone()
+        let before: u8 = if words[i].from > 0 { d[words[i].from - 1] } else { 0 }
+        // A namespace is no class, though it may have the name of one.
+        if w == "using" || w == "namespace" { past = cs_namespace_end(d, words[i].to) }
+        let seeks = cs_seeks(w)
+        for k in seeks { f.refs.push("^$k") }
+        if !seeks.is_empty() {
+            // Its arguments name the assembly to look in.
+            let open = skip_space(d, words[i].to)
+            if at(d, open) == '(' { known = std.num.max(known, closing(d, open)) }
+        }
+        if finders.contains(w) || (w.contains("Assembl") && seeks.is_empty() && words[i].from >= known) { f.opaque = true }
+        if w == "GetType" && at(d, words[i].to) == '(' && at(d, words[i].to + 1) != ')' { f.opaque = true }
+        if w == "extension" && at(d, skip_space(d, words[i].to)) == '(' { extends_all = true }
+        if w == "global" && i + 1 < words.len() && words[i + 1].word == "using" { f.ambient = true }
+        if before == '[' {
+            // The generated half of a migration has no base, and a map can be an attribute.
+            if w == "Migration" || w == "DbContext" { f.bases.push("Migration") }
+            if w == "AutoMap" { f.bases.push("Profile") }
+            if w.ends_with("Fact") || w.ends_with("Theory") || w.starts_with("Test") || w == "DataTestMethod" || w == "Property" { f.tests = true }
+            if w == "ModuleInitializer" { f.ambient = true }
+            if (w == "assembly" || w == "module") && at(d, skip_space(d, words[i].to)) == ':' {
+                if !f.refs.contains("&") { f.refs.push("&") }
+                bound = std.bytes.find_byte(d, words[i].to, d.len(), ']')
+            }
+            if w == "SetUpFixture" || w == "AssemblyInitialize" || w == "AssemblyCleanup" || w == "CollectionDefinition" { f.refs.push("!setup") }
+        }
+        if upper(at(std.bytes.of_str(w), 0)) && !(i > 0 && cs_property(d, words[i - 1], words[i])) {
+            f.refs.push(w.clone())
+            if words[i].from < bound { f.refs.push("&$w") }
+        }
+        if kinds.contains(w) && i + 1 < words.len() {
+            let j = i + 1
+            if kinds.contains(words[j].word) && j + 1 < words.len() { j += 1 }
+            let gap = d[words[i].to..words[j].from]
+            // `where T : class` and `record` as a name have something else behind them.
+            if words[j].word != "where" && std.bytes.trim_ascii(gap).len() <= 6 && !has(gap, ",") && !has(gap, "{") && !has(gap, ")") && !has(gap, ">") {
+                let name = words[j].word.clone()
+                if !upper(at(std.bytes.of_str(name), 0)) { f.ambient = true }
+                f.defs.push(name)
+                cs_bases(d, words[j].to, mut f.bases)
+            }
+        }
+        if w == "delegate" {
+            let k = i + 1
+            while k < words.len() && at(d, words[k].to) != '(' && at(d, words[k].to) != '<' && k < i + 12 { k += 1 }
+            if k < words.len() && at(d, skip_space(d, words[i].to)) != '(' { for m in i + 1..k + 1 { f.defs.push(words[m].word.clone()) } }
+        }
+        // An extension method is called by its own name, not its class's.
+        if w == "this" && before == '(' && i > 0 {
+            for k in 1..5 { if i >= k { f.defs.push(words[i - k].word.clone()) } }
+        }
+    }
+    if extends_all { for t in words { if at(d, t.to) == '(' || at(d, t.to) == '{' || at(d, t.to) == ' ' { f.defs.push(t.word.clone()) } } }
+    f.defs = [x.clone() for x in f.defs if upper(at(std.bytes.of_str(x), 0))]
+}
+
+fn word_from(d: [u8], from: u64) -> str {
+    let i = skip_space(d, from)
+    let s = i
+    while i < d.len() && is_word(d[i]) { i += 1 }
+    text(d[s..i])
+}
+
+/// Files of the same crate: `+name` for `mod name;`, `+=path` for one that is named by its path.
+fn rust_facts(d: [u8], mut f: Facts) {
+    for p in places(d, "mod ") {
+        if !word_at(d, p, "mod") { continue }
+        let name = word_from(d, p + 4)
+        if name.is_empty() || at(d, skip_space(d, skip_space(d, p + 4) + name.len())) != ';' { continue }
+        let s = p
+        while s > 0 && d[s - 1] != ';' && d[s - 1] != '}' && d[s - 1] != '{' { s -= 1 }
+        if !has(d[s..p], "#[path") { f.refs.push("+$name") }
+    }
+    for start in ["#[path", "include!("] {
+        for p in places(d, start) {
+            let q = std.bytes.find_byte(d, p, d.len(), '"')
+            if q >= d.len() { break }
+            let e = std.bytes.find_byte(d, q + 1, d.len(), '"')
+            if e >= d.len() { continue }
+            let between = text(d[p + start.len()..q]).trim().clone()
+            if between == "" || between == "=" { f.refs.push("+=${text(d[q + 1..e])}") } else if !has(d[p..e], "OUT_DIR") { f.opaque = true }
+        }
+    }
+}
+
+/// Whether comments have code of Rust, which Cargo tests: a block without a language or with that.
+fn has_examples(d: [u8]) -> bool {
+    let open = false
+    for l in text(d).lines() {
+        let t = l.trim()
+        if !t.starts_with("//") && !t.starts_with("*") && !t.starts_with("/*") { continue }
+        let at = t.find("```") ?? continue
+        if open {
+            open = false
+            continue
+        }
+        open = true
+        let tag = t[at + 3..t.len()].trim()
+        if tag.is_empty() { return true }
+        let kinds: Vec<str> = ["rust", "no_run", "should_panic", "compile_fail"]
+        for w in tag.split(",") { if kinds.contains(w.trim()) || w.trim().starts_with("edition") { return true } }
+    }
+    false
+}
+
+/// What a file that lists folders can come to list: `!everything` when it climbs from its crate
+/// to no place that it names, `!crate` when it starts at its crate. Without either it lists what
+/// it made itself, or what a function of another file gives it: those are `=name`.
+/// The same for tests in JavaScript, whose package is what `!crate` stands for.
+fn js_folders(d: [u8], mut f: Facts) {
+    let dots = has(d, "show-toplevel")
+    for p in places(d, "..") {
+        let s = p
+        while s > 0 && (d[s - 1] == '.' || d[s - 1] == '/') { s -= 1 }
+        let e = p
+        while e < d.len() && (d[e] == '.' || d[e] == '/') { e += 1 }
+        if s > 0 && (d[s - 1] == '"' || d[s - 1] == '\'' || d[s - 1] == 96) && at(d, e) == d[s - 1] { dots = true }
+    }
+    if dots || places(d, "dirname(").len() > 1 { f.refs.push("!everything") } else if has(d, "__dirname") || has(d, "import.meta") || has(d, "process.cwd") || has(d, "\".\"") || has(d, "'.'") { f.refs.push("!crate") }
+}
+
+fn rust_folders(path: str, d: [u8], mut f: Facts) {
+    // A program that lists folders has those of its user in mind, and no path of its source.
+    let tests = path.contains("test") || has(d, "#[test]") || has(d, "cfg(test)")
+    let anchored = has(d, "CARGO_MANIFEST_DIR") || tests && has(d, "current_dir()") || has(d, "file!()") || has(d, "CARGO_WORKSPACE_DIR")
+    let climbs = has(d, ".parent()") || has(d, ".ancestors()") || has(d, "\"..\"") || has(d, "\"../\"") || has(d, "../..\"") || has(d, "../../\"")
+    if anchored && climbs {
+        // The functions that have it.
+        let last = ""
+        for t in cs_words(d) {
+            if t.word == "fn" { last = word_from(d, t.to) }
+            if t.word == "CARGO_MANIFEST_DIR" || t.word == "current_dir" || t.word == "file" && at(d, t.to) == '!' { f.defs.push(last.clone()) }
+        }
+    }
+    if !f.walks { return }
+    if anchored { f.refs.push(if climbs { "!everything" } else { "!crate" }) } else if tests {
+        for t in cs_words(d) { if at(d, t.to) == '(' { f.refs.push("=${t.word}") } }
+    }
+}
+
+fn lean_facts(d: [u8], mut f: Facts) {
+    for l in text(d).lines() {
+        let w = std.text.split_whitespace(l)
+        for i in 0..w.len() {
+            if w[i] == "import" { for m in w.slice(i + 1, w.len()) { if m != "all" { f.refs.push("^${m.clone()}") } } }
+            if w[i] != "public" && w[i] != "meta" && w[i] != "private" { break }
+        }
+    }
+}
+
+fn tla_facts(d: [u8], mut f: Facts) {
+    for p in places(d, "EXTENDS") {
+        if !word_at(d, p, "EXTENDS") { continue }
+        let i = p + 7
+        loop {
+            let name = word_from(d, i)
+            if name.is_empty() { break }
+            i = skip_space(d, skip_space(d, i) + name.len())
+            f.refs.push("^$name")
+            if at(d, i) != ',' { break }
+            i += 1
+        }
+    }
+    for p in places(d, "INSTANCE") {
+        if word_at(d, p, "INSTANCE") { f.refs.push("^${word_from(d, p + 8)}") }
+    }
+    // Theorems with a proof, which the proof system checks; TLC does not.
+    let proofs: Vec<str> = ["BY", "OBVIOUS", "QED"]
+    f.tests = proofs.any { w => places(d, w).any { p => word_at(d, p, w) } }
+}
+
+fn go_facts(d: [u8], mut f: Facts) {
+    for p in places(d, "import") {
+        if !word_at(d, p, "import") || (p > 0 && d[p - 1] != '\n' && d[p - 1] != ';') { continue }
+        let i = skip_space(d, p + 6)
+        let many = at(d, i) == '('
+        while i < d.len() && d[i] != ')' && (many || d[i] != '\n') {
+            if d[i] == '"' || d[i] == 96 {
+                let e = std.bytes.find_byte(d, i + 1, d.len(), d[i])
+                f.refs.push(text(d[i + 1..e]))
+                i = e
+                if !many { break }
+            }
+            i += 1
+        }
+    }
+    f.embeds = has(d, "//go:embed")
+}
+
+/// Names of environment variables: capitals in a string, or behind `env.` in JavaScript.
+fn env_facts(d: [u8], mut f: Facts) {
+    let i: u64 = 0
+    while i < d.len() {
+        if !(d[i] >= 'A' && d[i] <= 'Z') || (i > 0 && is_word(d[i - 1])) {
+            i += 1
+            continue
+        }
+        let s = i
+        while i < d.len() && ((d[i] >= 'A' && d[i] <= 'Z') || (d[i] >= '0' && d[i] <= '9') || d[i] == '_') { i += 1 }
+        if i - s < 3 || is_word(at(d, i)) || s == 0 { continue }
+        let q = d[s - 1]
+        let quoted = (q == '"' || q == '\'' || q == 96) && at(d, i) == q
+        if quoted || (s >= 4 && d[s - 4..s].starts_with("env.")) { f.refs.push("$$${text(d[s..i])}") }
+    }
+}
+
+/// Whether a call that lists a folder names one from the root of the machine, such as
+/// `/proc/self/fd`: no folder of this repository.
+fn lists_outside(d: [u8], p: u64) -> bool {
+    let i = p
+    while i < d.len() && is_word(d[i]) { i += 1 }
+    if at(d, i) == '(' { i += 1 }
+    i = skip_space(d, i)
+    let q = at(d, i)
+    (q == '"' || q == '\'') && at(d, i + 1) == '/' && at(d, i + 2) != '"' && at(d, i + 2) != '\''
+}
+
+/// Strings that can be the path of a file, and the calls that open files or list folders.
+fn path_facts(lang: Lang, d: [u8], mut f: Facts) {
+    let (opens, lists): (Vec<str>, Vec<str>) = match lang {
+        .Ts => (["readFile", "createReadStream", "openSync"], ["readdir", "globSync", "glob(", "opendir"]),
+        .Py => (["open(", "Path(", "read_text", "read_bytes"], ["os.walk", "listdir", "scandir", "iterdir", "glob("]),
+        .Cs => (["File.Read", "File.Open", "StreamReader"], ["Directory.Get", "Directory.Enumerate"]),
+        .Go => (["ReadFile", "os.Open", "DirFS", "ParseDir", "ParseFile", "packages.Load"], ["WalkDir", "filepath.Walk", "ReadDir", "filepath.Glob", "ParseDir", "packages.Load"]),
+        .Rust => (["read_to_string", "fs::read(", "File::open", "include_dir!"], ["read_dir", "WalkDir", "glob("]),
+        .Blood => (["Fs.read", "Fs.open"], ["Fs.list"]),
+        .Lean => (["include_str", "readFile"], ["readDir"]),
+        .Tla | .Data | .Inert => ([], []),
+    }
+    f.walks = lists.any { w => places(d, w).any { p => !lists_outside(d, p + w.len()) } }
+    // Who hands on what it lists, to a server or another program, as good as reads it.
+    let hands: Vec<str> = ["exec(", "execSync", "execFile", "execa", "spawn", "fork(", "express", "serveStatic", "createServer", "copyFile", "cpSync", "fs.cp", "sirv", "new Worker"]
+    f.opens = opens.any({ w => has(d, w) }) || (f.walks && (lang != .Ts || hands.any({ w => has(d, w) })))
+    f.reads = f.walks || f.opens
+    for i in 0..d.len() {
+        let q = d[i]
+        if q != '"' && !(q == '\'' && (lang == .Ts || lang == .Py)) && !(q == 96 && (lang == .Ts || lang == .Go)) { continue }
+        let e = i + 1
+        let dot = false
+        while e < d.len() && e - i < 200 {
+            let c = d[e]
+            if c == '.' && (is_word(d[e - 1]) || is_word(at(d, e + 1)) && e > i + 1) { dot = true } else if c == '.' {} else if c == '/' { dot = false } else if !is_word(c) && c != '-' && c != '@' && c != '+' { break }
+            e += 1
+        }
+        if at(d, e) != q || e == i + 1 { continue }
+        // Without a dot it can only be a folder, which matters to who opens files.
+        if !dot && !f.reads { continue }
+        let s = text(d[i + 1..e])
+        // An import of JavaScript is linked as code already.
+        if lang == .Ts && (f.refs.contains(s) || s.starts_with(".") && !f.reads) { continue }
+        f.refs.push("%$s")
+    }
+}
+
+/// `auto`: some package here imports names by itself (see `imports_itself`).
+/// A tool's configuration without the lists that say what to leave out or to measure: files
+/// named there take no part in a test.
+fn without_lists(d: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let done: u64 = 0
+    let lists: Vec<str> = ["coverage", "exclude", "include", "coveragePathIgnorePatterns", "collectCoverageFrom", "testPathIgnorePatterns"]
+    for t in cs_words(d) {
+        if t.from < done || !lists.contains(t.word) { continue }
+        let i = t.to
+        if at(d, i) == '"' || at(d, i) == '\'' { i += 1 }
+        i = skip_space(d, i)
+        if at(d, i) != ':' { continue }
+        i = skip_space(d, i + 1)
+        if at(d, i) != '[' && at(d, i) != '{' { continue }
+        let depth: u64 = 0
+        let e = i
+        while e < d.len() {
+            if d[e] == '"' || d[e] == '\'' { e = std.bytes.find_byte(d, e + 1, d.len(), d[e]) }
+            if e >= d.len() { break }
+            if d[e] == '[' || d[e] == '{' || d[e] == '(' { depth += 1 }
+            if d[e] == ']' || d[e] == '}' || d[e] == ')' {
+                depth -= 1
+                if depth == 0 { break }
+            }
+            e += 1
+        }
+        if e >= d.len() { continue }
+        out.push_bytes(d[done..i])
+        out.push_byte('0')
+        done = e + 1
+    }
+    out.push_bytes(d[done..d.len()])
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn facts_of(path: str, lang: Lang, code: [u8], auto: bool) -> Facts {
+    if lang == .Ts && js_config_name(path) { facts_in(path, lang, without_lists(code), auto) } else { facts_in(path, lang, code, auto) }
+}
+
+/// Rust without its documentation, which names files and shows code that is not used.
+fn without_docs(d: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(d.len())
+    let i: u64 = 0
+    while i < d.len() {
+        let e = std.bytes.find_byte(d, i, d.len(), '\n')
+        if !std.bytes.trim_ascii_start(d[i..e]).starts_with("//") {
+            out.push_bytes(d[i..e])
+            out.push_byte('\n')
+        }
+        i = e + 1
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Rust without its modules for tests, and those.
+fn parted(d: Vec<u8>) -> (Vec<u8>, Vec<u8>) {
+    let code = std.bytes.Bytes.new()
+    let tests = std.bytes.Bytes.new()
+    let done: u64 = 0
+    for p in places(d, "#[cfg(") {
+        if p < done || (p > 0 && is_word(d[p - 1])) { continue }
+        if !d[p..d.len()].starts_with("#[cfg(test)]") && !d[p..d.len()].starts_with("#[cfg(all(test,") { continue }
+        // Only of items, whose end is certain; behind other attributes, perhaps.
+        let i = p
+        while at(d, i) == '#' || at(d, i) == '\n' || at(d, i) == ' ' {
+            if d[i] == '#' { while i < d.len() && d[i] != ']' { i = if d[i] == '"' { rust_string(d, i) } else { i + 1 } } }
+            i += 1
+        }
+        if i > d.len() { return (d.clone(), []) }
+        if d[i..d.len()].starts_with("pub(") { while i < d.len() && d[i] != ')' { i += 1 } } else if word_at(d, i, "pub") { i += 2 }
+        if i < d.len() && (d[i] == ')' || d[i] == 'b' && i > 1 && d[i - 1] == 'u' && d[i - 2] == 'p') { i = skip_space(d, i + 1) }
+        let items: Vec<str> = ["mod", "fn", "impl", "use"]
+        if !items.any({ w => i < d.len() && word_at(d, i, w) }) { continue }
+        // To the end of what it is on: a block, or a semicolon before any.
+        while i < d.len() && d[i] != '{' && d[i] != ';' { i = if d[i] == '"' { rust_string(d, i) } else { i + 1 } }
+        if at(d, i) == '{' {
+            let depth: u64 = 0
+            while i < d.len() {
+                if d[i] == '"' {
+                    i = rust_string(d, i)
+                    continue
+                }
+                // `'{'` and `'"'`
+                if d[i] == '\'' && at(d, i + 2) == '\'' {
+                    i += 3
+                    continue
+                }
+                if d[i] == '{' { depth += 1 }
+                if d[i] == '}' {
+                    depth -= 1
+                    if depth == 0 { break }
+                }
+                i += 1
+            }
+        }
+        if i >= d.len() { return (d.clone(), []) }
+        code.push_bytes(d[done..p])
+        tests.push_bytes(d[p..i + 1])
+        tests.push_byte('\n')
+        done = i + 1
+    }
+    code.push_bytes(d[done..d.len()])
+    (std.bytes.Bytes.into_vec(move code), std.bytes.Bytes.into_vec(move tests))
+}
+
+/// What users of a crate see of a file.
+pub fn seen_code(lang: Lang, d: Vec<u8>) -> Vec<u8> {
+    if lang != .Rust || !has(d, "#[cfg(") { return d.clone() }
+    let (code, _) = parted(d)
+    code
+}
+
+/// Behind the string that starts at `i`.
+fn rust_string(d: [u8], i: u64) -> u64 {
+    let h: u64 = 0
+    while h < i && d[i - 1 - h] == '#' { h += 1 }
+    if i > h && d[i - 1 - h] == 'r' {
+        let stop = "\""
+        for _ in 0..h { stop.push("#") }
+        return std.num.min(std.bytes.find(d, i + 1, d.len(), stop) + stop.len(), d.len())
+    }
+    let e = i + 1
+    while e < d.len() && d[e] != '"' { e += if d[e] == '\\' { 2 } else { 1 } }
+    std.num.min(e + 1, d.len())
+}
+
+fn facts_in(path: str, lang: Lang, all: [u8], auto: bool) -> Facts {
+    if lang == .Rust {
+        // What stands in `#[cfg(test)]` matters to the crate's own tests and not to its users: `?`.
+        let (code, tests) = parted(without_docs(all))
+        let f = facts_from(path, lang, code, auto)
+        if tests.len() > 0 {
+            f.refs.push("?#${hash_of(tests)}")
+            let t = facts_from(path, lang, tests, auto)
+            for r in t.refs { if !f.refs.contains(r) { f.refs.push("?$r") } }
+            if t.walks { f.refs.push("?walks") }
+            f.defs.append_cloned(t.defs)
+            f.tests = f.tests || t.tests
+            f.opaque = f.opaque || t.opaque
+        }
+        tidy(mut f.refs)
+        if has(all, "```") && has_examples(all) {
+            f.refs.push("!docs")
+            f.tests = true
+            tidy(mut f.refs)
+        }
+        return f
+    }
+    facts_from(path, lang, all, auto)
+}
+
+fn facts_from(path: str, lang: Lang, code: [u8], auto: bool) -> Facts {
+    let f = Facts.none()
+    match lang {
+        .Ts => js_facts(path, code, auto, mut f),
+        .Py => py_facts(path, code, mut f),
+        .Cs => cs_facts(path, code, mut f),
+        .Go => go_facts(code, mut f),
+        .Rust => {
+            rust_facts(code, mut f)
+            f.tests = has(code, "test")
+        }
+        .Blood => { f.tests = has(code, "test \"") }
+        .Lean => lean_facts(code, mut f),
+        .Tla => tla_facts(code, mut f),
+        .Data | .Inert => {}
+    }
+    if lang != .Data && lang != .Inert {
+        named_files(code, mut f.refs)
+        path_facts(lang, code, mut f)
+        if style_exts().any({ x => has(code, "$x\"") || has(code, "$x'") || has(code, "$x`") || has(code, "$x?") }) { f.refs.push("@styles") }
+        let low = std.text.ascii_lower_str(text(code))
+        let stores: Vec<str> = ["sql", "postgres", "pgx", "database", "gorm", "dbcontext", "sequelize", "prisma", "insert into"]
+        if stores.any({ x => low.contains(x) }) { f.refs.push("@database") }
+        env_facts(code, mut f)
+        if lang == .Ts { js_folders(code, mut f) }
+        if lang == .Rust { rust_folders(path, code, mut f) }
+    }
+    tidy(mut f.refs)
+    tidy(mut f.defs)
+    tidy(mut f.bases)
+    f
+}

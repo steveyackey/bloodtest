@@ -1,0 +1,467 @@
+namespace bloodtest;
+
+/// A source without what cannot change its meaning: comments, blank lines, indentation (not in
+/// Python) and spaces beside brackets. When the scan is not certain where a string or a regular
+/// expression ends, `exact` is false and `text` is the file as it is: then a changed comment
+/// runs tests that need not run, which is the safe way to be wrong.
+pub struct Code { pub text: Vec<u8>, pub exact: bool }
+
+@derive(Copy, Eq)
+enum Gap { None, Space, Line }
+
+struct Out { buf: std.bytes.Bytes, gap: Gap, hard: bool }
+
+pub fn is_word(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b >= 128
+}
+
+pub fn at(d: [u8], i: u64) -> u8 { if i < d.len() { d[i] } else { 0 } }
+
+pub fn has(d: [u8], needle: str) -> bool { std.bytes.find(d, 0, d.len(), needle) < d.len() }
+
+fn tight(b: u8) -> bool { b == '(' || b == ')' || b == '{' || b == '}' || b == '[' || b == ']' || b == ',' || b == ';' }
+
+/// Writes what stands for the white space before the next token, which starts with `c`.
+fn Out.open(mut o: Out, lang: Lang, c: u8, indent: [u8]) {
+    let gap = o.gap
+    let hard = o.hard
+    o.gap = .None
+    o.hard = false
+    if gap == .None { return }
+    let n = o.buf.len()
+    if n == 0 {
+        if lang == .Py { o.buf.push_bytes(indent) }
+        return
+    }
+    let last = o.buf.view_of()[n - 1]
+    if gap == .Line {
+        if lang == .Py {
+            o.buf.push_byte('\n')
+            o.buf.push_bytes(indent)
+            return
+        }
+        if hard {
+            o.buf.push_byte('\n')
+            return
+        }
+        if lang != .Cs && lang != .Rust {
+            let joins = last == '{' || last == '(' || last == '[' || last == ',' || last == ';' || c == ')' || c == ']'
+            if !joins { o.buf.push_byte('\n') }
+            return
+        }
+    }
+    if !tight(last) && !tight(c) { o.buf.push_byte(' ') }
+}
+
+/// Comments that tools read.
+fn keeps(lang: Lang, c: [u8]) -> bool {
+    match lang {
+        .Ts => c.starts_with("///") || has(c, "@vitest") || has(c, "@jest") || has(c, "@ts-") || has(c, "@jsx") || has(c, "@vite") || has(c, "@flow"),
+        .Go => c.starts_with("//go:") || c.starts_with("//export") || c.starts_with("// +build") || has(c, "utput:"),
+        .Rust => c.starts_with("///") || c.starts_with("//!") || c.starts_with("/**") || c.starts_with("/*!"),
+        .Py | .Cs | .Blood | .Lean | .Tla | .Data | .Inert => false,
+    }
+}
+
+fn block_end(d: [u8], from: u64, nested: bool) -> Option<u64> {
+    let i = from + 2
+    let depth: u64 = 1
+    while i + 1 < d.len() {
+        if d[i] == '*' && d[i + 1] == '/' {
+            depth -= 1
+            i += 2
+            if depth == 0 { return .Some(i) }
+        } else if nested && d[i] == '/' && d[i + 1] == '*' {
+            depth += 1
+            i += 2
+        } else {
+            i += 1
+        }
+    }
+    .None
+}
+
+/// A one-line string with backslash escapes.
+fn line_end(d: [u8], from: u64, q: u8) -> Option<u64> {
+    let i = from + 1
+    while i < d.len() {
+        let b = d[i]
+        if b == q { return .Some(i + 1) }
+        if b == '\n' { return .None }
+        i += if b == '\\' { 2 } else { 1 }
+    }
+    .None
+}
+
+/// Up to and with the first `stop`; a backslash hides the byte after it when `escapes`.
+fn until(d: [u8], from: u64, stop: str, escapes: bool) -> Option<u64> {
+    let i = from
+    while i < d.len() {
+        if escapes && d[i] == '\\' {
+            i += 2
+            continue
+        }
+        if d[i..d.len()].starts_with(stop) { return .Some(i + stop.len()) }
+        i += 1
+    }
+    .None
+}
+
+/// A string with `{..}` or `${..}` holes. A quote within a hole may be a string of its own or the
+/// end: that is not decided here, the answer is `.None`.
+fn holes_end(d: [u8], from: u64, stop: str, dollar: bool, lines: bool, escapes: bool) -> Option<u64> {
+    let i = from
+    let depth: u64 = 0
+    while i < d.len() {
+        let b = d[i]
+        if escapes && b == '\\' {
+            i += 2
+            continue
+        }
+        if b == '\n' && !lines { return .None }
+        if d[i..d.len()].starts_with(stop) {
+            return if depth == 0 { .Some(i + stop.len()) } else { .None }
+        }
+        if depth > 0 {
+            if b == '{' { depth += 1 }
+            if b == '}' { depth -= 1 }
+        } else if b == '{' && !dollar {
+            if at(d, i + 1) == '{' { i += 1 } else { depth = 1 }
+        } else if b == '$' && dollar {
+            if at(d, i + 1) == '{' {
+                depth = 1
+                i += 1
+            } else if at(d, i + 1) == '$' { i += 1 }
+        }
+        i += 1
+    }
+    .None
+}
+
+/// A JavaScript template, `from` at its backtick.
+fn template_end(d: [u8], from: u64) -> Option<u64> {
+    let i = from + 1
+    let depth: u64 = 0
+    while i < d.len() {
+        let b = d[i]
+        if depth == 0 {
+            if b == '\\' {
+                i += 2
+                continue
+            }
+            if b == 96 { return .Some(i + 1) }
+            if b == '$' && at(d, i + 1) == '{' {
+                depth = 1
+                i += 2
+                continue
+            }
+            i += 1
+            continue
+        }
+        if b == '"' || b == '\'' {
+            i = line_end(d, i, b)?
+        } else if b == 96 {
+            i = template_end(d, i)?
+        } else if b == '/' && (at(d, i + 1) == '/' || at(d, i + 1) == '*') {
+            return .None
+        } else {
+            if b == '{' { depth += 1 }
+            if b == '}' { depth -= 1 }
+            i += 1
+        }
+    }
+    .None
+}
+
+fn regex_end(d: [u8], from: u64) -> Option<u64> {
+    let i = from + 1
+    let class = false
+    while i < d.len() {
+        let b = d[i]
+        if b == '\n' { return .None }
+        if b == '\\' {
+            i += 2
+            continue
+        }
+        if b == '[' { class = true }
+        if b == ']' { class = false }
+        if b == '/' && !class { return .Some(i + 1) }
+        i += 1
+    }
+    .None
+}
+
+@derive(Copy, Eq)
+enum Slash { Divides, Regex, Unsure }
+
+fn slash_after(done: [u8]) -> Slash {
+    let n = done.len()
+    if n == 0 { return .Regex }
+    let b = done[n - 1]
+    if b == ')' || b == '}' || b == '+' || b == '-' || b == '>' { return .Unsure }
+    if b == ']' || b == '"' || b == '\'' || b == 96 { return .Divides }
+    if !is_word(b) && b != '$' { return .Regex }
+    let s = n
+    while s > 0 && (is_word(done[s - 1]) || done[s - 1] == '$') { s -= 1 }
+    let words: Vec<str> = ["return", "typeof", "case", "in", "of", "delete", "void", "throw", "new", "else", "do", "yield", "await", "instanceof"]
+    if words.any({ w => std.bytes.eq(done[s..n], std.bytes.of_str(w)) }) { .Regex } else { .Divides }
+}
+
+/// `'x'` of Rust, Blood and Go, or `from + 1` for a lifetime.
+fn char_end(d: [u8], from: u64) -> Option<u64> {
+    if at(d, from + 1) == '\\' {
+        let i = until(d, from + 3, "'", false)?
+        return if i - from <= 14 { .Some(i) } else { .None }
+    }
+    let lead = at(d, from + 1)
+    let width: u64 = if lead < 128 { 1 } else if lead < 224 { 2 } else if lead < 240 { 3 } else { 4 }
+    if at(d, from + 1 + width) == '\'' { .Some(from + width + 2) } else { .Some(from + 1) }
+}
+
+fn quotes(d: [u8], from: u64) -> u64 {
+    let n: u64 = 0
+    while at(d, from + n) == '"' { n += 1 }
+    n
+}
+
+/// The end of the string at `i`, whose first byte is a quote. `.None`: not certain.
+fn string_end(lang: Lang, d: [u8], i: u64) -> Option<u64> {
+    let q = d[i]
+    let p1: u8 = if i >= 1 { d[i - 1] } else { 0 }
+    let p2: u8 = if i >= 2 { d[i - 2] } else { 0 }
+    let p3: u8 = if i >= 3 { d[i - 3] } else { 0 }
+    match lang {
+        .Ts => if q == 96 { template_end(d, i) } else { line_end(d, i, q) },
+        .Go => if q == 96 { until(d, i + 1, "`", false) } else { line_end(d, i, q) },
+        .Py => {
+            let f1 = p1 == 'f' || p1 == 'F' || p1 == 't' || p1 == 'T'
+            let f2 = p2 == 'f' || p2 == 'F' || p2 == 't' || p2 == 'T'
+            let r1 = p1 == 'r' || p1 == 'R'
+            let holes = (f1 && (!is_word(p2) || ((p2 == 'r' || p2 == 'R') && !is_word(p3)))) || (r1 && f2 && !is_word(p3))
+            let one = if q == '"' { "\"" } else { "'" }
+            let three = if q == '"' { "\"\"\"" } else { "'''" }
+            if d[i..d.len()].starts_with(three) {
+                return if holes { holes_end(d, i + 3, three, false, true, true) } else { until(d, i + 3, three, true) }
+            }
+            if holes { holes_end(d, i + 1, one, false, false, true) } else { line_end(d, i, q) }
+        }
+        .Cs => {
+            if q == '\'' { return line_end(d, i, q) }
+            let dollar = p1 == '$' || (p1 == '@' && p2 == '$')
+            let verbatim = p1 == '@' || (p1 == '$' && p2 == '@')
+            let n = quotes(d, i)
+            if verbatim {
+                if dollar && n != 2 { return .None }
+                let j = i + 1
+                while j < d.len() {
+                    if d[j] == '"' {
+                        if at(d, j + 1) != '"' { return .Some(j + 1) }
+                        j += 1
+                    }
+                    j += 1
+                }
+                return .None
+            }
+            if n == 2 { return .Some(i + 2) }
+            if n >= 3 {
+                let j = i + n
+                while j < d.len() {
+                    let m = quotes(d, j)
+                    if m >= n { return .Some(j + m) }
+                    j += if m == 0 { 1 } else { m }
+                }
+                return .None
+            }
+            if dollar { holes_end(d, i + 1, "\"", false, false, true) } else { line_end(d, i, q) }
+        }
+        .Rust | .Blood => {
+            if q == '\'' { return char_end(d, i) }
+            let h: u64 = 0
+            while h < i && d[i - 1 - h] == '#' { h += 1 }
+            let r: u8 = if i > h { d[i - 1 - h] } else { 0 }
+            let r2: u8 = if i > h + 1 { d[i - 2 - h] } else { 0 }
+            if r == 'r' && (!is_word(r2) || r2 == 'b' || r2 == 'c') {
+                let stop = "\""
+                for _ in 0..h { stop.push("#") }
+                return until(d, i + 1, stop, false)
+            }
+            if lang == .Rust { return until(d, i + 1, "\"", true) }
+            if d[i..d.len()].starts_with("\"\"\"") { return holes_end(d, i + 3, "\"\"\"", true, true, true) }
+            holes_end(d, i + 1, "\"", true, false, true)
+        }
+        .Lean | .Tla | .Data | .Inert => .None,
+    }
+}
+
+fn is_quote(lang: Lang, b: u8) -> bool { b == '"' || b == '\'' || (b == 96 && (lang == .Ts || lang == .Go)) }
+
+fn try_strip(lang: Lang, d: [u8]) -> Option<Vec<u8>> {
+    let o = Out { buf: std.bytes.Bytes.with_capacity(d.len()), gap: .None, hard: false }
+    let i: u64 = 0
+    let line: u64 = 0
+    let directive = false
+    while i < d.len() {
+        let c = d[i]
+        if c == '\n' {
+            o.gap = .Line
+            if directive { o.hard = true }
+            directive = false
+            i += 1
+            line = i
+            continue
+        }
+        if c == ' ' || c == '\t' || c == '\r' || c == 12 {
+            if o.gap == .None { o.gap = .Space }
+            i += 1
+            continue
+        }
+        let next = at(d, i + 1)
+        let indent = if o.gap == .Line || o.buf.len() == 0 { d[line..i] } else { d[i..i] }
+        if (lang == .Py && c == '#') || (lang != .Py && c == '/' && next == '/') {
+            let end = std.bytes.find_byte(d, i, d.len(), '\n')
+            if keeps(lang, d[i..end]) {
+                o.open(lang, c, indent)
+                o.buf.push_bytes(std.bytes.trim_ascii_end(d[i..end]))
+                o.hard = true
+            } else if o.gap == .None { o.gap = .Space }
+            i = end
+            continue
+        }
+        if lang != .Py && lang != .Blood && c == '/' && next == '*' {
+            let end = block_end(d, i, lang == .Rust)?
+            if keeps(lang, d[i..end]) {
+                o.open(lang, c, indent)
+                o.buf.push_bytes(d[i..end])
+            } else if has(d[i..end], "\n") { o.gap = .Line } else if o.gap == .None { o.gap = .Space }
+            i = end
+            continue
+        }
+        if lang == .Cs && c == '#' && (o.gap == .Line || o.buf.len() == 0) {
+            directive = true
+            o.hard = true
+        }
+        let end = i + 1
+        if is_quote(lang, c) {
+            end = string_end(lang, d, i)?
+        } else if lang == .Ts && c == '/' {
+            match slash_after(o.buf.view_of()) {
+                .Unsure => return .None,
+                .Regex => { end = regex_end(d, i)? }
+                .Divides => {}
+            }
+        }
+        if end > d.len() { return .None }
+        o.open(lang, c, indent)
+        o.buf.push_bytes(d[i..end])
+        i = end
+    }
+    .Some(std.bytes.Bytes.into_vec(move o.buf))
+}
+
+/// Markup in JavaScript has text that looks like comments (`http://..`), and cgo reads comments.
+fn too_hard(path: str, lang: Lang, d: [u8]) -> bool {
+    match lang {
+        .Ts => ends_with_any(path, [".tsx", ".jsx", ".vue", ".svelte", ".astro"]) || (!path.ends_with("ts") && (has(d, "</") || has(d, "/>"))),
+        .Go => has(d, "import \"C\""),
+        .Py | .Cs | .Rust | .Blood | .Lean | .Tla => false,
+        .Data | .Inert => true,
+    }
+}
+
+/// Lean and TLA+, where the column of a token counts: only comments, blank lines and the ends of
+/// lines go. A comment with code behind it leaves its width in spaces.
+fn strip_columns(lang: Lang, d: [u8]) -> Option<Vec<u8>> {
+    let out = std.bytes.Bytes.with_capacity(d.len())
+    let line = std.bytes.Bytes.new()
+    // Messages that Lean compares stand in comments.
+    let speaks = lang == .Lean && has(d, "#guard_msgs")
+    let i: u64 = 0
+    while i <= d.len() {
+        if i == d.len() || d[i] == '\n' {
+            let t = std.bytes.trim_ascii_end(line.view_of())
+            if t.len() > 0 {
+                out.push_bytes(t)
+                out.push_byte('\n')
+            }
+            line.clear()
+            i += 1
+            continue
+        }
+        let c = d[i]
+        let next = at(d, i + 1)
+        let short = if lang == .Lean { c == '-' && next == '-' } else { c == '\\' && next == '*' }
+        if short {
+            let end = std.bytes.find_byte(d, i, d.len(), '\n')
+            // Words for this tool.
+            if has(d[i..end], "bloodtest:") { line.push_bytes(d[i..end]) }
+            i = end
+            continue
+        }
+        let long = if lang == .Lean { c == '/' && next == '-' } else { c == '(' && next == '*' }
+        if long {
+            let depth: u64 = 0
+            let e = i
+            while e < d.len() {
+                let a = d[e]
+                let b = at(d, e + 1)
+                if (lang == .Lean && a == '/' && b == '-') || (lang == .Tla && a == '(' && b == '*') {
+                    depth += 1
+                    e += 2
+                } else if (lang == .Lean && a == '-' && b == '/') || (lang == .Tla && a == '*' && b == ')') {
+                    depth -= 1
+                    e += 2
+                    if depth == 0 { break }
+                } else { e += 1 }
+            }
+            if depth > 0 { return .None }
+            if speaks { line.push_bytes(d[i..e]) } else {
+                for j in i..e {
+                    if d[j] == '\n' {
+                        let t = std.bytes.trim_ascii_end(line.view_of())
+                        if t.len() > 0 {
+                            out.push_bytes(t)
+                            out.push_byte('\n')
+                        }
+                        line.clear()
+                    } else if d[j] < 128 || d[j] >= 192 { line.push_byte(' ') }
+                }
+            }
+            i = e
+            continue
+        }
+        let end = i + 1
+        if c == '"' {
+            // `r"\"` and `r#"..."#` have no escapes.
+            let h: u64 = 0
+            while h < i && d[i - 1 - h] == '#' { h += 1 }
+            let raw = lang == .Lean && i > h && d[i - 1 - h] == 'r' && (i < h + 2 || !is_word(d[i - 2 - h]))
+            if raw {
+                let stop = "\""
+                for _ in 0..h { stop.push("#") }
+                end = until(d, i + 1, stop, false)?
+            } else if lang == .Lean && i > 0 && d[i - 1] == '!' { end = holes_end(d, i + 1, "\"", false, true, true)? } else { end = until(d, i + 1, "\"", true)? }
+        } else if c == '\'' && lang == .Lean && !(i > 0 && is_word(d[i - 1])) {
+            // `'"'` and `'\"'`
+            if next == '\\' { end = until(d, i + 1, "'", true)? } else if at(d, i + 2) == '\'' { end = i + 3 }
+        }
+        line.push_bytes(d[i..end])
+        i = end
+    }
+    .Some(std.bytes.Bytes.into_vec(move out))
+}
+
+/// The settings of the TLC model checker, which end like those of other tools.
+pub fn model_config(path: str, d: [u8]) -> bool {
+    path.ends_with(".cfg") && base_name(path) != "setup.cfg" && (has(d, "SPECIFICATION") || has(d, "INIT") || has(d, "INVARIANT") || has(d, "CONSTANT"))
+}
+
+pub fn strip(path: str, lang: Lang, d: [u8]) -> Code {
+    if lang == .Lean || lang == .Tla || model_config(path, d) {
+        if strip_columns(if lang == .Lean { Lang.Lean } else { Lang.Tla }, d) is .Some(text) { return Code { text: text.clone(), exact: true } }
+        return Code { text: d.to_vec(), exact: false }
+    }
+    if !too_hard(path, lang, d) {
+        if try_strip(lang, d) is .Some(text) { return Code { text: text.clone(), exact: true } }
+    }
+    Code { text: d.to_vec(), exact: false }
+}

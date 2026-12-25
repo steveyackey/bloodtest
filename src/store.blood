@@ -1,0 +1,223 @@
+namespace bloodtest;
+
+/// One file of the repository.
+pub struct Node {
+    pub path: str
+    pub lang: Lang
+    /// Of the bytes.
+    pub raw: str
+    /// Of what is left without comments and layout; the same as `raw` for data.
+    pub code: str
+    pub facts: Facts
+}
+
+/// What the file system said when `raw` was worked out. While it says the same, the file is not read.
+pub struct Seen { pub mtime: i64, pub ctime: i64, pub len: u64, pub raw: str }
+
+/// What only this checkout knows; never in Git.
+pub struct Local {
+    pub seen: Map<str, Seen>
+    /// The code hash of each file when tests last ran.
+    pub ran: Map<str, str>
+    /// The fingerprints with which a test target passed, the newest last.
+    pub passes: Map<str, Vec<str>>
+    pub failed: Set<str>
+}
+
+pub fn Local.new() -> Local { Local { seen: Map.new(), ran: Map.new(), passes: Map.new(), failed: Set.new() } }
+
+/// To be raised with every change to what strip.blood or facts.blood write: an older graph is then
+/// read anew instead of believed.
+pub const GRAPH_HEAD: str = "bloodtest graph 25"
+pub const GRAPH_FILE: str = "bloodtest.graph"
+const LOCAL_HEAD: str = "bloodtest local 1"
+
+pub fn hash_of(d: [u8]) -> str { std.enc.hex_32(std.hash.blake3(d))[0..32].clone() }
+
+/// For names in a file whose fields end at tabs, spaces and line ends.
+pub fn enc(s: str) -> str {
+    let plain = true
+    for c in std.bytes.of_str(s) { if c <= ' ' || c == '%' { plain = false } }
+    if plain { return s.clone() }
+    s.replace("%", "%25").replace(" ", "%20").replace("\t", "%09").replace("\n", "%0A").replace("\r", "%0D")
+}
+pub fn dec(s: str) -> str {
+    if !s.contains("%") { return s.clone() }
+    s.replace("%0D", "\r").replace("%0A", "\n").replace("%09", "\t").replace("%20", " ").replace("%25", "%")
+}
+
+fn list(xs: Vec<str>) -> str { std.text.join([enc(x) for x in xs], " ") }
+fn unlist(s: str) -> Vec<str> { [dec(x) for x in std.text.split_whitespace(s)] }
+
+fn node_line(n: Node) -> str {
+    let f = n.facts.clone()
+    let flags = "-"
+    if f.opaque { flags.push("o") }
+    if f.ambient { flags.push("a") }
+    if f.embeds { flags.push("e") }
+    if f.reads { flags.push("r") }
+    if f.walks { flags.push("w") }
+    if f.opens { flags.push("p") }
+    if f.tests { flags.push("t") }
+    "${enc(n.path)}\t${n.raw}\t${n.code}\t$flags\t${list(f.refs)}\t${list(f.defs)}\t${list(f.bases)}\n"
+}
+
+/// Where imports are automatic each file is asked for more, so that is another kind of graph.
+fn head(auto: bool) -> str { if auto { "$GRAPH_HEAD auto" } else { GRAPH_HEAD.clone() } }
+
+/// Whether a package.json asks for Nuxt or a plug-in that lets code use names without an import.
+pub fn imports_itself(text: str) -> bool { text.contains("\"nuxt\"") || text.contains("\"nuxt-nightly\"") || text.contains("\"unplugin-auto-import\"") }
+
+/// Which kind a graph says it is.
+pub fn graph_auto(text: str) -> bool { text.starts_with("$GRAPH_HEAD auto\n") }
+
+/// The graph as it goes into Git: a line for each source file, in the order of their paths, so that
+/// a change to one file changes one line.
+pub fn graph_text(nodes: Vec<Node>, auto: bool) -> str {
+    let out = "${head(auto)}\n"
+    for n in nodes {
+        if n.lang != .Data && n.lang != .Inert { out.push(node_line(n)) }
+    }
+    out
+}
+
+/// The lines by path and content. A line counts only for the very bytes it was made from, so one
+/// that is old, or that a merge has doubled, does no harm. A graph of another version is empty.
+pub fn parse_graph(text: str, auto: bool) -> Map<str, Node> {
+    let want = head(auto)
+    let known: Map<str, Node> = Map.new()
+    let lines = text.lines()
+    if lines.len() == 0 || lines[0] != want { return known }
+    for l in lines {
+        if l.starts_with("bloodtest graph ") && l != want { return Map.new() }
+        let p = l.split("\t")
+        if p.len() != 7 || p[1].len() != 32 || p[2].len() != 32 { continue }
+        let path = dec(p[0])
+        let facts = Facts {
+            refs: unlist(p[4]),
+            defs: unlist(p[5]),
+            bases: unlist(p[6]),
+            opaque: p[3].contains("o"),
+            ambient: p[3].contains("a"),
+            embeds: p[3].contains("e"),
+            reads: p[3].contains("r"),
+            walks: p[3].contains("w"),
+            opens: p[3].contains("p"),
+            tests: p[3].contains("t"),
+        }
+        let key = "$path\t${p[1]}"
+        known.insert(key, Node { lang: Lang.of(path), path, raw: p[1].clone(), code: p[2].clone(), facts })
+    }
+    known
+}
+
+pub fn local_text(l: Local) -> str {
+    let out = "$LOCAL_HEAD\n"
+    for k in l.seen.keys_view() {
+        if l.seen.get_view(k) is .Some(s) { out.push("s\t${enc(k)}\t${s.mtime}\t${s.ctime}\t${s.len}\t${s.raw}\n") }
+    }
+    for k in l.ran.keys_view() { if l.ran.get_view(k) is .Some(h) { out.push("r\t${enc(k)}\t${h}\n") } }
+    for k in l.passes.keys_view() { if l.passes.get_view(k) is .Some(v) { out.push("p\t${enc(k)}\t${list(v)}\n") } }
+    for k in l.failed.items_view() { out.push("f\t${enc(k)}\n") }
+    out
+}
+
+pub fn parse_local(text: str) -> Local {
+    let l = Local.new()
+    let lines = text.lines()
+    if lines.len() == 0 || lines[0] != LOCAL_HEAD { return l }
+    for line in lines {
+        let p = line.split("\t")
+        if p.len() < 2 { continue }
+        let key = dec(p[1])
+        if p[0] == "s" && p.len() == 6 {
+            let mtime = std.num.parse_i64(p[2]) ?? continue
+            let ctime = std.num.parse_i64(p[3]) ?? continue
+            let len = std.num.parse_u64(p[4]) ?? continue
+            l.seen.insert(key, Seen { mtime, ctime, len, raw: p[5].clone() })
+        } else if p[0] == "r" && p.len() == 3 {
+            l.ran.insert(key, p[2].clone())
+        } else if p[0] == "p" && p.len() == 3 {
+            l.passes.insert(key, unlist(p[2]))
+        } else if p[0] == "f" { l.failed.insert(key) }
+    }
+    l
+}
+
+/// How many bytes were read and how many files were taken apart, to show what the cache saves.
+@derive(Copy)
+pub struct Work { pub files: u64, pub read: u64, pub parsed: u64 }
+
+/// A file that changed this shortly before we looked can change again within the same tick of its
+/// clock, unseen; it is read again the next time.
+const SETTLED_NS: i64 = 2000000000
+
+/// What is known of a file from its bytes.
+pub fn node_of(path: str, data: Vec<u8>, auto: bool) -> Node {
+    let lang = Lang.of(path)
+    let raw = hash_of(data)
+    if lang == .Data || lang == .Inert { return Node { path: path.clone(), lang, code: raw.clone(), raw, facts: Facts.none() } }
+    let code = strip(path, lang, data)
+    Node { path: path.clone(), lang, raw, code: hash_of(seen_code(lang, code.text)), facts: facts_of(path, lang, code.text, auto) }
+}
+
+/// What one file turned out to be.
+enum Look {
+    Gone,
+    Bad { kind: std.sys.IoKind, path: str },
+    Known { node: Node, seen: Option<Seen>, read: bool, parsed: bool },
+}
+
+fn look_at(root: str, path: str, known: Map<str, Node>, auto: bool, before: Map<str, Seen>, now: i64) -> Look needs { std.sys.Fs } {
+    let full = "$root/$path"
+    // Git still lists a file that was deleted but not staged.
+    let st = try { std.sys.Fs.lstat(full)? } catch { std.sys.IoError { kind, .. } => {
+        return if kind == .NotFound || kind == .NotDir { .Gone } else { .Bad { kind, path: full.clone() } }
+    } }
+    // A submodule is listed as a folder; a link may lead to one.
+    if st.kind == .Dir || st.kind == .Other { return .Gone }
+    let lang = Lang.of(path)
+    let raw = ""
+    if st.kind == .File {
+        if before.get_view(path) is .Some(s) {
+            if s.mtime == st.modified.ns && s.ctime == st.changed.ns && s.len == st.len { raw = s.raw.clone() }
+        }
+    }
+    let plain = lang == .Data || lang == .Inert
+    let read = raw.is_empty()
+    let data: Vec<u8> = []
+    if read || (!plain && !known.contains("$path\t$raw")) {
+        data = try { std.sys.Fs.read(full)? } catch { std.sys.IoError { kind, .. } => {
+            return if st.kind == .Symlink { .Gone } else { .Bad { kind, path: full.clone() } }
+        } }
+        raw = hash_of(data)
+    }
+    let settled = st.kind == .File && now - st.changed.ns > SETTLED_NS && now - st.modified.ns > SETTLED_NS
+    let seen: Option<Seen> = if settled { .Some(Seen { mtime: st.modified.ns, ctime: st.changed.ns, len: st.len, raw: raw.clone() }) } else { .None }
+    if plain { return .Known { node: Node { path: path.clone(), lang, code: raw.clone(), raw, facts: Facts.none() }, seen, read, parsed: false } }
+    if known.get_view("$path\t$raw") is .Some(n) { return .Known { node: n.to_owned(), seen, read, parsed: false } }
+    .Known { node: node_of(path, data, auto), seen, read, parsed: true }
+}
+
+/// Looks at every file, reads those that the file system says have changed, and takes apart those
+/// whose content no graph line knows.
+pub fn scan(root: str, paths: Vec<str>, known: Map<str, Node>, auto: bool, before: Map<str, Seen>, mut local: Local, mut work: Work) -> Vec<Node> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let now = std.sys.Clock.wall().ns
+    let wanted: Vec<str> = [p.clone() for p in paths if p != GRAPH_FILE]
+    let looks = std.tasks.par_map_dynamic(wanted, 64) { path => look_at(root, path, known, auto, before, now) }
+    let nodes: Vec<Node> = []
+    for l in move looks {
+        match l {
+            .Gone => {}
+            .Bad { kind, path } => { fail std.sys.IoError { kind, path } }
+            .Known { node, seen: s, read, parsed } => {
+                work.files += 1
+                if read { work.read += 1 }
+                if parsed { work.parsed += 1 }
+                if s is .Some(v) { local.seen.insert(node.path.clone(), v) }
+                nodes.push(node)
+            }
+        }
+    }
+    nodes
+}

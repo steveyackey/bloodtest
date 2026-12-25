@@ -1,0 +1,438 @@
+namespace bloodtest;
+
+struct Src { path: str, text: str }
+
+fn plan_of(files: Vec<Src>) -> Plan { plan_in(files, Map.new()) }
+
+fn plan_in(files: Vec<Src>, env: Map<str, str>) -> Plan {
+    let nodes: Vec<Node> = []
+    let man: Map<str, str> = Map.new()
+    for f in files {
+        let lang = Lang.of(f.path)
+        let bytes = std.bytes.of_str(f.text)
+        let code = if lang == .Data || lang == .Inert { bytes.clone() } else { strip(f.path, lang, bytes).text }
+        let seen = seen_code(lang, code)
+        nodes.push(Node { path: f.path.clone(), lang, raw: hash_of(bytes), code: hash_of(seen), facts: facts_of(f.path, lang, code, true) })
+        if is_manifest(f.path) { man.insert(f.path.clone(), f.text.clone()) }
+    }
+    nodes.sort_by { a, b => a.path.cmp(b.path) }
+    build(nodes, man, env)
+}
+
+fn texts(p: Plan, name: str) -> str {
+    let out: Vec<str> = []
+    for u in p.units {
+        if u.name != name { continue }
+        let via = reach(p.graph, u.node)
+        for i in p.graph.files..p.graph.names.len() { if via[i].is_some() && !p.graph.hash[i].is_empty() { out.push(p.graph.names[i].replace("text of ", "")) } }
+    }
+    out.sort()
+    std.text.join(out, " ")
+}
+
+/// Whether `from` leads to each node: the plain way, to check the quick ones against.
+fn reach(g: Graph, from: u64) -> Vec<Option<u64>> {
+    let via: Vec<Option<u64>> = Vec.filled(g.names.len(), Option.None)
+    let queue: Vec<u64> = [from]
+    via[from] = .Some(from)
+    let fence = g.fence.get(from) ?? 0
+    let i: u64 = 0
+    while i < queue.len() {
+        for b in g.out[queue[i]] {
+            if g.open_to(fence, b) && via[b].is_none() {
+                via[b] = .Some(queue[i])
+                queue.push(b)
+            }
+        }
+        i += 1
+    }
+    via
+}
+
+fn uses(p: Plan, name: str) -> str {
+    let out: Vec<str> = []
+    for u in p.units {
+        if u.name != name { continue }
+        let via = reach(p.graph, u.node)
+        for i in 0..p.graph.files { if via[i].is_some() && Lang.of(p.graph.names[i]) != .Data { out.push(p.graph.names[i].clone()) } }
+    }
+    std.text.join(out, " ")
+}
+
+test "c#: a test that knows an interface depends on what implements it" {
+    let p = plan_of([
+        Src { path: "T/T.csproj", text: "<PackageReference Include=\"xunit\" />" },
+        Src { path: "T/T.cs", text: "class T { [Fact] void A(IStore s) {} }" },
+        Src { path: "T/Sub.cs", text: "class Sub : T { }" },
+        Src { path: "S/IStore.cs", text: "interface IStore { }" },
+        Src { path: "S/Store.cs", text: "class Store : IStore { Db d; }" },
+        Src { path: "S/Db.cs", text: "class Db { }" },
+        Src { path: "S/Other.cs", text: "class Other { }" },
+    ])
+    assert uses(p, "T/T.cs") == "S/Db.cs S/IStore.cs S/Store.cs T/Sub.cs T/T.cs"
+    // It has the tests of its base, though none stand in it.
+    assert uses(p, "T/Sub.cs").contains("S/Db.cs")
+}
+
+test "javascript: configuration, packages of the repository and what cannot be resolved" {
+    let p = plan_of([
+        Src { path: "package.json", text: "{\"devDependencies\":{\"jest\":\"1\",\"left\":\"1\"},\"jest\":{\"setupFiles\":[\"<rootDir>/boot.js\"]}}" },
+        Src { path: "boot.js", text: "require('./env')" },
+        Src { path: "env.js", text: "" },
+        Src { path: "lib/package.json", text: "{\"name\":\"@me/lib\"}" },
+        Src { path: "lib/x.ts", text: "" },
+        Src { path: "lib/x.test.ts", text: "import 'left'; import 'node:fs'" },
+        Src { path: "a.test.ts", text: "import { x } from '@me/lib'" },
+        Src { path: "b.test.ts", text: "import 'nobody-knows'" },
+        Src { path: "c.test.ts", text: "import 'parts'" },
+        Src { path: "d.test.ts", text: "import './made'" },
+        Src { path: "vite.config.ts", text: "const alias = { parts: here }" },
+    ])
+    assert uses(p, "lib/x.test.ts") == "boot.js env.js lib/x.test.ts vite.config.ts"
+    assert uses(p, "a.test.ts") == "a.test.ts boot.js env.js lib/x.ts vite.config.ts"
+    assert !uses(p, "b.test.ts").contains("lib/x.ts")
+    assert uses(p, "c.test.ts").contains("lib/x.ts")
+    assert texts(p, "d.test.ts").is_empty()
+    assert p.graph.index.contains("${UNTRACKED}made")
+}
+
+test "python: conftest and packages count for what lies below them" {
+    let p = plan_of([
+        Src { path: "conftest.py", text: "import fix" },
+        Src { path: "fix.py", text: "" },
+        Src { path: "pkg/__init__.py", text: "" },
+        Src { path: "pkg/a.py", text: "" },
+        Src { path: "pkg/b.py", text: "" },
+        Src { path: "tests/test_a.py", text: "from pkg import a" },
+    ])
+    assert uses(p, "tests/test_a.py") == "conftest.py fix.py pkg/__init__.py pkg/a.py tests/test_a.py"
+}
+
+test "rust: each file of tests is a unit, and a crate matters to who needs it" {
+    let p = plan_of([
+        Src { path: "Cargo.toml", text: "[workspace]\nmembers = [\"*\"]\n[workspace.dependencies]\nbase = { package = \"a\", path = \"a\" }" },
+        Src { path: "a/Cargo.toml", text: "[package]\nname = \"a\"" },
+        Src { path: "a/src/lib.rs", text: "mod part;\n#[test] fn t() {}" },
+        Src { path: "a/src/part.rs", text: "" },
+        Src { path: "a/tests/t.rs", text: "mod common;\n#[test] fn t() {}" },
+        Src { path: "a/tests/u.rs", text: "#[test] fn t() {}" },
+        Src { path: "a/tests/common/mod.rs", text: "" },
+        Src { path: "b/Cargo.toml", text: "[package]\nname = \"b\"\n# not c\n[dependencies]\nbase.workspace = true # nor c\n[dev-dependencies]\nd = { path = \"../d\" }" },
+        Src { path: "b/src/lib.rs", text: "#[test] fn t() {}" },
+        Src { path: "c/Cargo.toml", text: "[package]\nname = \"c\"\n[dependencies]\nb = { path = \"../b\" }" },
+        Src { path: "c/src/lib.rs", text: "#[test] fn t() {}" },
+        Src { path: "d/Cargo.toml", text: "[package]\nname = \"d\"" },
+        Src { path: "d/src/lib.rs", text: "" },
+    ])
+    assert uses(p, "a/src") == "a/src/lib.rs a/src/part.rs"
+    assert uses(p, "a/tests/t.rs") == "a/src/lib.rs a/src/part.rs a/tests/common/mod.rs a/tests/t.rs"
+    assert uses(p, "a/tests/u.rs") == "a/src/lib.rs a/src/part.rs a/tests/u.rs"
+    assert uses(p, "b/src") == "a/src/lib.rs a/src/part.rs b/src/lib.rs d/src/lib.rs"
+    assert uses(p, "c/src") == "a/src/lib.rs a/src/part.rs b/src/lib.rs c/src/lib.rs"
+    assert p.units.all { u => u.dir == "" }
+}
+
+test "lean: a module depends on what it imports" {
+    let p = plan_of([
+        Src { path: "f/lakefile.toml", text: "name = \"x\"\n[[lean_lib]]\nname = \"Top\"" },
+        Src { path: "f/Top.lean", text: "import Top.Base\nimport Mathlib\ntheorem a : 1 = 1 := rfl" },
+        Src { path: "f/Top/Base.lean", text: "" },
+        Src { path: "f/Other.lean", text: "" },
+    ])
+    assert uses(p, "f/Top.lean") == "f/Top.lean f/Top/Base.lean"
+    assert uses(p, "f/Top/Base.lean") == "f/Top/Base.lean"
+    assert [u.target.clone() for u in p.units] == ["Other.lean", "+Top", "+Top.Base"]
+}
+
+test "tla+: a configuration is a check of its module and what that extends" {
+    let p = plan_of([
+        Src { path: "t/Lock.tla", text: "---- MODULE Lock ----\nEXTENDS Naturals, Base\n====" },
+        Src { path: "t/Base.tla", text: "---- MODULE Base ----\nTHEOREM T == TRUE\nBY Zenon\n====" },
+        Src { path: "t/Lock.cfg", text: "SPECIFICATION Spec" },
+        Src { path: "t/LockSmall.cfg", text: "SPECIFICATION Spec \\* few" },
+        Src { path: "t/x.py", text: "" },
+        Src { path: "t/test_x.py", text: "import x" },
+    ])
+    assert uses(p, "t/Lock.cfg") == "t/Base.tla t/Lock.tla"
+    assert uses(p, "t/LockSmall.cfg") == "t/Base.tla t/Lock.tla"
+    assert uses(p, "t/Base.tla") == "t/Base.tla"
+    assert !uses(p, "t/test_x.py").contains("cfg")
+    assert [u.target.clone() for u in p.units if u.runner == .Tlc] == ["Lock.cfg|Lock.tla", "LockSmall.cfg|Lock.tla"]
+}
+
+test "a fingerprint follows the files a unit reaches, and only those" {
+    provide { std.tasks.PoolTasks } {
+        let one = prints("1", "1")
+        assert one == prints("1", "2")
+        assert one != prints("2", "1")
+    }
+}
+
+fn prints(used: str, other: str) -> str needs { std.tasks.Tasks } {
+    let p = plan_of([
+        Src { path: "package.json", text: "{\"devDependencies\":{\"vitest\":\"1\"}}" },
+        Src { path: "a.test.ts", text: "import './u'" },
+        Src { path: "u.ts", text: used.clone() },
+        Src { path: "v.ts", text: other.clone() },
+    ])
+    fingerprints(p)[0].clone()
+}
+
+test "the graph file holds what was read, and not what belongs to another content" {
+    let facts = Facts { refs: ["a b", "c%"], defs: ["D"], bases: [], opaque: true, ambient: false, embeds: false, reads: true, walks: false, opens: true, tests: true }
+    let n = Node { path: "x y.ts", lang: .Ts, raw: hash_of("r"), code: hash_of("c"), facts }
+    let text = graph_text([n.clone()], false)
+    let back = parse_graph(text, false)
+    let m = back.get("x y.ts\t${n.raw}")?
+    assert m.facts.refs == n.facts.refs && m.facts.opaque && m.facts.tests && !m.facts.ambient && m.code == n.code
+    assert parse_graph("${text}bloodtest graph 0\n", false).len() == 0
+    assert parse_graph(text, true).len() == 0
+    assert parse_graph("$text$text", false).len() == 1
+}
+
+test "reports say how each file went" {
+    let js = js_results("{\"testResults\":[{\"name\":\"/r/a.test.ts\",\"status\":\"passed\"},{\"name\":\"/r/b.test.ts\",\"status\":\"failed\"}]}")
+    assert js.len() == 2 && js[0].1 && !js[1].1
+    let py = pytest_results("<testsuites><testsuite><testcase file=\"t/a.py\"/><testcase file=\"t/b.py\"><failure message=\"x\">y</failure></testcase></testsuite></testsuites>")
+    assert py.len() == 2 && py[0].1 && !py[1].1 && py[1].0 == "t/b.py"
+    let net = dotnet_results("<TestRun><Results><UnitTestResult testId=\"1\" outcome=\"Failed\"/></Results><TestDefinitions><UnitTest id=\"1\"><TestMethod className=\"N.FooTests\" name=\"A\"/></UnitTest></TestDefinitions></TestRun>")
+    assert net.len() == 1 && net[0].0 == "N.FooTests" && !net[0].1
+    let go = go_results("ok  \tm/a\t0.1s\n--- FAIL: TestB (0.00s)\nFAIL\nFAIL\tm/b\t0.2s\nFAIL\tm/c [build failed]\n")
+    assert go.len() == 3 && go[0].1 && !go[1].1 && go[2].0 == "m/c"
+}
+
+test "vue: components and composables without an import, and an alias of vite's alone" {
+    let p = plan_of([
+        Src { path: "package.json", text: "{\"devDependencies\":{\"vitest\":\"1\",\"unplugin-auto-import\":\"1\"}}" },
+        Src { path: "src/Page.vue", text: "<script setup>const c = useCart()</script><template><BaseButton/><Lazy-card/></template>" },
+        Src { path: "src/components/base/Button.vue", text: "<template><b/></template>" },
+        Src { path: "src/components/Card.vue", text: "<template><b/></template>" },
+        Src { path: "src/components/Unused.vue", text: "<template><b/></template>" },
+        Src { path: "src/composables/cart.ts", text: "export function useCart() {}" },
+        Src { path: "src/composables/other.ts", text: "export function useOther() {}" },
+        Src { path: "test/page.test.ts", text: "import Page from '@/Page.vue'" },
+    ])
+    assert uses(p, "test/page.test.ts") == "src/Page.vue src/components/Card.vue src/components/base/Button.vue src/composables/cart.ts test/page.test.ts"
+}
+
+test "c#: a test of the whole app reaches it through Program" {
+    let p = plan_of([
+        Src { path: "T/T.csproj", text: "<PackageReference Include=\"xunit\" />" },
+        Src { path: "T/ApiTests.cs", text: "class ApiTests(WebApplicationFactory<Program> f) { [Fact] void A() {} }" },
+        Src { path: "Api/Program.cs", text: "var b = WebApplication.CreateBuilder(args); b.Services.AddScoped<Store>();" },
+        Src { path: "Api/Store.cs", text: "class Store { }" },
+        Src { path: "Api/Unused.cs", text: "class Unused { }" },
+    ])
+    assert uses(p, "T/ApiTests.cs") == "Api/Program.cs Api/Store.cs T/ApiTests.cs"
+}
+
+test "settings of one side leave the other alone" {
+    assert data_scope("Api/appsettings.Development.json") == Option.Some(Lang.Cs)
+    let p = plan_of([
+        Src { path: "package.json", text: "{\"devDependencies\":{\"vitest\":\"1\"}}" },
+        Src { path: "a.test.ts", text: "import './a.css'" },
+        Src { path: "b.test.ts", text: "" },
+        Src { path: "a.css", text: "" },
+    ])
+    let hits: Vec<str> = []
+    for u in p.units { if reach(p.graph, u.node)[p.graph.index.get("a.css")?].is_some() { hits.push(u.name.clone()) } }
+    assert std.text.join(hits, " ") == "a.test.ts"
+}
+
+test "a test that opens a file, or lists folders, depends on their text" {
+    let p = plan_of([
+        Src { path: "go.mod", text: "module m" },
+        Src { path: "a/a_test.go", text: "package a\nfunc T() { os.ReadFile(\"../web/router.ts\"); os.ReadFile(filepath.Join(\"../docs\", x)) }" },
+        Src { path: "b/b_test.go", text: "package b\nfunc T() { filepath.WalkDir(root, f); os.ReadFile(p) }" },
+        Src { path: "c/c_test.go", text: "package c\nconst spec = \"../web/router.ts\"" },
+        Src { path: "docs/x.md", text: "x" },
+        Src { path: "web/router.ts", text: "import './page'" },
+        Src { path: "web/page.ts", text: "" },
+    ])
+    assert texts(p, "a") == "docs/x.md web/router.ts"
+    assert texts(p, "b") == "a/a_test.go b/b_test.go c/c_test.go docs/x.md go.mod web/page.ts web/router.ts"
+    assert texts(p, "c") == "web/router.ts"
+}
+
+fn db_print(url: str) -> str needs { std.tasks.Tasks } {
+    let env: Map<str, str> = Map.new()
+    if !url.is_empty() { env.insert("APP_TEST_DB", url.clone()) }
+    env.insert("UNUSED_NAME", url.clone())
+    let p = plan_in([
+        Src { path: "go.mod", text: "module m" },
+        Src { path: "a/a_test.go", text: "package a\nfunc T() { if os.Getenv(\"APP_TEST_DB\") == \"\" { t.Skip() } }" },
+    ], env)
+    fingerprints(p)[0].clone()
+}
+
+test "a variable that a test reads is part of its fingerprint" {
+    provide { std.tasks.PoolTasks } {
+        assert db_print("") != db_print("postgres://a")
+        assert db_print("postgres://a") == db_print("postgres://a")
+    }
+}
+
+test "sql matters to code that speaks of a database" {
+    let files: Vec<Src> = [
+        Src { path: "go.mod", text: "module m" },
+        Src { path: "a/a_test.go", text: "package a\nimport \"database/sql\"" },
+        Src { path: "b/b_test.go", text: "package b" },
+        Src { path: "db/1.sql", text: "x" },
+        Src { path: "web/package.json", text: "{\"devDependencies\":{\"vitest\":\"1\"}}" },
+        Src { path: "web/a.test.ts", text: "" },
+    ]
+    let p = plan_of(files)
+    let seen: Vec<str> = []
+    for u in p.units {
+        let via = reach(p.graph, u.node)
+        for i in 0..p.graph.files { if via[i].is_some() && p.graph.names[i].ends_with(".sql") { seen.push("${u.name}:${p.graph.names[i]}") } }
+    }
+    assert std.text.join(seen, " ") == "a:db/1.sql"
+}
+
+test "c#: a call that finds classes by reflection depends on classes of that kind" {
+    let p = plan_of([
+        Src { path: "T/T.csproj", text: "<PackageReference Include=\"xunit\" />" },
+        Src { path: "T/DbTests.cs", text: "public class DbTests { [Fact] public void A() { new ShopDb().Database.Migrate(); } }" },
+        Src { path: "T/SendTests.cs", text: "public class SendTests { [Fact] public void A() { s.AddMediatR(c => c.RegisterServicesFromAssembly(typeof(Ask).Assembly)); } }" },
+        Src { path: "S/ShopDb.cs", text: "public class ShopDb : DbContext { void M(ModelBuilder b) { b.ApplyConfigurationsFromAssembly(typeof(ShopDb).Assembly); } }" },
+        Src { path: "S/Ask.cs", text: "public record Ask : IRequest<int>;" },
+        Src { path: "S/AskHandler.cs", text: "public class AskHandler : IRequestHandler<Ask, int> { }" },
+        Src { path: "S/Base.cs", text: "public abstract class Base<T> : IEntityTypeConfiguration<T> { }" },
+        Src { path: "S/TeaMap.cs", text: "public class TeaMap : Base<Tea> { }" },
+        Src { path: "S/Init.cs", text: "public partial class Init : Migration { }" },
+        Src { path: "S/Init.Designer.cs", text: "[DbContext(typeof(ShopDb))]\n[Migration(\"1\")]\npartial class Init { }" },
+        Src { path: "S/Other.cs", text: "public class Other { }" },
+    ])
+    assert uses(p, "T/DbTests.cs") == "S/Base.cs S/Init.Designer.cs S/Init.cs S/ShopDb.cs S/TeaMap.cs T/DbTests.cs"
+    assert uses(p, "T/SendTests.cs") == "S/Ask.cs S/AskHandler.cs T/SendTests.cs"
+}
+
+fn two_shops(more: str, code: str) -> str {
+    let x = "<PackageReference Include=\"xunit\" />"
+    let p = plan_of([
+        Src { path: "a/T/T.csproj", text: "$x<ProjectReference Include=\"..\\S\\S.csproj\" />$more" },
+        Src { path: "a/T/PriceTests.cs", text: "public class PriceTests { [Fact] public void A() { Price.Of(); $code } }" },
+        Src { path: "a/S/S.csproj", text: "" },
+        Src { path: "a/S/Price.cs", text: "public class Price { Log l; }" },
+        Src { path: "a/S/Log.cs", text: "public class Log { }" },
+        Src { path: "b/S/S.csproj", text: "" },
+        Src { path: "b/S/Price.cs", text: "public class Price { }" },
+        Src { path: "loose/Log.cs", text: "public class Log { }" },
+    ])
+    uses(p, "a/T/PriceTests.cs")
+}
+
+test "c#: a test sees only the projects that its own refers to, when that is certain" {
+    let own = "a/S/Log.cs a/S/Price.cs a/T/PriceTests.cs loose/Log.cs"
+    let all = "a/S/Log.cs a/S/Price.cs a/T/PriceTests.cs b/S/Price.cs loose/Log.cs"
+    assert two_shops("", "") == own
+    assert two_shops("<Compile Include=\"../../b/S/Price.cs\" />", "") == all
+    assert two_shops("<Compile Include=\"../../b/S/*.cs\" />", "") == all
+    assert two_shops("<Compile Include=\"../../c/*.cs\" />", "") == own
+    assert two_shops("", "Run(\"S.csproj\");") == all
+    assert two_shops("<ProjectReference Include=\"%(Root)/b/S/S.csproj\" />".replace("%", r"$"), "") == all
+    assert two_shops("", "Assembly.LoadFrom(x);") == all
+}
+
+test "fingerprints tell exactly the changes that a unit can reach, in cycles too" {
+    provide { std.tasks.PoolTasks } {
+        // a <-> b -> c -> d <-> e, and f -> d
+        let texts: Vec<str> = ["import './b'", "import './a'; import './c'", "import './d'", "import './e'", "import './d'", "import './d'"]
+        let files = ["a", "b", "c", "d", "e", "f"]
+        let make: Vec<Src> = [Src { path: "package.json", text: "{\"devDependencies\":{\"vitest\":\"1\"}}" }]
+        for i in 0..6 {
+            make.push(Src { path: "${files[i]}.ts", text: texts[i].clone() })
+            make.push(Src { path: "${files[i]}.test.ts", text: "import './${files[i]}'" })
+        }
+        let was = plan_of(make)
+        let old = fingerprints(was)
+        for k in 1..make.len() {
+            let edited = make.clone()
+            edited[k].text = "${make[k].text}; more()"
+            let new = fingerprints(plan_of(edited))
+            for i in 0..was.units.len() {
+                let to = was.graph.index.get(make[k].path)?
+                assert (old[i] != new[i]) == reach(was.graph, was.units[i].node)[to].is_some()
+            }
+        }
+    }
+}
+
+fn crates(code: str) -> Vec<str> needs { std.tasks.Tasks } {
+    let p = plan_of([
+        Src { path: "a/Cargo.toml", text: "[package]\nname = \"a\"" },
+        Src { path: "a/src/lib.rs", text: code.clone() },
+        Src { path: "a/src/part.rs", text: "" },
+        Src { path: "a/tests/t.rs", text: "#[test] fn t() {}" },
+        Src { path: "b/Cargo.toml", text: "[package]\nname = \"b\"\n[dependencies]\na = { path = \"../a\" }" },
+        Src { path: "b/src/lib.rs", text: "#[test] fn t() {}" },
+    ])
+    fingerprints(p)
+}
+
+test "rust: tests within a file matter to their crate alone" {
+    provide { std.tasks.PoolTasks } {
+        let one = crates("fn a() {}\n#[cfg(test)]\nmod tests { #[test] fn t() { \"}\"; '}' } }\nfn z() {}")
+        let two = crates("fn a() {}\n#[cfg(test)]\nmod tests { #[test] fn t() { \"}\"; '}'; 1 } }\nfn z() {}")
+        let three = crates("fn a() {}\n#[cfg(test)]\nmod tests { #[test] fn t() { \"}\"; '}' } }\nfn z() { 1 }")
+        // The units: a/src, a/tests/t.rs, b/src.
+        assert one[0] != two[0] && one[1] == two[1] && one[2] == two[2]
+        assert one[0] != three[0] && one[1] != three[1] && one[2] != three[2]
+        // What stands behind the attribute has to be an item.
+        let field = crates("struct A { #[cfg(test)] a: u8, b: B { } }")
+        let other = crates("struct A { #[cfg(test)] a: u8, b: C { } }")
+        assert field[2] != other[2]
+    }
+}
+
+test "rust: a module for tests that lists the repository is its crate's affair" {
+    let texts_of = plan_of([
+        Src { path: "a/Cargo.toml", text: "[package]\nname = \"a\"" },
+        Src { path: "a/src/lib.rs", text: "mod part;" },
+        Src { path: "a/src/part.rs", text: "#[cfg(test)]\nmod tests;" },
+        Src { path: "a/src/part/tests.rs", text: "#[test] fn t() { read_dir(root()) }\nfn root() { env!(\"CARGO_MANIFEST_DIR\").join(\"..\") }" },
+        Src { path: "b/Cargo.toml", text: "[package]\nname = \"b\"\n[dependencies]\na = { path = \"../a\" }" },
+        Src { path: "b/src/lib.rs", text: "#[test] fn t() { read_dir(tmp) }" },
+        Src { path: "x.md", text: "" },
+    ])
+    assert texts(texts_of, "a/src").contains("x.md")
+    assert texts(texts_of, "b/src") == ""
+    assert uses(texts_of, "b/src") == "a/src/lib.rs a/src/part.rs b/src/lib.rs"
+}
+
+test "a test that lists folders reaches what it can get at" {
+    let p = plan_of([
+        Src { path: "x/readme.md", text: "" },
+        Src { path: "web/package.json", text: "{\"name\":\"web\",\"devDependencies\":{\"vitest\":\"1\"}}" },
+        Src { path: "web/note.md", text: "" },
+        Src { path: "web/tmp.test.ts", text: "readdirSync(made); readFileSync(made)" },
+        Src { path: "web/own.test.ts", text: "readdirSync(__dirname); readFileSync(made)" },
+        Src { path: "web/top.test.ts", text: "readdirSync(join(__dirname, '..')); readFileSync(made)" },
+        Src { path: "web/via.test.ts", text: "import { root } from './root'\nreaddirSync(root); readFileSync(made)" },
+        Src { path: "web/root.ts", text: "export const root = join(__dirname, '../..')" },
+    ])
+    assert texts(p, "web/tmp.test.ts") == ""
+    assert texts(p, "web/own.test.ts").contains("web/note.md") && !texts(p, "web/own.test.ts").contains("x/readme.md")
+    assert texts(p, "web/top.test.ts").contains("x/readme.md")
+    assert texts(p, "web/via.test.ts").contains("x/readme.md")
+}
+
+test "react native: platforms, aliases of babel, stand-ins and the native half" {
+    let p = plan_of([
+        Src { path: "app/package.json", text: "{\"dependencies\":{\"react-native\":\"1\"},\"devDependencies\":{\"jest\":\"1\"},\"jest\":{\"preset\":\"react-native\"}}" },
+        Src { path: "app/babel.config.js", text: "module.exports = { plugins: [['module-resolver', { alias: { '@ui': './src/ui', '~util': path.resolve(__dirname, 'src/util') } }]] }" },
+        Src { path: "app/src/ui/Button.ios.tsx", text: "" },
+        Src { path: "app/src/ui/Button.android.tsx", text: "" },
+        Src { path: "app/src/ui/Other.tsx", text: "" },
+        Src { path: "app/src/util/time.ts", text: "" },
+        Src { path: "app/src/util/__mocks__/time.ts", text: "" },
+        Src { path: "app/src/Home.tsx", text: "import { Button } from '@ui/Button'; import { t } from '~util/time'" },
+        Src { path: "app/__mocks__/storage.js", text: "" },
+        Src { path: "app/__tests__/Home.test.tsx", text: "import Home from '../src/Home'" },
+        Src { path: "app/ios/App/Info.plist", text: "" },
+        Src { path: "app/android/build.gradle", text: "" },
+    ])
+    assert uses(p, "app/__tests__/Home.test.tsx") == "app/__mocks__/storage.js app/__tests__/Home.test.tsx app/babel.config.js app/src/Home.tsx app/src/ui/Button.android.tsx app/src/ui/Button.ios.tsx app/src/util/__mocks__/time.ts app/src/util/time.ts"
+    assert !p.graph.out[p.graph.index.get(SHARED_DATA) ?? 0].any { i => p.graph.names[i].contains("/ios/") || p.graph.names[i].contains("/android/") }
+}

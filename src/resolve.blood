@@ -1,0 +1,1643 @@
+namespace bloodtest;
+
+@derive(Copy, Eq)
+pub enum Runner { Vitest, VitePlus, Jest, Mocha, Bun, Node, Tsx, Pytest, Dotnet, Go, Cargo, Blood, Lake, Tlc, Tlapm }
+
+pub fn Runner.tag(r: Runner) -> str {
+    match r {
+        .Vitest => "vitest",
+        .VitePlus => "vp test",
+        .Jest => "jest",
+        .Mocha => "mocha",
+        .Bun => "bun test",
+        .Node => "node --test",
+        .Tsx => "tsx --test",
+        .Pytest => "pytest",
+        .Dotnet => "dotnet test",
+        .Go => "go test",
+        .Cargo => "cargo test",
+        .Blood => "blood test",
+        .Lake => "lake build",
+        .Tlc => "tlc",
+        .Tlapm => "tlapm",
+    }
+}
+
+/// The least that can be run, or passed over, by itself.
+pub struct Unit {
+    pub key: str
+    pub runner: Runner
+    /// Where its tool starts.
+    pub dir: str
+    /// What the tool is told: a file, a package, or in C# the test classes with `|` between them.
+    pub target: str
+    /// What a person calls it.
+    pub name: str
+    pub node: u64
+}
+
+/// Files first, in the order of the scan, then nodes that stand for a set of files.
+pub struct Graph {
+    pub names: Vec<str>
+    pub hash: Vec<str>
+    pub out: Vec<Vec<u64>>
+    pub index: Map<str, u64>
+    /// Of the bytes of each file.
+    pub raw: Vec<str>
+    /// The C# project of each file, as a number; 0 when it has none.
+    pub home: Vec<u64>
+    /// Which projects a process can load, by their numbers. The first fence is none at all.
+    pub fences: Vec<Vec<bool>>
+    /// The fence of a unit's node, if it has one.
+    pub fence: Map<u64, u64>
+    pub files: u64
+    /// Endings of React Native that files here have, such as `.ios`.
+    pub platforms: Vec<str>
+    /// The path of each file up to the first dot of its name.
+    pub stems: Set<str>
+}
+
+pub struct Plan {
+    pub graph: Graph
+    pub units: Vec<Unit>
+    /// Files that look like tests and that no tool here would run.
+    pub orphans: Vec<str>
+}
+
+fn Graph.set(mut g: Graph, name: str) -> u64 {
+    if g.index.get_cloned(name) is .Some(i) { return i }
+    let id = g.names.len()
+    g.names.push(name.clone())
+    g.hash.push("")
+    g.out.push([])
+    g.index.insert(name.clone(), id)
+    id
+}
+
+/// A file as something to read, not to run: its comments count, and what it imports does not.
+fn Graph.text_of(mut g: Graph, file: u64) -> u64 {
+    let id = g.set("text of ${g.names[file].clone()}")
+    g.hash[id] = g.raw[file].clone()
+    id
+}
+
+fn Graph.link_text(mut g: Graph, a: u64, path: str) {
+    if g.index.get_cloned(path) is .Some(b) {
+        if b < g.files {
+            let t = g.text_of(b)
+            g.link(a, t)
+        }
+    }
+}
+
+pub fn Graph.link(mut g: Graph, a: u64, b: u64) { if a != b { g.out[a].push(b) } }
+
+/// A file that code imports and Git does not know: one that a build makes, perhaps. Its hash is
+/// put in by who can read it.
+fn Graph.untracked(mut g: Graph, a: u64, path: str) {
+    let id = g.set("$UNTRACKED$path")
+    g.link(a, id)
+}
+
+fn Graph.link_file(mut g: Graph, a: u64, path: str) -> bool {
+    if g.index.get_cloned(path) is .Some(b) {
+        g.link(a, b)
+        return true
+    }
+    false
+}
+
+/// Without `.` and `..`; `.None` when it leaves the repository.
+pub fn norm(path: str) -> Option<str> {
+    let parts: Vec<str> = []
+    for p in path.split("/") {
+        if p == "" || p == "." { continue }
+        if p == ".." {
+            if parts.len() == 0 { return .None }
+            parts.truncate(parts.len() - 1)
+        } else { parts.push(p.clone()) }
+    }
+    .Some(std.text.join(parts, "/"))
+}
+
+/// The folders from `dir` up to the root, `""`.
+pub fn upward(dir: str) -> Vec<str> {
+    let dirs: Vec<str> = []
+    let d = dir.clone()
+    while !d.is_empty() {
+        dirs.push(d.clone())
+        d = dir_name(d)
+    }
+    dirs.push("")
+    dirs
+}
+
+fn nearest(dir: str, among: Set<str>) -> Option<str> {
+    for d in upward(dir) { if among.contains(d) { return .Some(d.clone()) } }
+    .None
+}
+
+pub const UNTRACKED: str = "outside of git: "
+
+pub fn any_of(lang: Lang) -> str { "any ${lang.tag()} file" }
+fn data_of(lang: Lang) -> str { "${lang.tag()} manifests" }
+/// Schemas and queries matter to all code that speaks of a database, as a test can meet them
+/// through that alone.
+const SQL: str = "sql files"
+/// They import each other in ways that are not read, so they count as one.
+const STYLES: str = "style files"
+/// Before a name that several files of C# declare.
+pub const CS_NAME: str = "c# name "
+const CS_SHARED: str = "c# set-up of "
+const SHARED_DATA: str = "files that may matter to every language"
+
+// JavaScript and TypeScript
+
+/// `ways`: what a name below the package (`.`, `./x`) leads to, as its manifest has it.
+struct JsPackage { dir: str, name: str, deps: Vec<str>, runner: Option<Runner>, files: Vec<str>, ways: Vec<(str, str)> }
+struct Alias { head: str, star: bool, to: str }
+
+fn js_package(path: str, text: str) -> JsPackage {
+    let p = JsPackage { dir: dir_name(path), name: "", deps: [], runner: .None, files: [], ways: [] }
+    let v = std.json.Value.parse(text) ?? return p
+    if v.get_view("name") is .Some(n) { p.name = n.as_str() ?? "" }
+    let kinds: Vec<str> = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]
+    for kind in kinds {
+        if v.get_view(kind) is .Some(d) {
+            if d is .Object { keys, .. } { for i in 0..keys.len() { p.deps.push(keys[i].clone()) } }
+        }
+    }
+    let script = if v.get_view("scripts") is .Some(all) { if all.get_view("test") is .Some(t) { t.as_str() ?? "" } else { "" } } else { "" }
+    if p.deps.contains("bun-types") || p.deps.contains("@types/bun") || script.starts_with("bun test") { p.runner = .Some(.Bun) } else if p.deps.contains("vitest") { p.runner = .Some(.Vitest) } else if p.deps.contains("vite-plus") { p.runner = .Some(.VitePlus) } else if p.deps.contains("jest") || p.deps.contains("jest-expo") { p.runner = .Some(.Jest) } else if script.contains("--test") {
+        p.runner = .Some(if script.contains("tsx") { Runner.Tsx } else { Runner.Node })
+    } else if p.deps.contains("mocha") { p.runner = .Some(.Mocha) }
+    let mains: Vec<str> = ["main", "module", "browser", "source", "react-native", "types"]
+    for m in mains { if v.get_view(m) is .Some(s) { if s.as_str() is .Some(t) { p.ways.push((".", t.clone())) } } }
+    if v.get_view("exports") is .Some(x) {
+        if x is .Object { keys, .. } {
+            for i in 0..keys.len() {
+                let key = keys[i].clone()
+                if x.get_view(key) is .Some(to) { for s in to.encode().split("\"") { if s.starts_with("./") || s.starts_with(".\\/") { p.ways.push((if key.starts_with(".") { key.clone() } else { "." }, s.replace("\\/", "/"))) } } }
+            }
+        } else if x.as_str() is .Some(t) { p.ways.push((".", t.clone())) }
+    }
+    // Jest's settings can stand here, with files it loads before the tests.
+    if v.get_view("jest") is .Some(j) {
+        for s in j.encode().split("\"") { if is_js(s) { p.files.push(s.replace("<rootDir>/", "").replace("\\/", "/")) } }
+    }
+    p
+}
+
+/// Links code to what `name/rest` of a package here leads to. When the manifest names only what a
+/// build writes, and the usual places are empty, that is the whole package.
+fn js_use(mut g: Graph, from: u64, k: JsPackage, rest: str) {
+    let key = if rest.is_empty() { "." } else { "./$rest" }
+    let places: Vec<str> = [t.1.clone() for t in k.ways if t.0 == key]
+    if rest.is_empty() { places.append_cloned(["src/index", "index", "lib/index"]) } else { places.append_cloned([rest.clone(), "src/$rest"]) }
+    let hit = false
+    for t in places {
+        // Types alone are not what runs.
+        if norm("${k.dir}/$t") is .Some(to) { if js_link(mut g, from, to) && !to.contains(".d.") { hit = true } }
+    }
+    if hit { return }
+    let set = g.set("package ${k.name}")
+    g.link(from, set)
+}
+
+/// `compilerOptions.paths` and `baseUrl`, read without a JSON parser: the file has comments.
+fn aliases(path: str, text: str) -> Vec<Alias> {
+    let found: Vec<Alias> = []
+    let code = strip("x.ts", .Ts, std.bytes.of_str(text)).text
+    let dir = dir_name(path)
+    let strings: Vec<str> = []
+    let base = "."
+    let square: u64 = 0
+    let in_paths = false
+    let last = ""
+    let key = ""
+    let i: u64 = 0
+    while i < code.len() {
+        let c = code[i]
+        if c == '"' {
+            let e = std.bytes.find_byte(code, i + 1, code.len(), '"')
+            if e >= code.len() { break }
+            let s = std.text.from_utf8_lossy(code[i + 1..e])
+            if in_paths && square == 0 { key = s.clone() }
+            if in_paths && square > 0 {
+                strings.push(key.clone())
+                strings.push(s.clone())
+            }
+            if last == "baseUrl" { base = s.clone() }
+            last = s
+            i = e + 1
+            continue
+        }
+        if c == '{' && last == "paths" { in_paths = true }
+        if c == '}' { in_paths = false }
+        if c == '[' { square += 1 }
+        if c == ']' && square > 0 { square -= 1 }
+        i += 1
+    }
+    let n: u64 = 0
+    while n + 1 < strings.len() {
+        let star = strings[n].ends_with("*")
+        let head = strings[n].replace("*", "")
+        let to = norm("$dir/$base/${strings[n + 1].replace("*", "")}") ?? ""
+        if star && strings[n + 1].replace("*", "").ends_with("/") && !to.is_empty() { to.push("/") }
+        found.push(Alias { head, star, to })
+        n += 2
+    }
+    found
+}
+
+fn stem(path: str) -> str {
+    let at = std.text.rfind(path, "/") ?? 0
+    path[0..path.find_from(".", at) ?? path.len()].clone()
+}
+
+fn js_link(mut g: Graph, from: u64, path: str) -> bool {
+    // Most of what is asked for is not there, and there are many endings to try.
+    if !g.stems.contains(stem(path)) && !g.stems.contains(in_dir(path, "index")) { return false }
+    let exts: Vec<str> = [".ts", ".tsx", ".d.ts", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json", ".vue", ".svelte", ".astro"]
+    let hit = g.link_file(from, path)
+    for e in exts {
+        if g.link_file(from, "$path$e") { hit = true }
+        if g.link_file(from, in_dir(path, "index$e")) { hit = true }
+        // React Native takes one for its platform; a test can be of any.
+        for i in 0..g.platforms.len() {
+            let s = g.platforms[i].clone()
+            if g.link_file(from, "$path$s$e") { hit = true }
+            if g.link_file(from, in_dir(path, "index$s$e")) { hit = true }
+        }
+    }
+    // A picture in several sizes.
+    if ends_with_any(path, [".png", ".jpg", ".jpeg", ".webp"]) {
+        let at = std.text.rfind(path, ".") ?? path.len()
+        for s in ["@2x", "@3x"] { if g.link_file(from, "${path[0..at]}$s${path[at..path.len()]}") { hit = true } }
+    }
+    // TypeScript writes `./a.js` for a.ts.
+    let pairs: Vec<(str, str)> = [(".js", ".ts"), (".js", ".tsx"), (".jsx", ".tsx"), (".mjs", ".mts"), (".cjs", ".cts")]
+    for p in pairs {
+        if path.ends_with(p.0) && g.link_file(from, "${path[0..path.len() - p.0.len()]}${p.1}") { hit = true }
+    }
+    hit
+}
+
+fn package_part(spec: str) -> str {
+    let p = spec.split("/")
+    if spec.starts_with("@") && p.len() > 1 { "${p[0]}/${p[1]}" } else { p[0].clone() }
+}
+
+fn node_builtin(name: str) -> bool {
+    let all: Vec<str> = ["assert", "async_hooks", "buffer", "child_process", "cluster", "console", "crypto", "dgram", "diagnostics_channel", "dns", "events", "fs", "http", "http2", "https", "inspector", "module", "net", "os", "path", "perf_hooks", "process", "punycode", "querystring", "readline", "repl", "stream", "string_decoder", "timers", "tls", "tty", "url", "util", "v8", "vm", "wasi", "worker_threads", "zlib"]
+    name.starts_with("node:") || all.contains(name)
+}
+
+fn hold(mut m: Map<str, Vec<u64>>, key: str, i: u64) {
+    let held = m.remove(key) ?? []
+    held.push(i)
+    m.insert(key.clone(), move held)
+}
+
+/// By which names a template can call a component file: its own, and as Nuxt does it with the
+/// folders above it in front (components/base/Button.vue is `<BaseButton>`).
+fn component_names(path: str) -> Vec<str> {
+    let name = plain_name(base_name(path).split(".")[0])
+    let dir = dir_name(path)
+    if name == "index" {
+        name = plain_name(base_name(dir))
+        dir = dir_name(dir)
+    }
+    let names = [name.clone()]
+    while !dir.is_empty() && base_name(dir) != "components" && names.len() < 6 {
+        let above = plain_name(base_name(dir))
+        if !name.starts_with(above) {
+            name = "$above$name"
+            names.push(name.clone())
+        }
+        dir = dir_name(dir)
+    }
+    names
+}
+
+/// Links what templates and automatic imports use to the files that have it, by name.
+fn js_names(nodes: Vec<Node>, mut p: Plan) {
+    let has: Map<str, Vec<u64>> = Map.new()
+    for i in 0..nodes.len() {
+        let path = nodes[i].path.clone()
+        if nodes[i].lang != .Ts || test_name(path, .Ts) { continue }
+        for d in nodes[i].facts.defs { hold(mut has, d, i) }
+        if ends_with_any(path, [".vue", ".tsx", ".jsx"]) { for n in component_names(path) { hold(mut has, "<$n", i) } }
+    }
+    for i in 0..nodes.len() {
+        if nodes[i].lang != .Ts { continue }
+        for r in nodes[i].facts.refs {
+            if !r.starts_with("<") && !r.starts_with("=") { continue }
+            if has.get_view(r) is .Some(held) { for j in held.view_of() { p.graph.link(i, j) } }
+            if r.starts_with("<lazy") {
+                if has.get_view("<${r[5..r.len()]}") is .Some(held) { for j in held.view_of() { p.graph.link(i, j) } }
+            }
+        }
+    }
+}
+
+/// JavaScript files by every end of their path, without extension and `/index`.
+fn js_ends(nodes: Vec<Node>) -> Map<str, Vec<u64>> {
+    let ends: Map<str, Vec<u64>> = Map.new()
+    for i in 0..nodes.len() {
+        if nodes[i].lang != .Ts { continue }
+        let path = nodes[i].path.clone()
+        let at = std.text.rfind(path, ".") ?? path.len()
+        let rest = path[0..at].clone()
+        if base_name(rest) == "index" { rest = dir_name(rest) }
+        while !rest.is_empty() {
+            hold(mut ends, rest, i)
+            let cut = rest.find("/") ?? break
+            rest = rest[cut + 1..rest.len()].clone()
+        }
+    }
+    ends
+}
+
+/// What follows `@/` or `~/`, the usual names for a package's own folder.
+fn own_folder(spec: str) -> Option<str> {
+    let marks: Vec<str> = ["@/", "~/", "@@/", "~~/"]
+    for m in marks { if spec.starts_with(m) { return .Some(spec[m.len()..spec.len()].clone()) } }
+    .None
+}
+
+fn alias(dir: str, name: str, to: str, mut paths: Vec<Alias>) {
+    let place = norm("$dir/$to") ?? return
+    paths.push(Alias { head: "$name/", star: true, to: if place.is_empty() { "" } else { "$place/" } })
+    paths.push(Alias { head: name.clone(), star: false, to: place })
+}
+
+fn js(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
+    js_names(nodes, mut p)
+    let ends = js_ends(nodes)
+    let packages: Vec<JsPackage> = []
+    let paths: Vec<Alias> = []
+    let deps: Set<str> = Set.new()
+    for m in man.keys_view() {
+        let text = man.get(m) ?? continue
+        if base_name(m) == "package.json" {
+            let k = js_package(m, text)
+            for d in k.deps { deps.insert(d.clone()) }
+            packages.push(k)
+            // Jest's settings can stand there.
+            if text.contains("moduleNameMapper") { for a in alias_pairs(std.bytes.of_str(text)) { alias(dir_name(m), a.0, a.1, mut paths) } }
+        } else if m.ends_with(".json") { for a in aliases(m, text) { paths.push(a.clone()) } }
+    }
+    for n in nodes {
+        if n.lang != .Ts { continue }
+        for r in n.facts.refs {
+            if !r.starts_with("?") { continue }
+            let at = r.find("=") ?? continue
+            let name = r[1..at].clone()
+            let to = r[at + 1..r.len()].clone()
+            alias(dir_name(n.path), name, to, mut paths)
+        }
+    }
+    // A package of this repository stands for all its files: which of them its name leads to is
+    // up to its build.
+    for k in packages {
+        if k.name.is_empty() { continue }
+        let set = p.graph.set("package ${k.name}")
+        for i in 0..nodes.len() { if nodes[i].lang == .Ts && under(nodes[i].path, k.dir) && !test_name(nodes[i].path, .Ts) { p.graph.link(set, i) } }
+    }
+    let any = p.graph.set(any_of(.Ts))
+    let configured: Set<str> = Set.new()
+    // Aliases by pattern, in a manifest.
+    let mapped = man.keys_view().any { m => base_name(m) == "package.json" && (man.get(m) ?? "").contains("moduleNameMapper") }
+    for n in nodes { if n.lang == .Ts { for r in n.facts.refs { if r.starts_with("?") { let _ = configured.insert(r[1..r.len()].clone()) } } } }
+    for i in 0..nodes.len() {
+        if nodes[i].lang != .Ts { continue }
+        let dir = dir_name(nodes[i].path)
+        for r in nodes[i].facts.refs {
+            if r == "@styles" || r == "@database" || r.starts_with("%") || r.starts_with("?") || r.starts_with("!") || r.starts_with(r"$") || r.starts_with("<") || r.starts_with("=") || (r.starts_with("@") && r.contains(".") && !r.contains("/")) { continue }
+            if r.starts_with("*") {
+                // All files below the folder where the pattern begins to be one.
+                let head = r[1..std.num.min(std.text.find_from(r, "*", 1) ?? r.len(), std.text.find(r, "{") ?? r.len())].clone()
+                let to = norm("$dir/${dir_name(head)}")
+                if head.len() + 1 == r.len() {
+                    // No pattern at all.
+                    if norm("$dir/$head") is .Some(t) { if !js_link(mut p.graph, i, t) { p.graph.link_text(i, t) } }
+                    continue
+                }
+                if to is .Some(t) {
+                    let known = p.graph.names.len()
+                    let set = p.graph.set("modules below $t")
+                    if set == known { for j in 0..nodes.len() { if under(nodes[j].path, t) && !test_name(nodes[j].path, .Ts) { if nodes[j].lang == .Ts { p.graph.link(set, j) } else { p.graph.link_text(set, nodes[j].path) } } } }
+                    p.graph.link(i, set)
+                } else { p.graph.link(i, any) }
+                continue
+            }
+            // It starts the whole app, with pages and plug-ins that nothing names.
+            if r.starts_with("@nuxt/test-utils") { p.graph.link(i, any) }
+            // `~util/x` is an alias like any other.
+            let loose = r.starts_with("~.") || r.starts_with("~/")
+            // A configuration lists tests to run them, not to use them.
+            if loose && js_config_name(nodes[i].path) && test_name(r, .Ts) { continue }
+            let spec = if loose { r[1..r.len()].clone() } else { r.split("?")[0].clone() }
+            if spec.starts_with(".") {
+                let to = norm("$dir/$spec")
+                if r.contains("?raw") {
+                    if to is .Some(t) { p.graph.link_text(i, t) }
+                    continue
+                }
+                let hit = if to is .Some(t) { js_link(mut p.graph, i, t) } else { false }
+                // An import of a file that Git does not know, one that a build writes perhaps.
+                if !hit && !loose { if to is .Some(t) {
+                        p.graph.untracked(i, t)
+                        // Built from the package around it.
+                        for d in upward(dir_name(t)) {
+                            let built = false
+                            for k in packages {
+                                if k.dir != d || k.name.is_empty() || under(nodes[i].path, "$d/src") { continue }
+                                js_use(mut p.graph, i, k, "")
+                                built = true
+                            }
+                            if built { break }
+                        }
+                    } else { p.graph.link(i, any) } }
+                continue
+            }
+            let hit = false
+            let meant = ""
+            for a in paths {
+                if a.star && spec.starts_with(a.head) && a.head.len() > 1 { meant = norm("${a.to}${spec[a.head.len()..spec.len()]}") ?? "" }
+                if a.star && spec.starts_with(a.head) {
+                    if js_link(mut p.graph, i, "${a.to}${spec[a.head.len()..spec.len()]}") { hit = true }
+                } else if spec == a.head && js_link(mut p.graph, i, a.to) { hit = true }
+            }
+            // The alias can stand in vite.config alone, which is not read: any file whose path ends
+            // like that may be meant.
+            if !hit {
+                if own_folder(spec) is .Some(rest) {
+                    let bare = if is_js(rest) { rest[0..std.text.rfind(rest, ".") ?? rest.len()].clone() } else { rest.clone() }
+                    if base_name(bare) == "index" { bare = dir_name(bare) }
+                    if ends.get_view(bare) is .Some(held) {
+                        for j in held.view_of() { p.graph.link(i, j) }
+                        hit = true
+                    }
+                }
+            }
+            let name = package_part(spec)
+            for k in packages {
+                if !k.name.is_empty() && k.name == name {
+                    js_use(mut p.graph, i, k, if spec.len() > name.len() { spec[name.len() + 1..spec.len()].clone() } else { "" })
+                    hit = true
+                }
+            }
+            if !hit && !meant.is_empty() && !deps.contains(name) {
+                p.graph.untracked(i, meant)
+                continue
+            }
+            if hit || node_builtin(name) || deps.contains(name) || deps.contains("@types/$name") { continue }
+            // An alias that only a configuration knows, or a package that comes with another one.
+            if ends.get_view(spec) is .Some(held) { for j in held.view_of() { p.graph.link(i, j) } }
+            let word = name.replace("@", "").replace("~", "").replace("#", "").replace(r"$", "").split("/")[0].clone()
+            if word.is_empty() || spec.starts_with("#") || mapped || configured.contains(word) { p.graph.link(i, any) }
+        }
+    }
+    let configs: Vec<u64> = [i for i in 0..nodes.len() if nodes[i].lang == .Ts && js_config_name(nodes[i].path)]
+    let mocks: Vec<u64> = [i for i in 0..nodes.len() if nodes[i].lang == .Ts && has_part(nodes[i].path, "__mocks__")]
+    for j in mocks {
+        // Who uses a module may get the stand-in beside it.
+        let dir = dir_name(nodes[j].path)
+        if base_name(dir) != "__mocks__" { continue }
+        let base = base_name(nodes[j].path)
+        for end in [".ts", ".tsx", ".js", ".jsx"] {
+            if p.graph.index.get_cloned(in_dir(dir_name(dir), "${base[0..std.text.rfind(base, ".") ?? base.len()]}$end")) is .Some(a) { p.graph.link(a, j) }
+        }
+    }
+    for i in 0..nodes.len() {
+        let path = nodes[i].path.clone()
+        if nodes[i].lang != .Ts || !test_name(path, .Ts) { continue }
+        // Playwright's tests have the same names.
+        if nodes[i].facts.refs.contains("@playwright/test") || nodes[i].facts.refs.contains("detox") || (deps.contains("detox") && has_part(path, "e2e")) { continue }
+        let found: Option<(str, Runner)> = .None
+        for d in upward(dir_name(path)) {
+            for k in packages { if found.is_none() && k.dir == d { if k.runner is .Some(r) { found = .Some((d.clone(), r)) } } }
+        }
+        let .Some(home) = found else {
+            p.orphans.push(path)
+            continue
+        }
+        let runner = home.1
+        let u = p.unit(runner, home.0, below(path, home.0), path, .Ts)
+        p.graph.link(u, i)
+        // Stand-ins that Jest takes without being told.
+        for j in mocks { if under(nodes[j].path, in_dir(home.0, "__mocks__")) { p.graph.link(u, j) } }
+        let _ = p.graph.link_file(u, "${in_dir(in_dir(dir_name(path), "__snapshots__"), base_name(path))}.snap")
+        for j in configs { if under(path, dir_name(nodes[j].path)) { p.graph.link(u, j) } }
+        for k in packages { if under(path, k.dir) { for f in k.files { if norm("${k.dir}/$f") is .Some(t) { let _ = js_link(mut p.graph, u, t) } } } }
+    }
+}
+
+// Python
+
+fn py(nodes: Vec<Node>, mut p: Plan) {
+    // Which folder an import starts from depends on settings that are not read here, so a module
+    // is found by any end of its path.
+    let modules: Map<str, Vec<u64>> = Map.new()
+    for i in 0..nodes.len() {
+        if nodes[i].lang != .Py { continue }
+        let path = nodes[i].path.replace(".pyi", "").replace(".py", "")
+        if base_name(path) == "__init__" { path = dir_name(path) }
+        let name = path.replace("/", ".")
+        while !name.is_empty() {
+            let held = modules.remove(name) ?? []
+            held.push(i)
+            modules.insert(name.clone(), move held)
+            let at = name.find(".") ?? break
+            name = name[at + 1..name.len()].clone()
+        }
+    }
+    let homes: Set<str> = Set.new()
+    let marks: Vec<str> = ["pyproject.toml", "pytest.ini", "tox.ini", "setup.cfg", "setup.py"]
+    for n in nodes { if marks.contains(base_name(n.path)) { homes.insert(dir_name(n.path)) } }
+    let any = p.graph.set(any_of(.Py))
+    for i in 0..nodes.len() {
+        if nodes[i].lang != .Py { continue }
+        let path = nodes[i].path.clone()
+        let dir = dir_name(path)
+        for d in upward(dir) {
+            let _ = p.graph.link_file(i, in_dir(d, "__init__.py"))
+            let _ = p.graph.link_file(i, in_dir(d, "conftest.py"))
+        }
+        for r in nodes[i].facts.refs {
+            if r.starts_with("@") || r.starts_with("%") || r.starts_with(r"$") { continue }
+            if r.starts_with(".") {
+                let dots: u64 = 0
+                while dots < r.len() && r.byte(dots) == '.' { dots += 1 }
+                let base = dir.clone()
+                for _ in 1..dots { base = dir_name(base) }
+                let _ = p.graph.link_file(i, in_dir(base, "__init__.py"))
+                if dots == r.len() { continue }
+                let hit = false
+                for part in r[dots..r.len()].clone().split(".") {
+                    base = in_dir(base, part)
+                    if p.graph.link_file(i, "$base.py") { hit = true }
+                    if p.graph.link_file(i, in_dir(base, "__init__.py")) { hit = true }
+                }
+                // Not a module of ours: a name in the package, which is linked, or generated code.
+                if !hit && !p.graph.index.contains(in_dir(dir_name(base), "__init__.py")) { p.graph.link(i, any) }
+                continue
+            }
+            let name = ""
+            for part in r.split(".") {
+                if !name.is_empty() { name.push(".") }
+                name.push(part)
+                if modules.get_view(name) is .Some(held) { for j in held.view_of() { p.graph.link(i, j) } }
+            }
+        }
+        if test_name(path, .Py) {
+            let home = nearest(dir, homes) ?? ""
+            let u = p.unit(.Pytest, home, below(path, home), path, .Py)
+            p.graph.link(u, i)
+        }
+    }
+}
+
+// C#
+
+/// The values of `<Tag Include="…"` in a project file, with `/` for `\`.
+fn includes(text: str, tag: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text.split("<$tag ").slice(1, text.split("<$tag ").len()) {
+        let head = part.split(">")[0].clone()
+        let bits = head.split("Include=\"")
+        if bits.len() < 2 { continue }
+        for v in bits[1].split("\"")[0].split(";") { if !v.trim().is_empty() { out.push(v.trim().replace("\\", "/")) } }
+    }
+    out
+}
+
+/// `known`: the project files say all there is to say. `shared`: files that a project takes in from
+/// outside of its folder, as paths that may have a `*`.
+/// `unsure`: projects of which only the build knows what they take in.
+struct Projects { known: bool, unsure: Set<str>, refers: Map<str, Vec<str>>, shared: Vec<str> }
+
+/// What each project refers to, by folder.
+fn cs_projects(man: Map<str, str>) -> Projects {
+    let out = Projects { known: true, unsure: Set.new(), refers: Map.new(), shared: [] }
+    let by_name: Map<str, Vec<str>> = Map.new()
+    for m in man.keys_view() {
+        if !m.ends_with(".csproj") { continue }
+        out.refers.insert(dir_name(m), [])
+        let held = by_name.remove(base_name(m)) ?? []
+        held.push(dir_name(m))
+        by_name.insert(base_name(m), move held)
+    }
+    for m in man.keys_view() {
+        let own = m.ends_with(".csproj")
+        if !own && !m.ends_with(".props") && !m.ends_with(".targets") { continue }
+        let text = man.get(m) ?? ""
+        let dir = dir_name(m)
+        let open = text.contains(".projitems")
+        for c in includes(text, "Compile") {
+            // A list that the build itself makes.
+            if c.starts_with("@(") { continue }
+            let c = c.replace(r"$(MSBuildThisFileDirectory)", "").replace(r"$(MSBuildProjectDirectory)/", "")
+            if own && !c.contains("..") && !c.contains(r"$(") { continue }
+            if norm("$dir/$c") is .Some(to) { if !c.contains(r"$(") { out.shared.push(to) } else { open = true } } else { open = true }
+        }
+        let held: Vec<str> = []
+        for r in includes(text, "ProjectReference") {
+            // Of a front end or a database.
+            if r.ends_with(".esproj") || r.ends_with(".sqlproj") || r.ends_with(".dcproj") { continue }
+            let to = norm("$dir/$r") ?? ""
+            if own && man.contains(to) && to.ends_with(".csproj") {
+                held.push(dir_name(to))
+                continue
+            }
+            // A path with a variable in it still ends with the name.
+            if own && by_name.get_cloned(base_name(r)) is .Some(all) { held.append_cloned(all) } else { open = true }
+        }
+        if open { if own { let _ = out.unsure.insert(dir.clone()) } else { out.known = false } }
+        if !own { continue }
+        // A project takes in the folders below its own unless told not to.
+        for n in man.keys_view() { if n.ends_with(".csproj") && dir_name(n) != dir && under(n, dir) { held.push(dir_name(n)) } }
+        let all = out.refers.remove(dir) ?? []
+        all.append_cloned(held)
+        out.refers.insert(dir, move all)
+    }
+    out
+}
+
+fn shared_file(path: str, shared: Vec<str>) -> bool {
+    for s in shared {
+        let at = std.text.find(s, "*") ?? s.len()
+        if if at < s.len() { path.starts_with(s[0..at]) } else { path == s } { return true }
+    }
+    false
+}
+
+fn cs(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
+    let declared: Map<str, Vec<u64>> = Map.new()
+    let ambient: Vec<u64> = []
+    let marked: Vec<u64> = []
+    for i in 0..nodes.len() {
+        if nodes[i].lang != .Cs { continue }
+        if nodes[i].facts.ambient { ambient.push(i) }
+        if nodes[i].facts.refs.contains("&") { marked.push(i) }
+        for d in nodes[i].facts.defs {
+            let held = declared.remove(d) ?? []
+            held.push(i)
+            declared.insert(d.clone(), move held)
+        }
+    }
+    for i in 0..nodes.len() {
+        if nodes[i].lang != .Cs { continue }
+        for r in nodes[i].facts.refs {
+            if declared.get_view(r) is .Some(held) {
+                // Names that many files declare go by a node of their own, or the links would be as
+                // many as the files that use one times those that declare it.
+                if held.len() < 3 {
+                    for j in held.view_of() { p.graph.link(i, j) }
+                    continue
+                }
+                let known = p.graph.names.len()
+                let set = p.graph.set("$CS_NAME$r")
+                if set == known { for j in held.view_of() { p.graph.link(set, j) } }
+                p.graph.link(i, set)
+            }
+        }
+        // Who uses IStore gets Store at run time and never names it.
+        for b in nodes[i].facts.bases {
+            if declared.get_view(b) is .Some(held) {
+                if held.len() == 1 {
+                    p.graph.link(held[0], i)
+                    continue
+                }
+                let known = p.graph.names.len()
+                let set = p.graph.set("${CS_NAME}below $b")
+                if set == known { for j in held.view_of() { p.graph.link(j, set) } }
+                p.graph.link(set, i)
+            }
+        }
+    }
+    // What a call finds by reflection: every class of a kind, also by way of another class.
+    let of_base: Map<str, Vec<u64>> = Map.new()
+    for i in 0..nodes.len() {
+        if nodes[i].lang != .Cs { continue }
+        for b in nodes[i].facts.bases {
+            let held = of_base.remove(b) ?? []
+            held.push(i)
+            of_base.insert(b.clone(), move held)
+        }
+    }
+    for i in 0..nodes.len() {
+        if nodes[i].lang != .Cs { continue }
+        for r in nodes[i].facts.refs {
+            if !r.starts_with("^") { continue }
+            let known = p.graph.names.len()
+            let kind = r[1..r.len()].clone()
+            let set = p.graph.set("c# classes of $kind")
+            p.graph.link(i, set)
+            if set != known { continue }
+            let names: Vec<str> = [kind]
+            let seen: Set<str> = Set.new()
+            while names.len() > 0 {
+                let name = names.pop() ?? break
+                if !seen.insert(name.clone()) { continue }
+                if of_base.get_cloned(name) is .Some(held) {
+                    for j in held {
+                        p.graph.link(set, j)
+                        for d in nodes[j].facts.defs { names.push(d.clone()) }
+                    }
+                }
+                // Other parts of a partial class.
+                if name != r[1..r.len()] { if declared.get_cloned(name) is .Some(held) { for j in held { p.graph.link(set, j) } } }
+            }
+        }
+    }
+    // Tests can be inherited: a class whose base has some has them too.
+    let tests: Set<u64> = Set.new()
+    for i in 0..nodes.len() { if nodes[i].lang == .Cs && nodes[i].facts.tests { tests.insert(i) } }
+    loop {
+        let more = false
+        for i in 0..nodes.len() {
+            if nodes[i].lang != .Cs || tests.contains(i) { continue }
+            for b in nodes[i].facts.bases {
+                if declared.get_view(b) is .Some(held) { for j in held.view_of() { if tests.contains(j) && tests.insert(i) { more = true } } }
+            }
+        }
+        if !more { break }
+    }
+    let projects: Map<str, str> = Map.new()
+    let dirs: Set<str> = Set.new()
+    for m in man.keys_view() {
+        if m.ends_with(".csproj") {
+            projects.insert(dir_name(m), m.clone())
+            dirs.insert(dir_name(m))
+        }
+    }
+    // A test's process loads its project and those that this refers to, and no others.
+    let told = cs_projects(man)
+    let loaders: Set<str> = Set.new()
+    let number: Map<str, u64> = Map.new()
+    for d in dirs.items_view() { number.insert(d.clone(), number.len() + 1) }
+    let fence_of: Map<str, u64> = Map.new()
+    let named: Map<str, Vec<str>> = Map.new()
+    for i in 0..nodes.len() {
+        if nodes[i].lang != .Cs { continue }
+        let home = nearest(dir_name(nodes[i].path), dirs) ?? continue
+        if !shared_file(nodes[i].path, told.shared) { p.graph.home[i] = number.get(home) ?? 0 }
+        for r in nodes[i].facts.refs {
+            if r == "!loads" { loaders.insert(home.clone()) }
+            if !r.starts_with("!project ") { continue }
+            for m in projects.keys_view() {
+                if base_name(projects.get(m) ?? "") != r[9..r.len()] { continue }
+                let held = named.remove(home) ?? []
+                held.push(m.clone())
+                named.insert(home.clone(), move held)
+            }
+        }
+    }
+    // Set-up for all tests of a project.
+    let setups: Vec<(u64, str)> = []
+    for i in 0..nodes.len() {
+        if nodes[i].lang != .Cs || !nodes[i].facts.refs.contains("!setup") { continue }
+        if p.graph.home[i] == 0 { ambient.push(i) } else if nearest(dir_name(nodes[i].path), dirs) is .Some(home) { setups.push((i, home.clone())) }
+    }
+    for i in 0..nodes.len() {
+        if !tests.contains(i) { continue }
+        let path = nodes[i].path.clone()
+        let home = nearest(dir_name(path), dirs) ?? {
+            p.orphans.push(path)
+            continue
+        }
+        let project = projects.get(home) ?? continue
+        let text = std.text.ascii_lower_str(man.get(project) ?? "")
+        let runs = text.contains("microsoft.net.test.sdk") || text.contains("<istestproject>true") || text.contains("xunit") || text.contains("nunit") || text.contains("mstest") || text.contains("tunit") || project.ends_with("Tests.csproj") || project.ends_with("Test.csproj")
+        if !runs {
+            p.orphans.push(path)
+            continue
+        }
+        let u = p.unit(.Dotnet, project, std.text.join(nodes[i].facts.defs, "|"), path, .Cs)
+        p.graph.link(u, i)
+        if told.known {
+            if !fence_of.contains(home) {
+                let seen: Vec<bool> = Vec.filled(number.len() + 1, false)
+                let next: Vec<str> = [home.clone()]
+                let free = false
+                while next.len() > 0 {
+                    let h = next.pop() ?? break
+                    let k = number.get(h) ?? 0
+                    if seen[k] { continue }
+                    seen[k] = true
+                    if loaders.contains(h) || told.unsure.contains(h) { free = true }
+                    next.append_cloned(told.refers.get(h) ?? [])
+                    next.append_cloned(named.get(h) ?? [])
+                }
+                fence_of.insert(home.clone(), if free { 0 } else { p.graph.fences.len() })
+                if !free { p.graph.fences.push(move seen) }
+            }
+            p.graph.fence.insert(u, fence_of.get(home) ?? 0)
+        }
+        // What counts for all tests of a project goes by one node.
+        let known = p.graph.names.len()
+        let set = p.graph.set("$CS_SHARED$home")
+        p.graph.link(u, set)
+        if set != known { continue }
+        for a in ambient { p.graph.link(set, a) }
+        // An attribute of the assembly matters by itself and by the classes it names, and not by
+        // what else is in its file.
+        for m in marked {
+            if p.graph.home[m] != 0 && !p.graph.open_to(p.graph.fence.get(u) ?? 0, m) { continue }
+            p.graph.link_text(set, nodes[m].path)
+            for r in nodes[m].facts.refs { if r.starts_with("&") && r.len() > 1 { if declared.get_view(r[1..r.len()]) is .Some(held) { for j in held.view_of() { p.graph.link(set, j) } } } }
+        }
+        for s in setups { if s.1 == home { p.graph.link(set, s.0) } }
+    }
+}
+
+// Go
+
+fn go_module(text: str) -> str {
+    for l in text.lines() {
+        let w = std.text.split_whitespace(l)
+        if w.len() >= 2 && w[0] == "module" { return w[1].replace("\"", "") }
+    }
+    ""
+}
+
+fn go(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
+    let modules: Vec<(str, str)> = []
+    let dirs: Set<str> = Set.new()
+    for m in man.keys_view() {
+        if base_name(m) == "go.mod" {
+            modules.push((go_module(man.get(m) ?? ""), dir_name(m)))
+            dirs.insert(dir_name(m))
+        }
+    }
+    // A package is a folder, and is compiled as one.
+    for i in 0..nodes.len() {
+        if nodes[i].lang != .Go { continue }
+        let set = p.graph.set("go package ${dir_name(nodes[i].path)}")
+        if !test_name(nodes[i].path, .Go) { p.graph.link(set, i) }
+    }
+    let done: Set<str> = Set.new()
+    for i in 0..nodes.len() {
+        if nodes[i].lang != .Go { continue }
+        let path = nodes[i].path.clone()
+        let dir = dir_name(path)
+        let own = p.graph.set("go package $dir")
+        p.graph.link(i, own)
+        if nodes[i].facts.embeds { for j in 0..nodes.len() { if nodes[j].lang != .Go && under(nodes[j].path, dir) { p.graph.link_text(i, nodes[j].path) } } }
+        for r in nodes[i].facts.refs {
+            for m in modules {
+                if r != m.0 && !r.starts_with("${m.0}/") { continue }
+                let to = if r == m.0 { m.1.clone() } else { in_dir(m.1, below(r, m.0)) }
+                if p.graph.index.contains("go package $to") {
+                    let set = p.graph.set("go package $to")
+                    p.graph.link(i, set)
+                }
+            }
+        }
+        if !test_name(path, .Go) { continue }
+        let home = nearest(dir, dirs) ?? {
+            p.orphans.push(path)
+            continue
+        }
+        let rel = if dir == home { "." } else { "./${below(dir, home)}" }
+        let u = if done.insert(dir.clone()) { p.unit(.Go, home, rel, if dir.is_empty() { "." } else { dir.clone() }, .Go) } else { p.graph.set("go test ${if dir.is_empty() { "." } else { dir.clone() }}") }
+        p.graph.link(u, i)
+    }
+}
+
+// Rust and Blood: a package is compiled as one, and named in the manifest of who uses it.
+
+/// `uses` and `tests_use`: the parts of the manifest that name what the package needs, always
+/// and for its tests.
+struct Pack { name: str, dir: str, text: str, uses: str, tests_use: str }
+
+fn names_word(text: str, name: str) -> bool {
+    let d = std.bytes.of_str(text)
+    for i in places(d, name) {
+        let a: u8 = if i > 0 { d[i - 1] } else { ' ' }
+        let b = at(d, i + name.len())
+        if !is_word(a) && a != '-' && a != '.' && !is_word(b) && b != '-' && b != '.' { return true }
+        // `foo.workspace = true`
+        if !is_word(a) && a != '-' && b == '.' { return true }
+    }
+    false
+}
+
+/// The value of the first `name = "x"` below `[package]`, or of `name: "x"`.
+fn pack_name(text: str, lang: Lang) -> str {
+    let on = lang == .Blood
+    for l in text.lines() {
+        let t = l.trim()
+        if lang == .Rust && t.starts_with("[") { on = t.starts_with("[package]") }
+        if !on { continue }
+        let at = t.find("name") ?? continue
+        if at > 0 && lang == .Rust { continue }
+        let rest = t[at..t.len()].clone()
+        let q = rest.split("\"")
+        if q.len() >= 3 { return q[1].clone() }
+    }
+    ""
+}
+
+/// The lines of a Cargo manifest that name dependencies, without comments: the usual ones, and
+/// those of tests alone.
+fn cargo_needs(text: str) -> (str, str) {
+    let always = ""
+    let tests = ""
+    let on = false
+    let dev = false
+    for l in text.lines() {
+        let t = l.trim().clone()
+        let quotes: u64 = 0
+        for i in 0..t.len() {
+            if t.byte(i) == '"' { quotes += 1 }
+            if t.byte(i) == '#' && quotes % 2 == 0 {
+                t = t[0..i].clone()
+                break
+            }
+        }
+        if t.starts_with("[") {
+            on = t.contains("dependencies") && !t.starts_with("[workspace")
+            dev = t.contains("dev-dependencies")
+        }
+        if !on { continue }
+        if dev { tests.push("$t\n") } else { always.push("$t\n") }
+    }
+    (move always, move tests)
+}
+
+/// A Blood manifest without, and only, its `test_deps`.
+fn blood_needs(text: str) -> (str, str) {
+    let at = text.find("test_deps") ?? return (text.clone(), "")
+    let depth: u64 = 0
+    for i in at..text.len() {
+        if text.byte(i) == '[' { depth += 1 }
+        if text.byte(i) == ']' {
+            depth -= 1
+            if depth == 0 { return ("${text[0..at]}${text[i + 1..text.len()]}", text[at..i + 1].clone()) }
+        }
+    }
+    (text.clone(), "")
+}
+
+fn fn_needs(text: str, name: str, quoted: str, lang: Lang, given: Vec<(str, str)>) -> bool {
+    if lang == .Blood { return text.contains(quoted) }
+    names_word(text, name) || given.any { g => g.1 == name && names_word(text, g.0) }
+}
+
+/// The files of a crate that a file names, or `.None` when one of them is not found.
+fn crate_files(g: Graph, n: Node, root: bool, tests: bool) -> Option<Vec<u64>> {
+    let dir = dir_name(n.path)
+    let base = base_name(n.path)
+    let home = if root || base == "mod.rs" || base == "main.rs" || base == "lib.rs" { dir.clone() } else { in_dir(dir, base[0..base.len() - 3].clone()) }
+    let out: Vec<u64> = []
+    for x in n.facts.refs {
+        if x.starts_with("?") != tests { continue }
+        let r = if tests { x[1..x.len()].clone() } else { x.clone() }
+        if !r.starts_with("+") { continue }
+        if r.starts_with("+=") {
+            out.push(g.index.get_cloned(norm("$dir/${r[2..r.len()]}")?)?)
+            continue
+        }
+        let name = r[1..r.len()].clone()
+        out.push(g.index.get_cloned(in_dir(home, "$name.rs")) ?? g.index.get_cloned(in_dir(home, "$name/mod.rs"))?)
+    }
+    .Some(out)
+}
+
+/// Cargo makes one program of a crate's own tests and one of each file in `tests/`.
+fn crate_units(nodes: Vec<Node>, man: Map<str, str>, k: Pack, files: Vec<u64>, lib: u64, for_tests: Vec<u64>, mut p: Plan) {
+    // Cargo is started where the workspace is, so that one call can test several crates.
+    let base = k.dir.clone()
+    for d in upward(k.dir) {
+        if (man.get(in_dir(d, "Cargo.toml")) ?? "").contains("[workspace") {
+            base = d.clone()
+            break
+        }
+    }
+    let whole = k.text.contains("[[test]]") || k.text.contains("autotests")
+    let is_lib = k.text.contains("[lib]") || p.graph.index.contains(in_dir(k.dir, "src/lib.rs"))
+    // Modules that only the crate's own tests have: those, and what is named by them alone.
+    let for_own: Set<u64> = Set.new()
+    let named: Set<u64> = Set.new()
+    let next: Vec<u64> = []
+    for i in files {
+        if under(nodes[i].path, in_dir(k.dir, "tests")) { continue }
+        for j in crate_files(p.graph, nodes[i], false, false) ?? [] { named.insert(j) }
+        next.append_copy(crate_files(p.graph, nodes[i], false, true) ?? [])
+    }
+    while next.len() > 0 {
+        let i = next.pop() ?? break
+        if i >= nodes.len() || named.contains(i) && !nodes[i].path.contains("/tests/") || !for_own.insert(i) { continue }
+        next.append_copy(crate_files(p.graph, nodes[i], false, false) ?? [])
+        next.append_copy(crate_files(p.graph, nodes[i], false, true) ?? [])
+    }
+    let own = false
+    let docs = false
+    let roots: Vec<u64> = []
+    let apart: Vec<u64> = []
+    for i in files {
+        let rel = below(nodes[i].path, k.dir)
+        if rel.starts_with("tests/") {
+            apart.push(i)
+            let parts = rel.split("/")
+            if parts.len() == 2 || (parts.len() == 3 && parts[2] == "main.rs") { roots.push(i) }
+            for t in [false, true] { for j in crate_files(p.graph, nodes[i], parts.len() == 2, t) ?? [] { p.graph.link(i, j) } }
+            continue
+        }
+        if rel.starts_with("benches/") { continue }
+        if !rel.starts_with("examples/") {
+            if !for_own.contains(i) { p.graph.link(lib, i) }
+            // Perhaps a file of another crate.
+            for j in crate_files(p.graph, nodes[i], false, false) ?? [] { p.graph.link(i, j) }
+        }
+        if nodes[i].facts.tests { own = true }
+        if nodes[i].facts.refs.contains("!docs") { docs = is_lib }
+    }
+    let kind = if docs { "lib+docs" } else if is_lib { "lib" } else { "bins" }
+    if own || (whole && apart.len() > 0) {
+        let u = p.unit(.Cargo, base, if whole { k.name.clone() } else { "${k.name}|$kind" }, if whole { if k.dir.is_empty() { "." } else { k.dir.clone() } } else { in_dir(k.dir, "src") }, .Rust)
+        p.graph.link(u, lib)
+        for t in for_tests { p.graph.link(u, t) }
+        for i in files {
+            if !whole && apart.contains(i) || below(nodes[i].path, k.dir).starts_with("benches/") { continue }
+            p.graph.link(u, i)
+            if p.graph.index.get_cloned("tests in ${nodes[i].path}") is .Some(t) { p.graph.link(u, t) }
+        }
+    }
+    if whole { return }
+    // A module that is not where it was looked for can be any of these.
+    let lost = apart.any { i => crate_files(p.graph, nodes[i], below(nodes[i].path, k.dir).split("/").len() == 2, false).is_none() || crate_files(p.graph, nodes[i], below(nodes[i].path, k.dir).split("/").len() == 2, true).is_none() }
+    for i in roots {
+        // A module of others that Cargo takes for a test, too.
+        let shared = !nodes[i].facts.tests && apart.any({ j => j != i && p.graph.out[j].contains(i) })
+        if shared { continue }
+        let rel = below(nodes[i].path, k.dir).split("/")
+        let name = if rel.len() == 2 { rel[1][0..rel[1].len() - 3].clone() } else { rel[1].clone() }
+        let u = p.unit(.Cargo, base, "${k.name}|test|$name", nodes[i].path, .Rust)
+        p.graph.link(u, lib)
+        for t in for_tests { p.graph.link(u, t) }
+        p.graph.link(u, i)
+        for j in apart { if p.graph.index.get_cloned("tests in ${nodes[j].path}") is .Some(t) { p.graph.link(j, t) } }
+        if lost { for j in apart { p.graph.link(u, j) } }
+    }
+}
+
+// Lean: a module that builds is a set of proofs that hold.
+
+fn lean(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
+    let homes: Set<str> = Set.new()
+    for m in man.keys_view() { if base_name(m).starts_with("lakefile.") { homes.insert(dir_name(m)) } }
+    let named: Map<str, Vec<u64>> = Map.new()
+    let mine: Vec<(u64, str, str)> = []
+    for i in 0..nodes.len() {
+        if nodes[i].lang != .Lean || base_name(nodes[i].path) == "lakefile.lean" { continue }
+        let home = nearest(dir_name(nodes[i].path), homes)
+        let rel = if home is .Some(h) { below(nodes[i].path, h) } else { base_name(nodes[i].path) }
+        if home is .Some(h) {
+            let text = lakefile(man, h)
+            for d in upward(dir_name(rel)) {
+                if d.is_empty() { continue }
+                if text.contains("\"$d\"") && text.contains("srcDir") {
+                    rel = below(rel, d)
+                    break
+                }
+            }
+        }
+        let stem = rel[0..rel.len() - 5].clone()
+        let module = stem.replace("/", ".").clone()
+        let held = named.remove(module) ?? []
+        held.push(i)
+        named.insert(module.clone(), move held)
+        mine.push((i, home ?? "", module))
+    }
+    for m in mine {
+        let i = m.0
+        for r in nodes[i].facts.refs {
+            if !r.starts_with("^") { continue }
+            let want = r[1..r.len()].clone()
+            want = want.replace("«", "").replace("»", "")
+            if named.get_view(want) is .Some(held) { for j in held.view_of() { p.graph.link(i, j) } }
+        }
+        let path = nodes[i].path.clone()
+        let has_home = homes.contains(m.1) && under(path, m.1)
+        let text = if has_home { lakefile(man, m.1) } else { "" }
+        // Lake builds what a library of its file holds; the rest is checked by itself.
+        let built = has_home && names_word(text, m.2.split(".")[0])
+        let dir = if has_home { m.1.clone() } else { dir_name(path) }
+        let u = p.unit(.Lake, dir, if built { "+${m.2}" } else { below(path, dir) }, path, .Lean)
+        p.graph.link(u, i)
+        if has_home { let _ = p.graph.link_file(u, in_dir(m.1, "lakefile.lean")) }
+    }
+}
+
+fn lakefile(man: Map<str, str>, dir: str) -> str { man.get(in_dir(dir, "lakefile.toml")) ?? (man.get(in_dir(dir, "lakefile.lean")) ?? "") }
+
+// TLA+: a module is checked once for each configuration of it, and its proofs by the proof system.
+
+fn tla(nodes: Vec<Node>, mut p: Plan) {
+    let modules: Map<str, Vec<u64>> = Map.new()
+    for i in 0..nodes.len() {
+        if nodes[i].lang != .Tla { continue }
+        let name = base_name(nodes[i].path).replace(".tla", "")
+        let held = modules.remove(name) ?? []
+        held.push(i)
+        modules.insert(name, move held)
+    }
+    if modules.len() == 0 { return }
+    for i in 0..nodes.len() {
+        let path = nodes[i].path.clone()
+        let dir = dir_name(path)
+        if nodes[i].lang == .Tla {
+            for r in nodes[i].facts.refs {
+                if !r.starts_with("^") { continue }
+                // One in the same folder is taken first.
+                if p.graph.link_file(i, in_dir(dir, "${r[1..r.len()]}.tla")) { continue }
+                if modules.get_view(r[1..r.len()]) is .Some(held) { for j in held.view_of() { p.graph.link(i, j) } }
+            }
+            if nodes[i].facts.tests {
+                let u = p.unit(.Tlapm, dir, base_name(path), path, .Tla)
+                p.graph.link(u, i)
+            }
+            continue
+        }
+        if nodes[i].lang != .Data || !path.ends_with(".cfg") { continue }
+        // `Lock.cfg` and `LockSmall.cfg` are both of `Lock.tla`.
+        let name = base_name(path).replace(".cfg", "")
+        let module = ""
+        for m in modules.keys_view() {
+            if name.starts_with(m) && m.len() > module.len() && p.graph.index.contains(in_dir(dir, "$m.tla")) { module = m.clone() }
+        }
+        if module.is_empty() { continue }
+        let u = p.unit(.Tlc, dir, "$name.cfg|$module.tla", path, .Tla)
+        p.graph.link(u, i)
+        let _ = p.graph.link_file(u, in_dir(dir, "$module.tla"))
+    }
+}
+
+fn packs(nodes: Vec<Node>, man: Map<str, str>, lang: Lang, manifest: str, runner: Runner, mut p: Plan) {
+    let all: Vec<Pack> = []
+    let dirs: Set<str> = Set.new()
+    for m in man.keys_view() {
+        if base_name(m) != manifest { continue }
+        let text = man.get(m) ?? ""
+        let name = pack_name(text, lang)
+        if name.is_empty() { continue }
+        dirs.insert(dir_name(m))
+        let (uses, tests_use) = if lang == .Rust { cargo_needs(text) } else { blood_needs(text) }
+        all.push(Pack { name, dir: dir_name(m), text, uses, tests_use })
+    }
+    let spaces: Set<str> = Set.new()
+    for n in nodes { if base_name(n.path) == "workspace.blood" { spaces.insert(dir_name(n.path)) } }
+    let owned: Map<str, Vec<u64>> = Map.new()
+    for i in 0..nodes.len() {
+        if nodes[i].lang != lang { continue }
+        let home = nearest(dir_name(nodes[i].path), dirs) ?? continue
+        let held = owned.remove(home) ?? []
+        held.push(i)
+        owned.insert(home, move held)
+    }
+    // Names that a workspace gives to packages: `core = { package = "my-core" }`.
+    let given: Vec<(str, str)> = []
+    if lang == .Rust {
+        for m in man.keys_view() {
+            if base_name(m) != manifest { continue }
+            for l in (man.get(m) ?? "").lines() {
+                let at = l.find("package = \"") ?? continue
+                let key = l.split("=")[0].trim().clone()
+                let rest = l[at + 11..l.len()].clone()
+                if key != "package" { given.push((key, rest.split("\"")[0].clone())) }
+            }
+        }
+    }
+    for k in all {
+        let lib = p.graph.set("${lang.tag()} package ${k.name}")
+        let for_tests: Vec<u64> = []
+        for o in all {
+            let quoted = "\"${o.name}\""
+            let needs = fn_needs(k.uses, o.name, quoted, lang, given)
+            let tested = fn_needs(k.tests_use, o.name, quoted, lang, given)
+            if o.dir != k.dir && (needs || tested) {
+                let to = p.graph.set("${lang.tag()} package ${o.name}")
+                if needs { p.graph.link(lib, to) } else { for_tests.push(to) }
+            }
+        }
+        let files = owned.get(k.dir) ?? []
+        if lang == .Rust {
+            crate_units(nodes, man, k, files, lib, for_tests, mut p)
+            continue
+        }
+        let tests = false
+        for i in files {
+            let rel = below(nodes[i].path, k.dir)
+            if !test_name(rel, lang) { p.graph.link(lib, i) }
+            if nodes[i].facts.tests { tests = true }
+        }
+        if !tests { continue }
+        // Blood is told a folder, from the workspace's.
+        let base = nearest(k.dir, spaces) ?? k.dir.clone()
+        let target = if k.dir == base { "." } else { below(k.dir, base) }
+        let u = p.unit(runner, base, target, if k.dir.is_empty() { "." } else { k.dir.clone() }, lang)
+        p.graph.link(u, lib)
+        for t in for_tests { p.graph.link(u, t) }
+        for i in files { p.graph.link(u, i) }
+    }
+}
+
+fn Plan.unit(mut p: Plan, runner: Runner, dir: str, target: str, name: str, lang: Lang) -> u64 {
+    let key = "${runner.tag()} $name"
+    let node = p.graph.set(key)
+    let shared = p.graph.set(SHARED_DATA)
+    let own = p.graph.set(data_of(lang))
+    p.graph.link(node, shared)
+    p.graph.link(node, own)
+    p.units.push(Unit { key, runner, dir: dir.clone(), target: target.clone(), name: name.clone(), node })
+    node
+}
+
+/// Which files there are below a folder, whatever is in them.
+fn names_below(nodes: Vec<Node>, dir: str, mut p: Plan) -> u64 {
+    let known = p.graph.names.len()
+    let set = p.graph.set("names below /$dir")
+    if set == known { p.graph.hash[set] = hash_of(std.bytes.of_str(std.text.join([n.path.clone() for n in nodes if under(n.path, dir)], "\n"))) }
+    set
+}
+
+fn everything(nodes: Vec<Node>, mut p: Plan) -> u64 {
+    let known = p.graph.names.len()
+    let set = p.graph.set("every file")
+    if set == known { for j in 0..nodes.len() { p.graph.link_text(set, nodes[j].path) } }
+    set
+}
+
+fn text_below(nodes: Vec<Node>, dir: str, mut p: Plan) -> u64 {
+    if dir.is_empty() { return everything(nodes, mut p) }
+    let known = p.graph.names.len()
+    let set = p.graph.set("text below $dir")
+    if set == known { for j in 0..nodes.len() { if under(nodes[j].path, dir) { p.graph.link_text(set, nodes[j].path) } } }
+    set
+}
+
+/// A test that lists folders may get one above its package from what it imports.
+fn js_climbers(nodes: Vec<Node>, mut p: Plan) {
+    let climbs: Set<u64> = Set.new()
+    for i in 0..nodes.len() { if nodes[i].lang == .Ts && nodes[i].facts.refs.contains("!everything") { climbs.insert(i) } }
+    for i in 0..nodes.len() {
+        let n = nodes[i].clone()
+        if n.lang != .Ts || !n.facts.walks || climbs.contains(i) || !test_name(n.path, .Ts) { continue }
+        let seen: Set<u64> = Set.new()
+        let next: Vec<u64> = [i]
+        while next.len() > 0 {
+            let a = next.pop() ?? break
+            if !seen.insert(a) { continue }
+            if climbs.contains(a) {
+                let all = if n.facts.opens { everything(nodes, mut p) } else { names_below(nodes, "", mut p) }
+                p.graph.link(i, all)
+                break
+            }
+            next.append_copy(p.graph.out[a])
+        }
+    }
+}
+
+/// Links code to the files it opens, as far as a string names them.
+fn readers(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
+    let dirs: Set<str> = Set.new()
+    for n in nodes { for d in upward(dir_name(n.path)) { if !d.is_empty() { dirs.insert(d.clone()) } } }
+    // Functions of Rust that give a folder above their crate.
+    let roots: Set<str> = Set.new()
+    let crates: Set<str> = Set.new()
+    for m in man.keys_view() { if base_name(m) == "Cargo.toml" { crates.insert(dir_name(m)) } }
+    for n in nodes { if n.lang == .Rust { for x in n.facts.defs { roots.insert("${nearest(dir_name(n.path), crates) ?? ""} $x") } } }
+    // Which crates can call them: their own, and those that name it.
+    let calls: Map<str, Vec<str>> = Map.new()
+    if roots.len() > 0 {
+        for c in crates.items_view() {
+            let (uses, tests) = cargo_needs(man.get(in_dir(c, "Cargo.toml")) ?? "")
+            let known: Vec<str> = [c.clone()]
+            for o in crates.items_view() { if o != c && (names_word(uses, base_name(o)) || names_word(tests, base_name(o))) { known.push(o.clone()) } }
+            calls.insert(c.clone(), move known)
+        }
+    }
+    for k in 0..nodes.len() * 2 {
+        // Second, the tests within files of Rust, as nodes of their own.
+        let i = k % nodes.len()
+        if k >= nodes.len() && nodes[i].lang != .Rust { continue }
+        let n = nodes[i].clone()
+        if k >= nodes.len() {
+            n.facts.walks = n.facts.refs.contains("?walks")
+            n.facts.reads = true
+            n.facts.opens = true
+            n.facts.refs = [r[1..r.len()].clone() for r in n.facts.refs if r.starts_with("?")]
+            if n.facts.refs.is_empty() { continue }
+            i = p.graph.set("tests in ${n.path}")
+            for r in n.facts.refs { if r.starts_with("#") { p.graph.hash[i] = r[1..r.len()].clone() } }
+        }
+        let dir = dir_name(n.path)
+        let is_test = test_name(n.path, n.lang) || (n.lang == .Cs && n.facts.tests) || (n.lang == .Rust && has_part(n.path, "tests"))
+        if n.lang == .Rust && n.facts.walks {
+            let callers = calls.get(nearest(dir, crates) ?? "") ?? []
+            if n.facts.refs.contains("!everything") || n.facts.refs.any({ r => r.starts_with("=") && callers.any({ c => roots.contains("$c ${r[1..r.len()]}") }) }) {
+                let every = everything(nodes, mut p)
+                p.graph.link(i, every)
+                continue
+            }
+            if n.facts.refs.contains("!crate") {
+                for d in upward(dir) {
+                    if !p.graph.index.contains(in_dir(d, "Cargo.toml")) { continue }
+                    let set = text_below(nodes, d, mut p)
+                    p.graph.link(i, set)
+                    break
+                }
+            }
+        } else if n.lang == .Ts && is_test && n.facts.walks && !n.facts.refs.contains("!everything") {
+            // `js_climbers` looks at what it imports.
+            if n.facts.refs.contains("!crate") {
+                for d in upward(dir) {
+                    if !p.graph.index.contains(in_dir(d, "package.json")) { continue }
+                    let set = if n.facts.opens { text_below(nodes, d, mut p) } else { names_below(nodes, d, mut p) }
+                    p.graph.link(i, set)
+                    break
+                }
+            }
+        } else if is_test && n.facts.walks && !n.facts.opens {
+            let names = names_below(nodes, "", mut p)
+            p.graph.link(i, names)
+        } else if is_test && n.facts.walks {
+            let every = everything(nodes, mut p)
+            p.graph.link(i, every)
+            continue
+        }
+        for r in n.facts.refs {
+            if !r.starts_with("%") { continue }
+            let s = r[1..r.len()].clone()
+            // A test may start in its own folder, in its package's or in the root.
+            for d in upward(dir) {
+                // `src` in code that is no test can be anyone's.
+                if d != dir && !is_test && !s.contains("/") && !s.contains(".") { break }
+                let to = norm("$d/$s") ?? continue
+                if to == n.path || to.is_empty() { continue }
+                p.graph.link_text(i, to)
+                if n.facts.reads && !(n.lang == .Ts && js_config_name(n.path)) && dirs.contains(to) && (d == dir || !s.starts_with(".")) && !under(n.path, to) {
+                    if !n.facts.opens {
+                        let names = names_below(nodes, to, mut p)
+                        p.graph.link(i, names)
+                        continue
+                    }
+                    let set = text_below(nodes, to, mut p)
+                    p.graph.link(i, set)
+                }
+            }
+        }
+    }
+}
+
+/// Works out who depends on whom. `man` has the text of the manifests by path.
+/// `env` has the variables that are set, by name.
+pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
+    let g = Graph { names: [], hash: [], out: [], index: Map.new(), raw: [n.raw.clone() for n in nodes], home: Vec.filled(nodes.len(), 0), fences: [[]], fence: Map.new(), files: nodes.len(), platforms: [], stems: Set.new() }
+    for i in 0..nodes.len() {
+        g.names.push(nodes[i].path.clone())
+        g.hash.push(nodes[i].code.clone())
+        g.out.push([])
+        g.index.insert(nodes[i].path.clone(), i)
+        g.stems.insert(stem(nodes[i].path))
+    }
+    for s in [".ios", ".android", ".native", ".web", ".windows", ".macos"] { if nodes.any({ n => n.lang == .Ts && n.path.contains("$s.") }) { g.platforms.push(s.clone()) } }
+    let p = Plan { graph: g, units: [], orphans: [] }
+    let inert: Map<str, Vec<u64>> = Map.new()
+    let shared = p.graph.set(SHARED_DATA)
+    let phones: Vec<str> = []
+    for m in man.keys_view() {
+        if base_name(m) == "package.json" && (man.get(m) ?? "").contains("\"react-native\"") { phones.append_cloned([in_dir(dir_name(m), "ios"), in_dir(dir_name(m), "android")]) }
+    }
+    let models: Set<str> = Set.new()
+    for n in nodes { if n.lang == .Tla { models.insert(dir_name(n.path)) } }
+    for l in code_langs() {
+        let any = p.graph.set(any_of(l))
+        for i in 0..nodes.len() { if (nodes[i].lang == l && !test_name(nodes[i].path, l)) || nodes[i].lang == .Inert { p.graph.link(any, i) } }
+    }
+    for i in 0..nodes.len() {
+        if nodes[i].lang == .Inert {
+            let held = inert.remove(base_name(nodes[i].path)) ?? []
+            held.push(i)
+            inert.insert(base_name(nodes[i].path), move held)
+        }
+        if nodes[i].lang == .Data {
+            // A snapshot belongs to the test beside it, if that is there.
+            if nodes[i].path.ends_with(".snap") {
+                let dir = dir_name(nodes[i].path)
+                let base = base_name(nodes[i].path)
+                if base_name(dir) == "__snapshots__" && p.graph.index.contains(in_dir(dir_name(dir), base[0..base.len() - 5].clone())) { continue }
+            }
+            // The native half of a React Native app, which no test tool here builds.
+            if phones.any({ d => under(nodes[i].path, d) }) { continue }
+            // A model's, not everyone's.
+            if nodes[i].path.ends_with(".cfg") && models.contains(dir_name(nodes[i].path)) {
+                p.graph.hash[i] = hash_of(strip(nodes[i].path, .Data, std.bytes.of_str(man.get(nodes[i].path) ?? "")).text)
+                continue
+            }
+            if nodes[i].path.ends_with(".sql") {
+                let sql = p.graph.set(SQL)
+                p.graph.link(sql, i)
+                continue
+            }
+            if ends_with_any(nodes[i].path, style_exts()) {
+                let styles = p.graph.set(STYLES)
+                p.graph.link(styles, i)
+                continue
+            }
+            let to = if data_scope(nodes[i].path) is .Some(l) { p.graph.set(data_of(l)) } else { shared }
+            p.graph.link(to, i)
+        }
+    }
+    for i in 0..nodes.len() {
+        if nodes[i].facts.opaque {
+            let any = p.graph.set(any_of(nodes[i].lang))
+            p.graph.link(i, any)
+        }
+        for r in nodes[i].facts.refs {
+            if !r.starts_with("@") { continue }
+            if r == "@styles" || r == "@database" {
+                let to = p.graph.set(if r == "@styles" { STYLES } else { SQL })
+                p.graph.link(i, to)
+                continue
+            }
+            if inert.get_view(r[1..r.len()]) is .Some(held) { for j in held.view_of() { p.graph.link(i, j) } }
+        }
+    }
+    // A test that skips itself without a database has not passed once there is one.
+    for i in 0..nodes.len() {
+        for r in nodes[i].facts.refs {
+            if !r.starts_with(r"$") { continue }
+            if env.get_view(r[1..r.len()]) is .Some(v) {
+                let to = p.graph.set("environment ${r[1..r.len()]}")
+                p.graph.hash[to] = hash_of(std.bytes.of_str(v))
+                p.graph.link(i, to)
+            }
+        }
+    }
+    readers(nodes, man, mut p)
+    js(nodes, man, mut p)
+    js_climbers(nodes, mut p)
+    py(nodes, mut p)
+    cs(nodes, man, mut p)
+    go(nodes, man, mut p)
+    packs(nodes, man, .Rust, "Cargo.toml", .Cargo, mut p)
+    packs(nodes, man, .Blood, "package.blood", .Blood, mut p)
+    lean(nodes, man, mut p)
+    tla(nodes, mut p)
+    p.units.sort_by { a, b => a.key.cmp(b.key) }
+    p
+}
+
+/// The manifests that `build` wants the text of.
+pub fn is_manifest(path: str) -> bool {
+    let b = base_name(path)
+    b == "package.json" || (b.starts_with("tsconfig") && b.ends_with(".json")) || b == "jsconfig.json" || b.ends_with(".csproj") || b.ends_with(".props") || b.ends_with(".targets") || b == "global.json" || b == "go.mod" || b == "Cargo.toml" || b == "package.blood" || b == "lakefile.toml" || b == "lakefile.lean" || (b.ends_with(".cfg") && b != "setup.cfg")
+}
+
+/// Whether a process behind the fence can load the file. Sets of files are open to all.
+pub fn Graph.open_to(g: Graph, fence: u64, node: u64) -> bool { fence == 0 || node >= g.files || g.home[node] == 0 || g.fences[fence][g.home[node]] }
+
+const UNSEEN: u64 = std.u64.MAX
+
+/// The state of one walk through the graph (Tarjan's, for its cycles).
+struct Walk {
+    count: u64
+    /// When a node was met, from 1; 0 before that.
+    met: Vec<u64>
+    low: Vec<u64>
+    /// The next of its edges to follow.
+    edge: Vec<u64>
+    /// The cycle it is in; a node outside of any is one by itself.
+    knot: Vec<u64>
+    open: Vec<u64>
+    calls: Vec<u64>
+    /// Of each cycle: a hash of all that can be reached from it.
+    sums: Vec<str>
+    /// The last cycle that counted this one.
+    counted: Vec<u64>
+}
+
+fn Walk.enter(mut w: Walk, node: u64) {
+    w.count += 1
+    w.met[node] = w.count
+    w.low[node] = w.count
+    w.open.push(node)
+    w.calls.push(node)
+}
+
+fn Walk.from(mut w: Walk, g: Graph, leaves: Vec<str>, fence: u64, root: u64) {
+    if w.met[root] != 0 { return }
+    w.enter(root)
+    while w.calls.len() > 0 {
+        let a = w.calls[w.calls.len() - 1]
+        if w.edge[a] < g.out[a].len() {
+            let b = g.out[a][w.edge[a]]
+            w.edge[a] += 1
+            if !g.open_to(fence, b) { continue }
+            if w.met[b] == 0 { w.enter(b) } else if w.knot[b] == UNSEEN { w.low[a] = std.num.min(w.low[a], w.met[b]) }
+            continue
+        }
+        w.calls.truncate(w.calls.len() - 1)
+        if w.calls.len() > 0 {
+            let up = w.calls[w.calls.len() - 1]
+            w.low[up] = std.num.min(w.low[up], w.low[a])
+        }
+        if w.low[a] != w.met[a] { continue }
+        // All that is open since a is one cycle, and what it leads to is done.
+        let id = w.sums.len()
+        let first = w.open.len()
+        loop {
+            first -= 1
+            w.knot[w.open[first]] = id
+            if w.open[first] == a { break }
+        }
+        let lines: Vec<str> = []
+        for k in first..w.open.len() {
+            let m = w.open[k]
+            if !leaves[m].is_empty() { lines.push(leaves[m].clone()) }
+            for b in g.out[m] {
+                if !g.open_to(fence, b) || w.knot[b] == id || w.counted[w.knot[b]] == id { continue }
+                w.counted[w.knot[b]] = id
+                lines.push(w.sums[w.knot[b]].clone())
+            }
+        }
+        w.open.truncate(first)
+        // The numbers of nodes depend on the rest of the repository; the hashes do not.
+        lines.sort_unstable()
+        w.sums.push(hash_of(std.bytes.of_str(std.text.join(lines, "\n"))))
+        w.counted.push(UNSEEN)
+    }
+}
+
+/// For each unit a hash that changes whenever a file that it can reach changes, comes or goes.
+pub fn fingerprints(p: Plan) -> Vec<str> needs { std.tasks.Tasks } {
+    let g = p.graph
+    let n = g.names.len()
+    let leaves: Vec<str> = []
+    for i in 0..n { leaves.push(if g.hash[i].is_empty() { "" } else { "=${hash_of(std.bytes.of_str("${g.names[i]}\t${g.hash[i]}"))}" }) }
+    let behind: Vec<Vec<u64>> = []
+    for _ in g.fences { behind.push([]) }
+    for i in 0..p.units.len() { behind[g.fence.get(p.units[i].node) ?? 0].push(i) }
+    let busy: Vec<u64> = [f for f in 0..behind.len() if !behind[f].is_empty()]
+    let sums = std.tasks.par_map_dynamic(busy, 1) { fence =>
+        let w = Walk { count: 0, met: Vec.filled(n, 0), low: Vec.filled(n, 0), edge: Vec.filled(n, 0), knot: Vec.filled(n, UNSEEN), open: [], calls: [], sums: [], counted: [] }
+        let made: Vec<str> = []
+        for i in behind[fence] {
+            let u = p.units[i].clone()
+            w.from(g, leaves, fence, u.node)
+            made.push(hash_of(std.bytes.of_str("$GRAPH_HEAD\n${u.key}\n${u.dir}\n${u.target}\n${w.sums[w.knot[u.node]]}")))
+        }
+        made
+    }
+    let out: Vec<str> = Vec.filled(p.units.len(), "")
+    for k in 0..busy.len() { for j in 0..sums[k].len() { out[behind[busy[k]][j]] = sums[k][j].clone() } }
+    out
+}
+
+/// The way from every node to the nearest of some others.
+pub struct Ways { next: Vec<u64> }
+
+pub fn ways(g: Graph, back: Vec<Vec<u64>>, fence: u64, to: Vec<u64>) -> Ways {
+    let next: Vec<u64> = Vec.filled(g.names.len(), UNSEEN)
+    let queue: Vec<u64> = []
+    for t in to {
+        if !g.open_to(fence, t) || next[t] != UNSEEN { continue }
+        next[t] = t
+        queue.push(t)
+    }
+    let i: u64 = 0
+    while i < queue.len() {
+        for a in back[queue[i]] {
+            if next[a] != UNSEEN || !g.open_to(fence, a) { continue }
+            next[a] = queue[i]
+            queue.push(a)
+        }
+        i += 1
+    }
+    Ways { next }
+}
+
+/// Who leads to each node.
+pub fn Graph.backwards(g: Graph) -> Vec<Vec<u64>> {
+    let back: Vec<Vec<u64>> = []
+    for _ in g.names { back.push([]) }
+    for a in 0..g.out.len() { for b in g.out[a] { back[b].push(a) } }
+    back
+}
+
+/// The names on the way from `from`, which is left out; none if there is no way.
+pub fn Ways.steps(w: Ways, g: Graph, from: u64) -> Vec<str> {
+    let steps: Vec<str> = []
+    let i = from
+    while w.next[i] != UNSEEN && w.next[i] != i {
+        i = w.next[i]
+        if !g.names[i].starts_with(CS_NAME) { steps.push(g.names[i].clone()) }
+    }
+    steps
+}

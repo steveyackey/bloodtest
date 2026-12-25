@@ -1,0 +1,41 @@
+namespace bloodtest;
+
+fn cargo_unit(target: str) -> Unit { Unit { key: target.clone(), runner: .Cargo, dir: "", target: target.clone(), name: target.clone(), node: 0 } }
+
+fn line_of(units: Vec<Unit>, b: Batch) -> str { std.text.join(cargo_line(units, b, ""), " ") }
+
+test "cargo: crates in full share a call, parts of one have their own" {
+    let units: Vec<Unit> = [cargo_unit("a|lib"), cargo_unit("a|test|x"), cargo_unit("b|bins"), cargo_unit("c|lib+docs"), cargo_unit("c|test|y")]
+    let all = batches(units, [0, 1, 2, 3, 4])
+    assert all.len() == 1
+    assert line_of(units, all[0]) == "cargo test --no-fail-fast -p a -p b -p c"
+    let some = batches(units, [1, 2, 3])
+    assert [line_of(units, b) for b in some] == ["cargo test --no-fail-fast -p a --test x", "cargo test --no-fail-fast -p b", "cargo test --no-fail-fast -p c --lib --bins --examples"]
+    assert docs_left(units, some[2], false) == ["c"]
+    assert docs_left(units, all[0], false).is_empty()
+}
+
+test "cargo and nextest say which programs failed" {
+    let units: Vec<Unit> = [cargo_unit("a|lib"), cargo_unit("a|test|x"), cargo_unit("b|bins")]
+    let b = batches(units, [0, 1, 2])[0].clone()
+    let said = "error: test failed, to rerun pass `-p a --test x`\nerror: 2 targets failed:\n    `-p a --test x`\n    `-p b --bin b`\n"
+    assert read_verdict(units, b, 101, said, "", Map.new()).passed == [0]
+    assert read_verdict(units, b, 101, "error: could not compile `a`", "", Map.new()).failed == [0, 1, 2]
+    let report = "<testsuites><testsuite name=\"a\"><testcase name=\"t\"><failure/></testcase></testsuite><testsuite name=\"a::x\"><testcase name=\"t\"/></testsuite><testsuite name=\"b::bin/b\"/></testsuites>"
+    assert read_verdict(units, b, 100, report, "", Map.new()).failed == [0]
+}
+
+test "lean: a hole in a proof is a failure" {
+    let u = Unit { key: "k", runner: .Lake, dir: "f", target: "+Top.Base", name: "f/Top/Base.lean", node: 0 }
+    let b = Batch { runner: .Lake, dir: "f", units: [0], whole: true }
+    assert read_verdict([u.clone()], b, 0, "", "Build completed", Map.new()).passed == [0]
+    assert read_verdict([u.clone()], b, 0, "", "warning: Top/Base.lean:1:8: declaration uses 'sorry'", Map.new()).failed == [0]
+    assert read_verdict([u.clone()], b, 1, "", "error: Top/Base.lean:1:8: unsolved goals", Map.new()).failed == [0]
+}
+
+test "blood says which tests failed, with or without a namespace" {
+    let said = "query-v2 test scope=local\na.bad: one (depth 0, Direct) native\n  fail cases=1: x\nok (depth 0, Direct) unprepared\nrefused c: incomplete reach: [check] x\nrefused ok: [check] rejected\n"
+    assert blood_failures(said) == ["a.bad: one", "ok"]
+    assert blood_failures("refused request: [load] rejected syntax_error").is_empty()
+    assert declares("test \"bad: one\" {}", "a.bad: one") && !declares("test \"bad: one two\" {}", "a.bad: one")
+}
