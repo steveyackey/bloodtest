@@ -26,7 +26,8 @@ fn Verdict.join(mut v: Verdict, more: Verdict) {
 
 /// How tests are run. `seconds`: the limit for a test, 0 for that of its tool. `fresh`: Blood from
 /// nothing; `ci`: and nothing is kept of it. `straight`: tools write to the terminal themselves.
-pub struct How { pub root: str, pub man: Map<str, str>, pub seconds: u64, pub fresh: bool, pub ci: bool, pub jobs: u64, pub straight: bool }
+/// `stores`: how much Blood's stores may take, in units of 1024 bytes.
+pub struct How { pub root: str, pub man: Map<str, str>, pub seconds: u64, pub fresh: bool, pub ci: bool, pub jobs: u64, pub straight: bool, pub stores: u64 }
 
 fn read_or_nothing(path: str) -> str needs { std.sys.Fs } { std.text.from_utf8_lossy(std.sys.Fs.read(path) ?? []) }
 
@@ -704,7 +705,7 @@ pub fn run_blood(how: How, u: Unit, i: u64) -> Verdict needs { Kernel, std.sys.C
         }
     }
     v.warm = warm
-    if how.ci { std.sys.Fs.remove_tree(store) ?? () }
+    if how.ci || no_room(how.root, how.stores) { std.sys.Fs.remove_tree(store) ?? () }
     v.ms.insert(i, (std.sys.Clock.now() - from) / 1000000)
     v
 }

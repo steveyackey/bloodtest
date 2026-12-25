@@ -42,15 +42,47 @@ struct Base { prints: Map<str, str>, hashes: Map<str, str> }
 
 fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$s\n") ?? () }
 
-fn git(args: Vec<str>, dir: str) -> str needs { std.sys.Process } fails { Failed } {
-    let line: Vec<str> = ["git"]
+/// Stands behind all that Git answers. Once in a great many calls a program's output was empty though
+/// the program ended well, and a list of files that is cut short would hide tests.
+const ANSWER_END: str = "\n-- all of it --"
+const WITH_END: str = "\"$@\" && printf '\\n-- all of it --'"
+
+/// What Git answers, or `.None` with its complaint in `why`.
+fn ask_git(args: Vec<str>, dir: str, mut why: str) -> Option<Vec<u8>> needs { std.sys.Process } {
+    let line: Vec<str> = ["sh", "-c", WITH_END, "sh", "git"]
     line.append_cloned(args)
-    let cmd = std.sys.argv_command(line)
-    cmd.stdout = std.sys.Stream.Capture
-    if !dir.is_empty() { std.sys.in_dir(mut cmd, dir) }
-    let done = std.sys.run_bytes(cmd, 1073741824) ?? fail Failed { why: "cannot start git" }
-    if done.status != (std.sys.Exit.Code { code: 0 }) || done.truncated { fail Failed { why: "git: ${std.text.from_utf8_lossy(done.stderr).trim()}" } }
-    std.text.from_utf8_lossy(done.stdout)
+    for _ in 0..3 {
+        let cmd = std.sys.argv_command(line)
+        cmd.stdout = std.sys.Stream.Capture
+        cmd.stderr = std.sys.Stream.Capture
+        if !dir.is_empty() { std.sys.in_dir(mut cmd, dir) }
+        let done = std.sys.run_bytes(cmd, 1073741824) ?? {
+            why = "cannot start git"
+            return .None
+        }
+        if done.status != (std.sys.Exit.Code { code: 0 }) {
+            why = "git: ${std.text.from_utf8_lossy(done.stderr).trim()}"
+            return .None
+        }
+        if without_end(done.stdout) is .Some(all) { return .Some(all) }
+    }
+    why = "git ended well, but its answer was cut short"
+    .None
+}
+
+/// An answer without the mark at its end; `.None` if that is not there.
+pub fn without_end(d: Vec<u8>) -> Option<Vec<u8>> {
+    let mark = std.bytes.of_str(ANSWER_END)
+    if d.len() < mark.len() { return .None }
+    let at = d.len() - mark.len()
+    if d.slice(at, d.len()) != mark { return .None }
+    .Some(d.slice(0, at))
+}
+
+fn git(args: Vec<str>, dir: str) -> str needs { std.sys.Process } fails { Failed } {
+    let why = ""
+    let all = ask_git(args, dir, mut why) ?? fail Failed { why }
+    std.text.from_utf8_lossy(all)
 }
 
 fn listed(root: str, kind: Vec<str>) -> Vec<str> needs { std.sys.Process } fails { Failed } {
@@ -312,14 +344,8 @@ fn share(place: Place, good: Vec<(str, str)>, bad: Vec<(str, str)>, picks: Vec<(
 }
 
 fn git_bytes(args: Vec<str>, dir: str) -> Option<Vec<u8>> needs { std.sys.Process } {
-    let line: Vec<str> = ["git"]
-    line.append_cloned(args)
-    let cmd = std.sys.argv_command(line)
-    cmd.stdout = std.sys.Stream.Capture
-    std.sys.in_dir(mut cmd, dir)
-    let done = std.sys.run_bytes(cmd, 1073741824) ?? return .None
-    if done.status != (std.sys.Exit.Code { code: 0 }) || done.truncated { return .None }
-    .Some(done.stdout.clone())
+    let why = ""
+    ask_git(args, dir, mut why)
 }
 
 /// The state at the commit where this branch left `ref`. Only files that differ are read from Git.
@@ -636,7 +662,7 @@ fn run(move w: World, ask: Ask) -> u8 needs { Kernel, std.sys.Env, std.sys.Fs, s
     if chosen.len() == 0 { return 0 }
     let units = w.plan.units.clone()
     let root = w.root.clone()
-    let how = How { root: root.clone(), man: w.man.clone(), seconds: ask.seconds, fresh: ask.fresh, ci: ask.ci, jobs: 0, straight: std.sys.Stdio.is_tty(1) }
+    let how = How { root: root.clone(), man: w.man.clone(), seconds: ask.seconds, fresh: ask.fresh, ci: ask.ci, jobs: 0, straight: std.sys.Stdio.is_tty(1), stores: stores_limit() }
     std.sys.Fs.remove_tree("$root/$LOCAL_DIR/said") ?? ()
     // What the tests are about to see.
     let hashes = hashes_of(w.nodes, w.plan)
@@ -663,6 +689,7 @@ fn run(move w: World, ask: Ask) -> u8 needs { Kernel, std.sys.Env, std.sys.Fs, s
     }
     if blood.len() > 0 {
         say("")
+        trim_stores(root, how.stores)
         // The longest first, as it is what the others can run beside. One that is new may be long.
         blood.sort_by { a, b => (times.lookup(units[b.units[0]].key) ?? 3600000).cmp(times.lookup(units[a.units[0]].key) ?? 3600000) }
         let width = blood_width(blood.len(), cores, free_memory(), ask.jobs)
@@ -680,7 +707,6 @@ fn run(move w: World, ask: Ask) -> u8 needs { Kernel, std.sys.Env, std.sys.Fs, s
             heard
         }
         heard?
-        if !ask.ci { trim_stores(root) }
     }
     say("")
     for i in t.bad { say("${if t.late.contains(i) { "timed out" } else { "failed" }}: ${units[i].key}") }

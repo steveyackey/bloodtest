@@ -13,7 +13,10 @@ const BLOOD_SECONDS: u64 = 120
 const BLOOD_MEMORY: u64 = 1300000000
 
 /// How much all stores of a checkout may take, in units of 1024 bytes, unless BLOODTEST_STORES_GB says so.
-const STORES_KB: u64 = 6291456
+const STORES_KB: u64 = 4194304
+
+/// With less than this left on the disk, no store is kept.
+const DISK_KB: u64 = 10485760
 
 fn stores_dir(root: str) -> str { "$root/.bloodtest/blood" }
 
@@ -69,30 +72,59 @@ pub fn blood_late(said: str) -> bool {
     late
 }
 
-/// Drops the stores that were used the longest ago until the rest fits.
-fn trim_stores(root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let all = std.sys.Fs.list(stores_dir(root)) ?? return
-    let most = if std.sys.Env.var("BLOODTEST_STORES_GB") is .Some(g) { (std.num.parse_u64(g) ?? 6) * 1048576 } else { STORES_KB }
-    let line: Vec<str> = ["du", "-sk"]
-    for e in all { line.push("${stores_dir(root)}/${e.name}") }
-    if line.len() == 2 { return }
+/// The numbers that `du` or `df` print in one column, with the last word of their line.
+fn sizes(line: Vec<str>, column: u64) -> Vec<(u64, str)> needs { std.sys.Process } {
+    let out: Vec<(u64, str)> = []
     let cmd = std.sys.argv_command(line)
     cmd.stdout = std.sys.Stream.Capture
     cmd.stderr = std.sys.Stream.Null
-    let done = std.sys.run_bytes(cmd, 1048576) ?? return
-    let sized: Vec<(i64, u64, str)> = []
-    let sum: u64 = 0
+    let done = std.sys.run_bytes(cmd, 1048576) ?? return out
     for l in std.text.from_utf8_lossy(done.stdout).lines() {
-        let p = l.split("\t")
-        if p.len() != 2 { continue }
-        let size = std.num.parse_u64(p[0]) ?? continue
-        let used = try { std.sys.Fs.stat("${p[1]}/whole")?.modified.ns } catch { std.sys.IoError { .. } => 0 }
-        sized.push((used, size, p[1].clone()))
-        sum += size
+        let w = std.text.split_whitespace(l)
+        if w.len() <= column { continue }
+        out.push((std.num.parse_u64(w[column]) ?? continue, w[w.len() - 1].clone()))
+    }
+    out
+}
+
+/// The size of each store by the name of its folder.
+fn store_sizes(root: str) -> Vec<(u64, str)> needs { std.sys.Fs, std.sys.Process } {
+    let all = std.sys.Fs.list(stores_dir(root)) ?? return []
+    let line: Vec<str> = ["du", "-sk"]
+    for e in all { line.push("${stores_dir(root)}/${e.name}") }
+    if line.len() == 2 { return [] }
+    [(s.0, base_name(s.1)) for s in sizes(line, 0)]
+}
+
+/// How much the stores may take here, in units of 1024 bytes.
+fn stores_limit() -> u64 needs { std.sys.Env } {
+    let said = std.sys.Env.var("BLOODTEST_STORES_GB") ?? return STORES_KB
+    (std.num.parse_u64(said) ?? return STORES_KB) * 1048576
+}
+
+/// Whether a store that was just used has to go, for the sake of the disk.
+fn no_room(root: str, most: u64) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let free = sizes(["df", "-Pk", stores_dir(root)], 3)
+    if !free.is_empty() && free[free.len() - 1].0 < DISK_KB { return true }
+    let sum: u64 = 0
+    for s in store_sizes(root) { sum += s.0 }
+    sum > most
+}
+
+/// Makes room before a run: drops the stores that were used the longest ago until the rest takes no
+/// more than half of the limit.
+fn trim_stores(root: str, most: u64) needs { std.sys.Fs, std.sys.Process } {
+    let sum: u64 = 0
+    let sized: Vec<(i64, u64, str)> = []
+    for s in store_sizes(root) {
+        let path = "${stores_dir(root)}/${s.1}"
+        let used = try { std.sys.Fs.stat("$path/whole")?.modified.ns } catch { std.sys.IoError { .. } => 0 }
+        sized.push((used, s.0, path))
+        sum += s.0
     }
     sized.sort_by { a, b => a.0.cmp(b.0) }
     for s in sized {
-        if sum <= most { break }
+        if sum <= most / 2 { break }
         std.sys.Fs.remove_tree(s.2) ?? ()
         sum -= s.1
     }

@@ -54,7 +54,7 @@ fn version_at(root: str, path: str, ask: Vec<str>, mut known: Map<str, Vec<str>>
     cmd.stderr = std.sys.Stream.Capture
     let done = std.sys.run_bytes(cmd, 1048576) ?? return "none"
     let said = "${std.text.from_utf8_lossy(done.stdout)}${std.text.from_utf8_lossy(done.stderr)}".trim().clone()
-    known.insert(path.clone(), [mark, said.clone()])
+    if !said.is_empty() { known.insert(path.clone(), [mark, said.clone()]) }
     said
 }
 

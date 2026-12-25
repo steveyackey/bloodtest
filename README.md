@@ -23,6 +23,8 @@ bloodtest graph --check      # is the graph in Git up to date?
 
 In another repository's flake, add this one as an input and put `inputs.bloodtest.packages.${system}.default` into the dev shell. To work on bloodtest itself: `nix develop`, then `blood build bloodtest.main --release -o build/bloodtest`.
 
+Start it in any folder of the repository. Paths are relative to where you stand; without one it is about the whole repository, and `bloodtest .` is about the folder you are in.
+
 It exits with 0 if all is well, 1 if a test failed or gave no result, and 2 if it could not work. A path without any tests is such a case, so that a typing error does not look like success.
 
 What a failed run printed is kept in `.bloodtest/said/` until the next run, and its path is said. (On a terminal, tools that write there themselves are not recorded.)
@@ -130,7 +132,7 @@ If the client is generated, generate it before `bloodtest`: a client that Git ig
 
 **What is left behind.** Each tool runs in a session of its own. When `bloodtest` is interrupted it ends them, and the test programs that Blood 0.0.22 would leave running for ever. If `bloodtest` itself is killed, the next run in the checkout does it. Descriptors that whoever started `bloodtest` left open are not passed on.
 
-**Blood** runs package by package, side by side, as many as half the cores and the free memory allow (1.3 GB for each); `--jobs N` sets it. A package with more than 60 files of tests runs in up to four parts. Each has its own store in `.bloodtest/blood/`, up to 6 GB together, or `BLOODTEST_STORES_GB`.
+**Blood** runs package by package, side by side, as many as half the cores and the free memory allow (1.3 GB for each); `--jobs N` sets it. A package with more than 60 files of tests runs in up to four parts. Each has its own store in `.bloodtest/blood/`, up to 4 GB together, or `BLOODTEST_STORES_GB`. What does not fit, or leaves less than 10 GB on the disk, is dropped as soon as its package is done.
 
 Blood 0.0.22 can run old code from its store: after `g(a, b)` became `g(b, a)`, with two values of one type, the test may run what was there before. So a test that fails with a store in use is run again from nothing before it is said to have failed, and a pass counts for everybody only if the store was empty. One with a store in use counts in this checkout alone, not in other worktrees and not in CI. `bloodtest --fresh` runs those from nothing; with `CI` set, that is always so.
 

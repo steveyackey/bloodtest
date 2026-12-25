@@ -67,3 +67,8 @@ test "a shard is the same for all who divide, and none is left out" {
     assert Shard.parse("3/2").is_none() && Shard.parse("0/2").is_none() && Shard.parse("2/2").is_some()
     assert parse_times(times_text(units, times)).len() == 4
 }
+
+test "an answer of git that is cut short is none" {
+    assert without_end(std.bytes.of_str("a\0b\0\n-- all of it --")) == .Some(std.bytes.of_str("a\0b\0"))
+    assert without_end(std.bytes.of_str("a\0b")).is_none() && without_end([]).is_none()
+}
