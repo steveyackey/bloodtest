@@ -932,7 +932,7 @@ fn act() -> u8 needs { Kernel, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Pro
     for name in given.keys_view() { if !takes(verb, name) { fail Failed { why: "$name does not go with $verb (see bloodtest --help)" } } }
     let since = given.get("--since") ?? ""
     let kinds: Vec<Kind> = []
-    if given.get_view("--only") is .Some(only) {
+    if given.get_cloned("--only") is .Some(only) {
         for k in only.split(",") { kinds.push(Kind.from_name(k) ?? fail Failed { why: "no such kind of test: $k (there are unit, integration, e2e and proof)" }) }
     } else if given.contains("--e2e") { kinds.append_copy([Kind.Unit, Kind.Integration, Kind.E2e, Kind.Proof]) }
     let shard: Option<Shard> = .None
