@@ -32,7 +32,7 @@
       checks = forEach (
         pkgs:
         let
-          inherit (build pkgs) bloodtest;
+          inherit (build pkgs) blood bloodtest;
           script =
             name: tools:
             pkgs.runCommand "bloodtest-${name}"
@@ -54,6 +54,11 @@
           worktrees = script "worktrees" [ pkgs.nodejs ];
           ci = script "ci" [ pkgs.go ];
           grow = script "grow" [ ];
+          blood = script "blood" [
+            blood
+            pkgs.clang
+            pkgs.python3
+          ];
         }
       );
 

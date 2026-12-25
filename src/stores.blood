@@ -39,13 +39,24 @@ pub fn blood_width(n: u64, cores: u64, free: Option<u64>, asked: u64) -> u64 {
 
 /// The call that tests one package, or a part of it, with its own store. Where `jobs` or `seconds` is
 /// 0, the environment has said it already.
-fn blood_line(u: Unit, store: str, jobs: u64, seconds: u64) -> Vec<str> {
+fn blood_line(targets: Vec<str>, store: str, jobs: u64, seconds: u64) -> Vec<str> {
     let line: Vec<str> = ["env", "BLOOD_DB=$store/db", "BLOOD_OBJ_CACHE=$store/code"]
     if jobs > 0 { line.push("BLOOD_JOBS=$jobs") }
     if seconds > 0 { line.push("BLOOD_TEST_TIMEOUT_MS=${seconds * 1000}") }
     line.append_cloned(["blood", "test"])
-    line.append_cloned(u.target.split("|"))
+    line.append_cloned(targets)
     line
+}
+
+/// The tests that ran and failed. Nothing if some could not be built, as old code has no part in that.
+pub fn blood_failures(said: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let last = ""
+    for l in said.lines() {
+        if l.starts_with("refused ") { return [] }
+        if l.starts_with("  fail ") { out.push(last.clone()) } else if l.contains(" (depth ") { last = l[0..l.find(" (depth ") ?? 0].clone() }
+    }
+    out
 }
 
 /// Whether the only thing wrong was that a test took too long.

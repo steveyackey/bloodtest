@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Packages of Blood side by side, each with a store of its own; what an ended run leaves behind;
-# limits, parts, and the tool's version. usage: test/blood.sh [path/to/bloodtest]
+# limits, parts, and the tool's version. usage: test/blood.sh [/path/to/bloodtest]
 set -uo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
-bt=$(cd "$(dirname "${1:-$here/build/bloodtest}")" && pwd)/$(basename "${1:-bloodtest}")
+bt=${BLOODTEST:-${1:-$here/build/bloodtest}}
 work=$(mktemp -d "${TMPDIR:-/tmp}/bloodtest-blood.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 unset CI BLOOD_DB BLOOD_JOBS BLOOD_TEST_TIMEOUT_MS
@@ -14,7 +14,7 @@ no() { echo "WRONG $1"; sed 's/^/      /' "$work/out" | tail -${2:-25}; bad=1; }
 has() { if grep -qE -- "$2" "$work/out"; then ok "$1"; else no "$1"; fi; }
 hasnt() { if grep -qE -- "$2" "$work/out"; then no "$1"; else ok "$1"; fi; }
 run() { "$bt" "$@" >"$work/out" 2>&1; }
-loops() { pgrep -f '/\.k2-cohort\.|\.blood-tmp-|--internal-arm64-test-worker' | wc -l | tr -d ' '; }
+loops() { ps -Axo command= | grep -v grep | grep -cE '/\.k2-cohort\.|\.blood-tmp-|--internal-arm64-test-worker'; }
 
 mkdir "$work/repo" && cd "$work/repo" || exit 1
 git init -q
@@ -58,6 +58,13 @@ run --fresh; has "arguments that changed places fail from nothing" 'failed: bloo
 said=$(sed -n 's/^all it said is in //p' "$work/out" | head -1)
 if [ -s "$said" ] && grep -q 'fail cases' "$said"; then ok "what it said is kept"; else no "what it said is kept"; fi
 git checkout -q swap calm
+# Its store still has the machine code of before, which fails.
+run; has "put back it passes, whatever the store has kept" '0 failed'
+run; has "and all is done" '0 to run'
+sed -i.bak 's/== 4/== 5/' swap/lib_tests.blood && rm swap/*.bak
+run; has "a real failure on a warm store is one" '0 passed, 1 failed'
+git checkout -q swap
+run; has "and it goes away again" '0 failed'
 
 run nothing 2>/dev/null; has "a path that is not there" 'no such file or folder'
 mkdir docs && echo hi >docs/a.md
@@ -116,7 +123,6 @@ mkdir big; printf 'Package {\n    name: "big"\n}\n' >big/package.blood
 sed -i.bak 's/"more"/"more", "big"/' workspace.blood && rm ./*.bak
 for i in $(seq 70); do printf 'namespace big;\n\ntest "number %s" { assert "%s".len() > 0 }\n' $i $i >big/n${i}_tests.blood; done
 run big; has "a large package runs in parts" 'big \(2 of 2\): passed'
-sum=$(sed -n 's/.*picked=\([0-9]*\).*/\1/p' .bloodtest/said/* 2>/dev/null | paste -sd+ - | bc 2>/dev/null)
 sed -i.bak 's/len() > 0/len() > 7/' big/n1_tests.blood && rm big/*.bak
 run big; has "of which only one has failed" '1 passed, 1 failed'
 run big; has "and only that one runs again" '^1 to run'

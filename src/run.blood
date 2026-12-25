@@ -681,13 +681,38 @@ pub fn run_batch(how: How, units: Vec<Unit>, b: Batch, name: str) -> Verdict nee
     v
 }
 
-/// Tests one package of Blood, or a part of it, and prints nothing.
+/// More failed tests than this are not checked one by one.
+const CHECKED_MOST: u64 = 20
+
+/// Tests one package of Blood, or a part of it, and prints nothing. What Blood had kept can make a good
+/// test fail as well as a bad one pass, so tests that fail with it are run once more from nothing. If
+/// they pass there, the store is no good, and all of the package runs without it.
 pub fn run_blood(how: How, u: Unit, i: u64) -> Verdict needs { Kernel, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let store = store_of(how.root, u)
-    let warm = open_store(store, how.fresh)?
     let from = std.sys.Clock.now()
-    let done = run_tool(how.root, blood_line(u, store, how.jobs, how.seconds), if u.dir.is_empty() { how.root.clone() } else { "${how.root}/${u.dir}" }, .Kept, 0)?
-    let v = Verdict { passed: [], failed: [], warm }
+    let warm = open_store(store, how.fresh)?
+    let v = blood_once(how, u, i, store, u.target.split("|"))?
+    let wrong = blood_failures(v.said)
+    if warm && !v.failed.is_empty() && !wrong.is_empty() {
+        let apart = "$store.check"
+        let _ = open_store(apart, true)?
+        let real = wrong.len() <= CHECKED_MOST && blood_once(how, u, i, apart, wrong)?.passed.is_empty()
+        std.sys.Fs.remove_tree(apart) ?? ()
+        if !real {
+            warm = open_store(store, true)?
+            v = blood_once(how, u, i, store, u.target.split("|"))?
+        }
+    }
+    v.warm = warm
+    if how.ci { std.sys.Fs.remove_tree(store) ?? () }
+    v.ms.insert(i, (std.sys.Clock.now() - from) / 1000000)
+    v
+}
+
+/// One call of Blood for these files, packages or tests.
+fn blood_once(how: How, u: Unit, i: u64, store: str, targets: Vec<str>) -> Verdict needs { Kernel, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let done = run_tool(how.root, blood_line(targets, store, how.jobs, how.seconds), if u.dir.is_empty() { how.root.clone() } else { "${how.root}/${u.dir}" }, .Kept, 0)?
+    let v = Verdict { passed: [], failed: [], said: done.said.clone() }
     match done.end {
         .Code { code } => {
             if code == 127 { fail std.sys.io(.NotFound, "blood") }
@@ -701,9 +726,6 @@ pub fn run_blood(how: How, u: Unit, i: u64) -> Verdict needs { Kernel, std.sys.C
         .Signal { number } => { v.lost = if number == 0 { 255 } else { number.to_u64() } }
         .Late => {}
     }
-    if how.ci { std.sys.Fs.remove_tree(store) ?? () }
-    v.ms.insert(i, (std.sys.Clock.now() - from) / 1000000)
-    v.said = done.said.clone()
     v
 }
 

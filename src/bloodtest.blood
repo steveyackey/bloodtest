@@ -444,7 +444,7 @@ fn choose(mut w: World, ask: Ask) -> (Vec<Choice>, u64, Vec<Choice>) needs { std
                 continue
             }
         }
-        let c = Choice { unit: i, print, why: if passed { "asked for" } else if here { "passed only with what Blood had kept" } else { why.of(w, u) } }
+        let c = Choice { unit: i, print, why: if passed && !w.local.failed.contains(u.key) { "asked for" } else if here && !passed { "passed only with what Blood had kept" } else { why.of(w, u) } }
         // They take long, so they wait until they are asked for: by their kind, or by their own name.
         if kinds[i][0] == .E2e && ask.kinds.is_empty() && !ask.within.contains(u.name) { later.push(c) } else { out.push(c) }
     }

@@ -38,6 +38,12 @@ test "blood: too late is not wrong" {
     assert !blood_late("  timeout cases=1: x\n  fail cases=1: y\n") && !blood_late("ok\n")
 }
 
+test "blood says which tests failed" {
+    let said = "query-v2 test scope=local\na.bad: one (depth 0, Direct) native\n  fail cases=1: x\na.ok (depth 0, Direct) native\n"
+    assert blood_failures(said) == ["a.bad: one"]
+    assert blood_failures("${said}refused c: [check] x\n").is_empty()
+}
+
 test "blood: as many at once as there are cores and memory for" {
     assert blood_width(28, 18, .Some(30000000000), 0) == 9
     assert blood_width(28, 18, .Some(4000000000), 0) == 3

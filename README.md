@@ -132,7 +132,7 @@ If the client is generated, generate it before `bloodtest`: a client that Git ig
 
 **Blood** runs package by package, side by side, as many as half the cores and the free memory allow (1.3 GB for each); `--jobs N` sets it. A package with more than 60 files of tests runs in up to four parts. Each has its own store in `.bloodtest/blood/`, up to 6 GB together, or `BLOODTEST_STORES_GB`.
 
-Blood 0.0.22 can run old code from its store: after `g(a, b)` became `g(b, a)`, with two values of one type, the test may run what was there before. So a pass counts for everybody only if the store was empty. One with a store in use counts in this checkout alone, not in other worktrees and not in CI. `bloodtest --fresh` runs those from nothing; with `CI` set, that is always so.
+Blood 0.0.22 can run old code from its store: after `g(a, b)` became `g(b, a)`, with two values of one type, the test may run what was there before. So a test that fails with a store in use is run again from nothing before it is said to have failed, and a pass counts for everybody only if the store was empty. One with a store in use counts in this checkout alone, not in other worktrees and not in CI. `bloodtest --fresh` runs those from nothing; with `CI` set, that is always so.
 
 ## Several worktrees and agents
 
