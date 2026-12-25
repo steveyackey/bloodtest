@@ -42,7 +42,9 @@ It exits with 0 if all is well, 1 if a test failed or gave no result, and 2 if i
 
 Comments and layout count in no language, also not between the tags of JSX or in the `<script>` of a Vue component. In a Vue `<template>` they do, and so they do in the rare file where it is not certain what is a comment. `import type` is not followed, as compiled code has none, but for `.d.ts` files, in `.vue` files and with ts-jest.
 
-When it cannot tell, it runs more. Code that computes an import or uses reflection depends on all files of its language. A manifest or lock file reruns its language, and a file of unknown kind reruns everything. Markdown, pictures, styles and SQL count only where code names them or speaks of a database. A test that opens a file or lists a folder depends on that, and one that reads an environment variable depends on its value.
+When it cannot tell, it runs more. Code that computes an import or uses reflection depends on all files of its language. A manifest or lock file reruns its language, and a file of unknown kind reruns everything. Markdown, pictures, styles and SQL count only where code names them or speaks of a database. Files without an ending in `scripts/`, `bin/` and the like, and those of a shell, count for the tests that name them, with what they read; if no test names one, for all.
+
+A test that opens a file or lists a folder depends on that, as text. Its path is followed from `CARGO_MANIFEST_DIR`, `__dirname`, `import.meta.url` or `__file__` through what is joined to it, variables and helper functions. Temporary folders and `/proc` do not count. Where the path cannot be told, the test depends on every file; [a comment or a rule](#what-a-test-reads) can say better. A test that reads an environment variable depends on its value.
 
 A TLA+ model that shows what goes wrong without a safeguard is meant to fail. Say so in its `.cfg`:
 
@@ -91,7 +93,23 @@ What no text shows, a `bloodtest.rules` at the root can say, one rule a line:
     call   web/**/*.{ts,vue}   useApi('{path}'      -> GET /api/{path}
     route  api/**/*.cs         [ApiRoute("{path}")] -> * /api/{path}
 
-`link` takes files, folders or patterns (`*`, `**`, `{a,b}`) of any language: whoever uses the first depends on the second. `call` and `route` say how a request and its answer look here, where neither is plain ASP.NET, `fetch` or axios: `{path}` takes what stands there, spaces and the kind of quotes do not matter, and `[controller]` is filled in. A rule only adds, so a wrong one costs time and misses nothing. One that fits no file is reported, and `bloodtest graph` shows it where it applies.
+`link` takes files, folders or patterns (`*`, `**`, `{a,b}`) of any language: whoever uses the first depends on the second. `call` and `route` say how a request and its answer look here, where neither is plain ASP.NET, `fetch` or axios: `{path}` takes what stands there, spaces and the kind of quotes do not matter, and `[controller]` is filled in. These three only add, so a wrong one costs time and misses nothing. One that fits no file is reported, and `bloodtest graph` shows it where it applies.
+
+### What a test reads
+
+`bloodtest list` shows why a test runs. If that is `every file` for one that reads only a few, say so in it, with paths from its own folder:
+
+    // bloodtest: reads ../../looks ../../addons/looks
+
+It works in the comments of any language, and `reads nothing` is possible. For files that nobody wants to touch, and for data that concerns only a part of the repository, there are two more rules:
+
+    reads  lab/scripts/leaves.py   -> looks/** addons/looks/**
+    data   looks/**                -> crates/look/** web/**
+    data   scripts/deploy-*        -> infra/**
+
+Without a `data` rule, a file of unknown kind concerns all tests. With one, it concerns the code on the right and whoever uses that.
+
+These replace a guess, unlike the other rules, so **a wrong one hides a failure**. A comment that names what is not there ends the run with 2, `list` shows the comment or rule where it decided, and `run --all` on main finds what was missed.
 
 ### Front end and back end
 

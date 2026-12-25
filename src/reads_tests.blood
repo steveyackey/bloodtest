@@ -1,0 +1,85 @@
+namespace bloodtest;
+
+fn places_in(path: str, code: str) -> str {
+    let f = facts_of(path, Lang.of(path), std.bytes.of_str(code), false)
+    std.text.join([r[4..r.len()].clone() for r in f.refs if r.starts_with("!at ")], " ")
+}
+
+test "rust: a path is followed through joins, variables and functions" {
+    assert places_in("a/tests/t.rs", "fn t() { read_dir(Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"../..\").join(\"looks\")) }") == "c:/../../looks"
+    assert places_in("a/tests/t.rs", "fn top() -> PathBuf {\n    PathBuf::from(env!(\"CARGO_MANIFEST_DIR\")).join(\"../..\")\n}\nfn t() { let l = top().join(\"looks\"); read_dir(&l) }") == "c:/../../looks"
+    assert places_in("a/tests/t.rs", "const L: &str = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../../addons\");\nfn t() { read_dir(L) }") == "c:/../../addons"
+    assert places_in("a/tests/t.rs", "fn t() { let r = PathBuf::from(env!(\"CARGO_MANIFEST_DIR\")).parent().unwrap().to_path_buf(); read_dir(r.join(name)) }") == "c:/.."
+    // Where a program is started is not what the test lists; a temporary folder is nowhere.
+    assert places_in("a/tests/t.rs", "fn t() { let r = Path::new(env!(\"CARGO_MANIFEST_DIR\")); Command::new(\"x\").current_dir(r); read_dir(tmp) }") == ""
+    assert places_in("a/tests/t.rs", "fn t() { read_dir(\"/proc\"); read_dir(temp_dir()) }") == ""
+}
+
+test "javascript and python: the same from the file's own folder" {
+    assert places_in("a/t.test.ts", "const L = new URL('../../looks/', import.meta.url)\nreaddirSync(L)") == "f:SELF/../../../looks/"
+    assert places_in("a/t.test.ts", "const top = resolve(__dirname, '..', '..')\nreaddirSync(join(top, 'looks', name))") == "f:/../../looks"
+    assert places_in("a/t.test.ts", "readdirSync(dirname(fileURLToPath(import.meta.url)))") == "f:SELF/.."
+    assert places_in("a/t.test.ts", "const d = mkdtempSync(x)\nreaddirSync(d)") == ""
+    assert places_in("a/test_t.py", "ROOT = Path(__file__).resolve().parents[1]\nos.listdir(ROOT / \"docs\" / x)").contains(" f:SELF/../../docs")
+    assert !places_in("a/test_t.py", "ROOT = Path(__file__).resolve().parents[1]\nos.listdir(ROOT / \"docs\" / x)").contains(" f:SELF/../.. ")
+    assert places_in("a/test_t.py", "for p in tmp_path.glob(\"*\"): pass") == ""
+}
+
+test "blood: a folder that is not a temporary one can be any" {
+    assert places_in("a_tests.blood", "test \"a\" {\n    let d = TempDir.keep(x)\n    let (own, other) = (\"$${d}/own\", 1)\n    Fs.list(own)\n}") == ""
+    assert places_in("a_tests.blood", "test \"a\" { Fs.list(folder) }") == "?"
+}
+
+fn looks_repo(test_text: str, rules: str) -> Plan {
+    plan_of([
+        Src { path: "Cargo.toml", text: "[workspace]" },
+        Src { path: "a/Cargo.toml", text: "[package]\nname = \"a\"" },
+        Src { path: "a/src/lib.rs", text: "" },
+        Src { path: "a/tests/t.rs", text: test_text.clone() },
+        Src { path: "looks/one.md", text: "" },
+        Src { path: "looks/one.toml", text: "" },
+        Src { path: "docs/two.md", text: "" },
+        Src { path: "web/package.json", text: "{\"devDependencies\":{\"vitest\":\"1\"}}" },
+        Src { path: "web/a.test.ts", text: "" },
+        Src { path: "bloodtest.rules", text: rules.clone() },
+    ])
+}
+
+test "what a file says it reads takes the place of the guess" {
+    let lists = "fn t() { read_dir(PathBuf::from(env!(\"CARGO_MANIFEST_DIR\")).join(\"..\")) }"
+    assert texts(looks_repo(lists, ""), "a/tests/t.rs").contains("docs/two.md")
+    let told = texts(looks_repo("// bloodtest: reads ../../looks\n$lists", ""), "a/tests/t.rs")
+    assert told.contains("looks/one.md") && !told.contains("docs/two.md")
+    let none = looks_repo("// bloodtest: reads nothing\n$lists", "")
+    assert texts(none, "a/tests/t.rs") == "" && none.wrong.is_empty()
+    assert looks_repo("// bloodtest: reads ../../lok\n$lists", "").wrong == ["a/tests/t.rs says that it reads ../../lok, and there is no such file or folder"]
+    let ruled = texts(looks_repo(lists, "reads a/tests/t.rs -> looks/** web/**"), "a/tests/t.rs")
+    assert ruled.contains("looks/one.md") && !ruled.contains("docs/two.md")
+}
+
+test "a rule says whom data concerns" {
+    let p = looks_repo("", "data looks/** -> a/**")
+    let set = p.graph.index.get("rule: data looks/** -> a/**") ?? 0
+    assert p.graph.out[p.graph.index.get("a/tests/t.rs") ?? 0].contains(set) && !p.graph.out[p.graph.index.get("web/a.test.ts") ?? 0].contains(set)
+    let shared = p.graph.index.get(SHARED_DATA) ?? 0
+    assert !p.graph.out[shared].contains(p.graph.index.get("looks/one.toml") ?? 0) && p.idle.is_empty()
+}
+
+test "a script concerns who names it, with what it reads" {
+    let files: Vec<Src> = [
+        Src { path: "scripts/check", text: "#!/bin/sh\n# docs/no.md\nls crates/x docs/" },
+        Src { path: "scripts/other", text: "x" },
+        Src { path: "scripts/test_check.py", text: "S = Path(__file__).with_name(\"check\")\nrun(S)" },
+        Src { path: "scripts/test_more.py", text: "" },
+        Src { path: "pytest.ini", text: "" },
+        Src { path: "docs/yes.md", text: "" },
+    ]
+    let p = plan_of(files)
+    let shared = p.graph.out[p.graph.index.get(SHARED_DATA) ?? 0].clone()
+    assert !shared.contains(p.graph.index.get("scripts/check") ?? 0) && shared.contains(p.graph.index.get("scripts/other") ?? 0)
+    assert texts(p, "scripts/test_check.py").contains("docs/yes.md") && texts(p, "scripts/test_more.py") == ""
+}
+
+test "nix without its comments" {
+    assert std.text.from_utf8_lossy(strip_nix(std.bytes.of_str("{ # a\n  x = \"#b\"; /* c */ y = '' # d ''' $${z} ''; }"))) == "{ x = \"#b\"; y = '' # d ''' $${z} ''; }"
+}

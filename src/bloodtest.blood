@@ -117,7 +117,7 @@ fn follow_built(root: str, i: u64, path: str, deps: Set<str>, mut g: Graph) -> s
                 continue
             }
             let mark = spec.byte(0)
-            if mark == '%' || mark == '$' || mark == '<' || mark == '=' || mark == '&' { continue }
+            if mark == '%' || mark == '$' || mark == '<' || mark == '=' || mark == '&' || mark == '!' { continue }
             if !node_builtin(package_part(spec)) && !deps.contains(package_part(spec)) { lost = true }
         }
     }
@@ -205,6 +205,7 @@ fn look(place: Place, move local: Local) -> World needs { std.sys.Env, std.sys.F
     let man: Map<str, str> = Map.new()
     for n in nodes { if is_manifest(n.path) { man.insert(n.path.clone(), read_or_empty("$root/${n.path}")) } }
     let plan = plan_here(root, nodes, man)
+    if !plan.wrong.is_empty() { fail Failed { why: plan.wrong[0].clone() } }
     // Nothing taken apart, and as many lines as there are files of code: all of them came from there.
     let fresh = work.parsed == 0 && ordered(old) == [n.path.clone() for n in nodes if n.lang != .Data && n.lang != .Inert]
     World { place: place.clone(), root, prefix: place.prefix.clone(), fresh, mode, nodes, man, plan, local, work, base: .None, notes: [] }

@@ -459,7 +459,7 @@ fn py_facts(path: str, d: [u8], mut f: Facts) {
         let s = text(d[i + 1..e])
         if is_dotted(s) { f.refs.push(s) }
     }
-    if has(d, "import_module") || has(d, "__import__") || has(d, "pytest_plugins") || has(d, "iter_modules") || has(d, "runpy") { f.opaque = true }
+    if has(d, "import_module") || places(d, "__import__(").any({ p => at(d, p + 11) != '"' && at(d, p + 11) != '\'' }) || has(d, "pytest_plugins") || has(d, "iter_modules") || has(d, "run_module") { f.opaque = true }
 }
 
 fn upper(b: u8) -> bool { (b >= 'A' && b <= 'Z') || b == '_' || b >= 128 }
@@ -711,41 +711,6 @@ fn has_examples(d: [u8]) -> bool {
     false
 }
 
-/// What a file that lists folders can come to list: `!everything` when it climbs from its crate
-/// to no place that it names, `!crate` when it starts at its crate. Without either it lists what
-/// it made itself, or what a function of another file gives it: those are `=name`.
-/// The same for tests in JavaScript, whose package is what `!crate` stands for.
-fn js_folders(d: [u8], mut f: Facts) {
-    let dots = has(d, "show-toplevel")
-    for p in places(d, "..") {
-        let s = p
-        while s > 0 && (d[s - 1] == '.' || d[s - 1] == '/') { s -= 1 }
-        let e = p
-        while e < d.len() && (d[e] == '.' || d[e] == '/') { e += 1 }
-        if s > 0 && (d[s - 1] == '"' || d[s - 1] == '\'' || d[s - 1] == 96) && at(d, e) == d[s - 1] { dots = true }
-    }
-    if dots || places(d, "dirname(").len() > 1 { f.refs.push("!everything") } else if has(d, "__dirname") || has(d, "import.meta") || has(d, "process.cwd") || has(d, "\".\"") || has(d, "'.'") { f.refs.push("!crate") }
-}
-
-fn rust_folders(path: str, d: [u8], mut f: Facts) {
-    // A program that lists folders has those of its user in mind, and no path of its source.
-    let tests = path.contains("test") || has(d, "#[test]") || has(d, "cfg(test)")
-    let anchored = has(d, "CARGO_MANIFEST_DIR") || tests && has(d, "current_dir()") || has(d, "file!()") || has(d, "CARGO_WORKSPACE_DIR")
-    let climbs = has(d, ".parent()") || has(d, ".ancestors()") || has(d, "\"..\"") || has(d, "\"../\"") || has(d, "../..\"") || has(d, "../../\"")
-    if anchored && climbs {
-        // The functions that have it.
-        let last = ""
-        for t in cs_words(d) {
-            if t.word == "fn" { last = word_from(d, t.to) }
-            if t.word == "CARGO_MANIFEST_DIR" || t.word == "current_dir" || t.word == "file" && at(d, t.to) == '!' { f.defs.push(last.clone()) }
-        }
-    }
-    if !f.walks { return }
-    if anchored { f.refs.push(if climbs { "!everything" } else { "!crate" }) } else if tests {
-        for t in cs_words(d) { if at(d, t.to) == '(' { f.refs.push("=${t.word}") } }
-    }
-}
-
 fn lean_facts(d: [u8], mut f: Facts) {
     for l in text(d).lines() {
         let w = std.text.split_whitespace(l)
@@ -823,17 +788,32 @@ fn lists_outside(d: [u8], p: u64) -> bool {
     (q == '"' || q == '\'') && at(d, i + 1) == '/' && at(d, i + 2) != '"' && at(d, i + 2) != '\''
 }
 
+/// The calls that list folders.
+fn listers(lang: Lang) -> Vec<str> {
+    match lang {
+        .Ts => ["readdir", "globSync", "glob(", "opendir"],
+        .Py => ["os.walk", "listdir", "scandir", "iterdir", "glob("],
+        .Cs => ["Directory.Get", "Directory.Enumerate"],
+        .Go => ["WalkDir", "filepath.Walk", "ReadDir", "filepath.Glob", "ParseDir", "packages.Load"],
+        .Rust => ["read_dir", "WalkDir", "glob("],
+        .Blood => ["Fs.list"],
+        .Lean => ["readDir"],
+        .Tla | .Data | .Inert => [],
+    }
+}
+
 /// Strings that can be the path of a file, and the calls that open files or list folders.
-fn path_facts(lang: Lang, d: [u8], mut f: Facts) {
-    let (opens, lists): (Vec<str>, Vec<str>) = match lang {
-        .Ts => (["readFile", "createReadStream", "openSync"], ["readdir", "globSync", "glob(", "opendir"]),
-        .Py => (["open(", "Path(", "read_text", "read_bytes"], ["os.walk", "listdir", "scandir", "iterdir", "glob("]),
-        .Cs => (["File.Read", "File.Open", "StreamReader"], ["Directory.Get", "Directory.Enumerate"]),
-        .Go => (["ReadFile", "os.Open", "DirFS", "ParseDir", "ParseFile", "packages.Load"], ["WalkDir", "filepath.Walk", "ReadDir", "filepath.Glob", "ParseDir", "packages.Load"]),
-        .Rust => (["read_to_string", "fs::read(", "File::open", "include_dir!"], ["read_dir", "WalkDir", "glob("]),
-        .Blood => (["Fs.read", "Fs.open"], ["Fs.list"]),
-        .Lean => (["include_str", "readFile"], ["readDir"]),
-        .Tla | .Data | .Inert => ([], []),
+fn path_facts(lang: Lang, d: [u8], for_test: bool, mut f: Facts) {
+    let lists = listers(lang)
+    let opens: Vec<str> = match lang {
+        .Ts => ["readFile", "createReadStream", "openSync"],
+        .Py => ["open(", "Path(", "read_text", "read_bytes"],
+        .Cs => ["File.Read", "File.Open", "StreamReader"],
+        .Go => ["ReadFile", "os.Open", "DirFS", "ParseDir", "ParseFile", "packages.Load"],
+        .Rust => ["read_to_string", "fs::read(", "File::open", "include_dir!"],
+        .Blood => ["Fs.read", "Fs.open"],
+        .Lean => ["include_str", "readFile"],
+        .Tla | .Data | .Inert => [],
     }
     f.walks = lists.any { w => places(d, w).any { p => !lists_outside(d, p + w.len()) } }
     // Who hands on what it lists, to a server or another program, as good as reads it.
@@ -850,10 +830,21 @@ fn path_facts(lang: Lang, d: [u8], mut f: Facts) {
             if c == '.' && (is_word(d[e - 1]) || is_word(at(d, e + 1)) && e > i + 1) { dot = true } else if c == '.' {} else if c == '/' { dot = false } else if !is_word(c) && c != '-' && c != '@' && c != '+' { break }
             e += 1
         }
+        if f.reads && e > i + 1 && at(d, e) != q && (at(d, e) == '$' || at(d, e) == '{') {
+            // Of `../looks/{name}` it is the folder.
+            let s = text(d[i + 1..e])
+            if s.contains("/") && !s.starts_with("/") {
+                let cut = std.text.rfind(s, "/") ?? 0
+                let folder = s[0..cut].clone()
+                if folder.replace(".", "").replace("/", "") != "" { f.refs.push("%${folder}") }
+            }
+            continue
+        }
         if at(d, e) != q || e == i + 1 { continue }
         // Without a dot it can only be a folder, which matters to who opens files.
-        if !dot && !f.reads { continue }
         let s = text(d[i + 1..e])
+        // Or, for a test, a script.
+        if !dot && !f.reads && !(for_test && s.contains("/") && is_script(s)) { continue }
         // An import of JavaScript is linked as code already.
         if lang == .Ts && (f.refs.contains(s) || s.starts_with(".") && !f.reads) { continue }
         f.refs.push("%$s")
@@ -1022,9 +1013,13 @@ fn facts_in(path: str, lang: Lang, all: [u8], auto: bool) -> Facts {
         // What stands in `#[cfg(test)]` matters to the crate's own tests and not to its users: `?`.
         let (code, tests) = parted(without_docs(all))
         let f = facts_from(path, lang, code, auto)
+        reach_facts(lang, code, listers(lang), mut f)
+        tidy(mut f.refs)
         if tests.len() > 0 {
             f.refs.push("?#${hash_of(tests)}")
             let t = facts_from(path, lang, tests, auto)
+            // They use the constants of the rest.
+            reach_facts(lang, without_docs(all), listers(lang), mut t)
             for r in t.refs { if !f.refs.contains(r) { f.refs.push("?$r") } }
             if t.walks { f.refs.push("?walks") }
             f.defs.append_cloned(t.defs)
@@ -1032,6 +1027,7 @@ fn facts_in(path: str, lang: Lang, all: [u8], auto: bool) -> Facts {
             f.opaque = f.opaque || t.opaque
         }
         tidy(mut f.refs)
+        tidy(mut f.defs)
         if has(all, "```") && has_examples(all) {
             f.refs.push("!docs")
             f.tests = true
@@ -1060,14 +1056,14 @@ fn facts_from(path: str, lang: Lang, code: [u8], auto: bool) -> Facts {
     }
     if lang != .Data && lang != .Inert {
         named_files(code, mut f.refs)
-        path_facts(lang, code, mut f)
+        path_facts(lang, code, test_name(path, lang) || has_part(path, "tests"), mut f)
         if style_exts().any({ x => has(code, "$x\"") || has(code, "$x'") || has(code, "$x`") || has(code, "$x?") }) { f.refs.push("@styles") }
         let low = std.text.ascii_lower_str(text(code))
         let stores: Vec<str> = ["sql", "postgres", "pgx", "database", "gorm", "dbcontext", "sequelize", "prisma", "insert into"]
         if stores.any({ x => low.contains(x) }) { f.refs.push("@database") }
         env_facts(code, mut f)
-        if lang == .Ts { js_folders(code, mut f) }
-        if lang == .Rust { rust_folders(path, code, mut f) }
+        // Of Rust its tests and the rest are looked at apart.
+        if lang != .Rust { reach_facts(lang, code, listers(lang), mut f) }
     }
     tidy(mut f.refs)
     tidy(mut f.defs)

@@ -680,6 +680,50 @@ pub fn model_config(path: str, d: [u8]) -> bool {
     path.ends_with(".cfg") && base_name(path) != "setup.cfg" && (has(d, "SPECIFICATION") || has(d, "INIT") || has(d, "INVARIANT") || has(d, "CONSTANT"))
 }
 
+/// Nix without its comments. Its strings can have `#` in them, and end at one kind of quote or at two of the other.
+pub fn strip_nix(d: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(d.len())
+    let i: u64 = 0
+    let gap = false
+    while i < d.len() {
+        let s = i
+        if d[i] == '#' {
+            i = std.bytes.find_byte(d, i, d.len(), '\n')
+            continue
+        }
+        if d[i] == '/' && at(d, i + 1) == '*' {
+            i = std.num.min(std.bytes.find(d, i + 2, d.len(), "*/") + 2, d.len())
+            continue
+        }
+        if d[i] == ' ' || d[i] == '\n' || d[i] == '\t' || d[i] == '\r' {
+            gap = true
+            i += 1
+            continue
+        }
+        if gap { out.push_byte(' ') }
+        gap = false
+        if d[i] == '"' {
+            i += 1
+            while i < d.len() && d[i] != '"' { i += if d[i] == '\\' { 2 } else { 1 } }
+            i += 1
+        } else if d[i] == '\'' && at(d, i + 1) == '\'' {
+            i += 2
+            // ''' and ''$ and ''\ do not end it.
+            while i < d.len() {
+                if d[i] == '\'' && at(d, i + 1) == '\'' {
+                    let c = at(d, i + 2)
+                    if c != '\'' && c != '$' && c != '\\' { break }
+                    i += 1
+                }
+                i += 1
+            }
+            i += 2
+        } else { i += 1 }
+        out.push_bytes(d[s..std.num.min(i, d.len())])
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
 pub fn strip(path: str, lang: Lang, d: [u8]) -> Code {
     if lang == .Lean || lang == .Tla || model_config(path, d) {
         if strip_columns(if lang == .Lean { Lang.Lean } else { Lang.Tla }, d) is .Some(text) { return Code { text: text.clone(), exact: true } }

@@ -10,7 +10,7 @@ fn refs(path: str, s: str) -> str { std.text.join(facts(path, s).refs, " ") }
 
 test "javascript names its imports" {
     assert refs("a.ts", "import a from './a'\nimport 'b'\nexport * from \"../c\"\nconst d = require('d')\nvi.mock('./e')\n// from './no'\n") == "../c ./a ./e b d"
-    assert refs("a.ts", "new Worker(new URL('./w.ts', import.meta.url))") == "!crate ~./w.ts"
+    assert refs("a.ts", "new Worker(new URL('./w.ts', import.meta.url))") == "~./w.ts"
     assert refs("a.tsx", "<p>don't</p>; const x = lazy(() => import('./x'))").contains("./x")
     assert std.text.join([r.clone() for r in refs("vitest.config.ts", "export default { setupFiles: ['test/setup.ts'] }").split(" ") if !r.starts_with("?")], " ") == "%test/setup.ts ~./test/setup.ts"
 }

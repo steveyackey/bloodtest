@@ -1,0 +1,478 @@
+namespace bloodtest;
+
+// Which folders of the repository a file can come to list. A path starts at an anchor, such as
+// CARGO_MANIFEST_DIR or __dirname, and is followed through what is joined to it, through variables
+// and through functions. What starts elsewhere, in a temporary folder or in /proc, is not here.
+//
+// A place is written as its start and a path from there: `c:../../looks`. The starts are `c`, the
+// folder of the crate or package, `f`, the file's own, `r`, the root, `w`, where a test is started,
+// and `=name`, what a function of another file gives. `?` is a place that cannot be told.
+
+/// The comment by which a file says what it reads: `// bloodtest: reads ../looks`.
+const SAYS: str = "bloodtest: reads "
+
+/// What the file says that it reads, if it does. `nothing` is an answer too.
+pub fn said_reads(d: [u8]) -> Option<Vec<str>> {
+    let all: Vec<str> = []
+    let any = false
+    for p in places(d, SAYS) {
+        let s = p
+        while s > 0 && d[s - 1] != '\n' { s -= 1 }
+        let head = text(d[s..p]).trim().clone()
+        let marks: Vec<str> = ["//", "///", "//!", "#", "--", "/*", "*", "(*", "\\*", ";"]
+        if !marks.contains(head) { continue }
+        any = true
+        let e = std.bytes.find_byte(d, p, d.len(), '\n')
+        for w in std.text.split_whitespace(text(d[p + SAYS.len()..e])) {
+            if w == "*/" || w == "*)" { break }
+            if w != "nothing" { all.push(w.clone()) }
+        }
+    }
+    if any { .Some(all) } else { .None }
+}
+
+struct Lit { said: str, end: u64, whole: bool }
+
+/// The string that starts at `i`, up to what is put into it.
+fn literal(d: [u8], from: u64) -> Option<Lit> {
+    let i = from
+    if (at(d, i) == 'f' || at(d, i) == 'r' || at(d, i) == 'b') && (at(d, i + 1) == '"' || at(d, i + 1) == '\'') { i += 1 }
+    let q = at(d, i)
+    if q != '"' && q != '\'' && q != 96 { return .None }
+    let e = i + 1
+    let hole = d.len()
+    while e < d.len() && d[e] != q {
+        if d[e] == '\\' { e += 1 } else if (d[e] == '{' || d[e] == '*' || d[e] == '$') && hole == d.len() { hole = e }
+        e += 1
+    }
+    if e >= d.len() { return .None }
+    if hole == d.len() { return .Some(Lit { said: text(d[i + 1..e]), end: e + 1, whole: true }) }
+    // Whole parts only: of ../looks/a{n} it is ../looks.
+    while hole > i + 1 && d[hole - 1] != '/' { hole -= 1 }
+    .Some(Lit { said: text(d[i + 1..hole]), end: e + 1, whole: false })
+}
+
+/// Behind the bracket that closes the one at `i`.
+fn closed(d: [u8], from: u64) -> u64 {
+    let depth: u64 = 0
+    let i = from
+    while i < d.len() {
+        let c = d[i]
+        if c == '"' || c == 96 || (c == '\'' && at(d, i + 2) != '\'') {
+            if literal(d, i) is .Some(l) { if c != '\'' || !l.said.contains("\n") {
+                i = l.end
+                continue
+            } }
+        }
+        if c == '(' || c == '[' || c == '{' { depth += 1 }
+        if c == ')' || c == ']' || c == '}' {
+            if depth <= 1 { return i + 1 }
+            depth -= 1
+        }
+        i += 1
+    }
+    d.len()
+}
+
+fn one_of(all: [str], s: str) -> bool { all.any { x => x == s } }
+
+fn back_space(d: [u8], from: u64) -> u64 {
+    let i = from
+    while i > 0 && (d[i - 1] == ' ' || d[i - 1] == '\n' || d[i - 1] == '\t' || d[i - 1] == '\r' || d[i - 1] == '&' || d[i - 1] == '*') { i -= 1 }
+    i
+}
+
+/// Where the name of a function starts that ends at `end`, with all before its dots.
+fn name_start(d: [u8], end: u64) -> u64 {
+    let s = end
+    while s > 0 && (is_word(d[s - 1]) || d[s - 1] == '.' || d[s - 1] == ':' || d[s - 1] == '!') { s -= 1 }
+    s
+}
+
+/// A path under way: how far it is read, where that leads, and whether all of it could be told.
+struct Way { from: u64, to: u64, path: str, open: bool, lost: bool }
+
+const KEEPS: [str; 20] = ["unwrap", "expect", "canonicalize", "to_path_buf", "to_owned", "clone", "into", "display", "to_str", "to_string", "to_string_lossy", "into_owned", "as_path", "as_os_str", "as_ref", "resolve", "absolute", "toString", "href", "pathname"]
+
+const WRAPS: [str; 34] = ["Path::new", "std::path::Path::new", "PathBuf::from", "std::path::PathBuf::from", "path::PathBuf::from", "path::Path::new", "env!", "option_env!", "var", "env::var", "std::env::var", "var_os", "env::var_os", "std::env::var_os", "fs::canonicalize", "std::fs::canonicalize", "Path", "pathlib.Path", "str", "abspath", "os.path.abspath", "realpath", "os.path.realpath", "fileURLToPath", "url.fileURLToPath", "realpathSync", "fs.realpathSync", "String", "normalize", "path.normalize", "Some", "Ok", "", "os.fspath"]
+
+const JOINS: [str; 9] = ["join", "resolve", "path.join", "path.resolve", "os.path.join", "concat!", "Path", "pathlib.Path", "posix.join"]
+
+const UPS: [str; 4] = ["dirname", "path.dirname", "os.path.dirname", "posix.dirname"]
+
+/// What is called on the path or put behind it.
+fn Way.onward(mut w: Way, lang: Lang, d: [u8]) {
+    while w.open {
+        let i = skip_space(d, w.to)
+        if at(d, i) == '?' {
+            w.to = i + 1
+            continue
+        }
+        if (at(d, i) == '/' && lang == .Py) || (at(d, i) == '+' && lang == .Ts) {
+            if literal(d, skip_space(d, i + 1)) is .Some(l) {
+                w.path.push(if lang == .Py { "/${l.said}" } else { l.said })
+                w.to = l.end
+                w.open = l.whole
+            } else { w.open = false }
+            continue
+        }
+        if at(d, i) != '.' || !is_word(at(d, i + 1)) { return }
+        let name = word_from(d, i + 1)
+        let e = i + 1 + name.len()
+        let args = at(d, e) == '('
+        if name == "parent" {
+            w.path.push("/..")
+            w.to = if args { closed(d, e) } else { e }
+        } else if name == "parents" && at(d, e) == '[' {
+            let n = std.num.parse_u64(word_from(d, e + 1)) ?? 20
+            if n > 9 { w.lost = true }
+            for _ in 0..std.num.min(n, 9) + 1 { w.path.push("/..") }
+            w.to = closed(d, e)
+        } else if name == "ancestors" && d[e..d.len()].starts_with("().nth(") {
+            let n = std.num.parse_u64(word_from(d, e + 7)) ?? 20
+            if n > 9 { w.lost = true }
+            for _ in 0..std.num.min(n, 9) { w.path.push("/..") }
+            w.to = closed(d, e + 6)
+        } else if (name == "join" || name == "joinpath" || name == "with_name" || name == "with_file_name") && args {
+            if name.starts_with("with") { w.path.push("/..") }
+            w.to = e + 1
+            w.arguments(d, false)
+        } else if KEEPS.any({ k => k == name }) {
+            w.to = if args { closed(d, e) } else { e }
+        } else {
+            if name == "ancestors" || name == "and_then" || name == "parents" { w.lost = true }
+            return
+        }
+    }
+}
+
+/// Strings between commas up to the closing bracket, all of which are joined.
+fn Way.arguments(mut w: Way, d: [u8], glue: bool) {
+    loop {
+        let i = skip_space(d, w.to)
+        if at(d, i) == ',' {
+            w.to = i + 1
+            continue
+        }
+        if at(d, i) == ')' || i >= d.len() {
+            w.to = i + 1
+            return
+        }
+        if at(d, i) == '&' { i += 1 }
+        let l = literal(d, i)
+        if l is .Some(x) {
+            w.path.push(if glue { x.said } else { "/${x.said}" })
+            w.to = x.end
+            let next = at(d, skip_space(d, w.to))
+            if x.whole && (next == ',' || next == ')') { continue }
+        }
+        w.open = false
+        return
+    }
+}
+
+/// What the path so far is given to. False if that is none of the functions that hand it on.
+fn Way.outward(mut w: Way, d: [u8]) -> bool {
+    let b = back_space(d, w.from)
+    if b == 0 { return false }
+    let next = skip_space(d, w.to)
+    if d[b - 1] == '(' {
+        let s = name_start(d, b - 1)
+        let name = text(d[s..b - 1])
+        // A call of a method gives what it likes.
+        if name.starts_with(".") { return false }
+        if at(d, next) == ',' && JOINS.any({ k => k == name }) {
+            w.from = s
+            w.to = next
+            w.arguments(d, name == "concat!")
+            return true
+        }
+        if at(d, next) == ',' && at(d, skip_space(d, next + 1)) == ')' { next = skip_space(d, next + 1) }
+        if at(d, next) != ')' { return false }
+        if UPS.any({ k => k == name }) { w.path.push("/..") } else if !WRAPS.any({ k => k == name }) && !JOINS.any({ k => k == name }) { return false }
+        w.from = s
+        w.to = next + 1
+        return true
+    }
+    // new URL("../x", HERE) and format!("{}/x", HERE)
+    if d[b - 1] == ',' && at(d, next) == ')' {
+        let q = back_space(d, b - 1)
+        if q == 0 { return false }
+        let s = q - 1
+        while s > 0 && d[s - 1] != d[q - 1] { s -= 1 }
+        if s == 0 { return false }
+        let l = literal(d, s - 1) ?? return false
+        let o = back_space(d, s - 1)
+        if o == 0 || d[o - 1] != '(' { return false }
+        let n = name_start(d, o - 1)
+        let name = text(d[n..o - 1])
+        if name == "URL" {
+            w.path.push(if w.path.ends_with("/") { l.said } else { "/../${l.said}" })
+        } else if name == "format!" && text(d[s..q - 1]).starts_with("{}") {
+            let rest = text(d[s + 2..q - 1])
+            let cut = rest.find("{") ?? rest.len()
+            if cut < rest.len() {
+                cut = std.text.rfind(rest[0..cut], "/") ?? 0
+                w.open = false
+            }
+            w.path.push(rest[0..cut])
+        } else { return false }
+        if name == "URL" { w.open = l.whole }
+        w.from = n
+        w.to = next + 1
+        return true
+    }
+    false
+}
+
+/// The name that the path is given, and how far that holds. For a function `called`.
+struct Bound { name: str, from: u64, to: u64, called: bool, shared: bool }
+
+/// The function whose body has this place, as far as one is above it.
+fn function_above(lang: Lang, d: [u8], p: u64) -> str {
+    let mark = if lang == .Py { "def " } else if lang == .Ts { "function " } else { "fn " }
+    let best = ""
+    for f in places(d[0..p], mark) { if f == 0 || !is_word(d[f - 1]) { best = word_from(d, f + mark.len()) } }
+    best
+}
+
+fn bound(lang: Lang, d: [u8], w: Way) -> Option<Bound> {
+    let b = back_space(d, w.from)
+    if b == 0 { return .None }
+    let next = at(d, skip_space(d, w.to))
+    let ends = next == ';' || next == '}' || next == 0 || at(d, w.to) == '\n' || at(d, w.to) == '\r'
+    if !ends { return .None }
+    let result = Bound { name: function_above(lang, d, b), from: 0, to: d.len(), called: true, shared: true }
+    if b >= 6 && word_at(d, b - 6, "return") { return if result.name.is_empty() { .None } else { .Some(result) } }
+    if lang == .Rust && next == '}' && (d[b - 1] == '{' || d[b - 1] == ';' || d[b - 1] == '}') {
+        // The last word of a function, and not of some block in it.
+        let after = at(d, skip_space(d, skip_space(d, w.to) + 1))
+        if result.name.is_empty() || after == ';' || after == '.' || after == ')' || after == ',' || after == '?' || after == 'e' { return .None }
+        return .Some(result)
+    }
+    let q = b - 1
+    let called = false
+    if d[q] == '>' && q > 0 && d[q - 1] == '=' {
+        let h = back_space(d, q - 1)
+        if h < 2 || d[h - 1] != ')' || d[h - 2] != '(' { return .None }
+        q = back_space(d, h - 2)
+        if q == 0 { return .None }
+        q -= 1
+        called = true
+    }
+    if d[q] != '=' || q == 0 || d[q - 1] == '=' || d[q - 1] == '!' { return .None }
+    let s = q
+    while s > 0 && d[s - 1] != ';' && d[s - 1] != '\n' && d[s - 1] != '{' && d[s - 1] != '}' && d[s - 1] != '(' && d[s - 1] != ',' { s -= 1 }
+    let head = text(d[s..q])
+    let shared = head.contains("export ") || head.contains("pub") || (lang == .Py && s < q && d[s] != ' ' && d[s] != '\t')
+    let name = ""
+    for t in cs_words(d[s..q]) {
+        let skip: [str; 11] = ["let", "mut", "const", "static", "var", "export", "pub", "crate", "super", "self", "this"]
+        if skip.any({ k => k == t.word }) { continue }
+        name = t.word.clone()
+        break
+    }
+    if name.is_empty() { return .None }
+    // To the end of the block that it is in.
+    let to = d.len()
+    let field = head.contains("self.") || head.contains("this.")
+    if lang == .Py && !field && !shared {
+        let deep: u64 = 0
+        while at(d, s + deep) == ' ' || at(d, s + deep) == '\t' { deep += 1 }
+        let l = std.bytes.find_byte(d, w.to, d.len(), '\n')
+        while l < d.len() {
+            let k = l + 1
+            while at(d, k) == ' ' || at(d, k) == '\t' { k += 1 }
+            if k < d.len() && d[k] != '\n' && d[k] != '\r' && k - l - 1 < deep {
+                to = l
+                break
+            }
+            l = std.bytes.find_byte(d, l + 1, d.len(), '\n')
+        }
+    } else if lang != .Py && !field {
+        let depth: u64 = 0
+        let i = w.to
+        while i < d.len() {
+            if d[i] == '"' || d[i] == 96 { if literal(d, i) is .Some(l) {
+                i = l.end
+                continue
+            } }
+            if d[i] == '{' { depth += 1 }
+            if d[i] == '}' {
+                if depth == 0 {
+                    to = i
+                    break
+                }
+                depth -= 1
+            }
+            i += 1
+        }
+    }
+    // A constant can stand below its use.
+    let top = lang != .Py && to == d.len()
+    .Some(Bound { name, from: if field || top { 0 } else { w.to }, to, called, shared })
+}
+
+/// All places that the path which starts between `from` and `to` can come to.
+fn follow(lang: Lang, d: [u8], from: u64, to: u64, path: str, deep: u64, mut out: Vec<str>, mut given: Vec<str>) {
+    let w = Way { from, to, path: path.clone(), open: true, lost: false }
+    // Put into a string: "{root}/x"
+    if from > 0 && d[from - 1] == '{' && at(d, to) == '}' {
+        let e = to + 1
+        while e < d.len() && (is_word(d[e]) || d[e] == '/' || d[e] == '.' || d[e] == '-') { e += 1 }
+        if at(d, e) != '"' && at(d, e) != 96 && at(d, e) != '\'' { while e > to + 1 && d[e - 1] != '/' { e -= 1 } }
+        out.push("$path${text(d[to + 1..e])}")
+        return
+    }
+    loop {
+        w.onward(lang, d)
+        if w.lost {
+            out.push("?")
+            return
+        }
+        if !w.open || !w.outward(d) { break }
+    }
+    let b = back_space(d, w.from)
+    // Where another program is started is not what this one lists.
+    let head = text(d[(if b > 14 { b - 14 } else { 0 })..b]).clone()
+    if head.ends_with("current_dir(") || head.ends_with("cwd=") || head.ends_with("\"-C\",") || head.ends_with("cwd:") || head.ends_with("cwd: ") { return }
+    if !w.open {
+        out.push(w.path.clone())
+        return
+    }
+    let k = bound(lang, d, w)
+    if k is .Some(n) {
+        if deep > 6 {
+            out.push(w.path.clone())
+            return
+        }
+        if n.shared { given.push("${n.name}\t${w.path}") }
+        let used = false
+        for p in places(d[0..n.to], n.name) {
+            if p < n.from || (p >= w.from && p < w.to) || !word_at(d, p, n.name) { continue }
+            let e = p + n.name.len()
+            let before = word_before(d, p)
+            if one_of(["fn", "def", "function", "let", "mut", "const", "static", "import", "use"], before) && at(d, p - 1) == ' ' { continue }
+            let next = skip_space(d, e)
+            if at(d, next) == ':' && at(d, next + 1) != ':' { continue }
+            if at(d, next) == '=' && at(d, next + 1) != '=' { continue }
+            if n.called {
+                if at(d, e) != '(' { continue }
+                e = closed(d, e)
+            } else if p > 0 && d[p - 1] == '.' && before != "" && n.from > 0 { continue }
+            let s = if n.called { name_start(d, p) } else if p > 0 && d[p - 1] == '.' { name_start(d, p) } else { p }
+            used = true
+            follow(lang, d, s, e, w.path, deep + 1, mut out, mut given)
+        }
+        if used || n.shared { return }
+    }
+    out.push(w.path.clone())
+}
+
+/// Whether a string can be a path from where a test is started, and says more than to go up.
+fn path_like(s: str) -> bool {
+    let named = false
+    for c in std.bytes.of_str(s) {
+        if !is_word(c) && c != '/' && c != '.' && c != '-' { return false }
+        if is_word(c) { named = true }
+    }
+    named && !s.starts_with("/") && !s.starts_with("-")
+}
+
+fn anchors(lang: Lang) -> Vec<(str, str)> {
+    match lang {
+        .Rust => [("\"CARGO_MANIFEST_DIR\"", "c:"), ("std::env::current_dir()", "c:"), ("env::current_dir()", "c:"), ("file!()", "?"), ("\"CARGO_WORKSPACE_DIR\"", "?")],
+        .Ts => [("__dirname", "f:"), ("import.meta.dirname", "f:"), ("import.meta.url", "f:SELF"), ("import.meta.filename", "f:SELF"), ("__filename", "f:SELF"), ("process.cwd()", "c:"), ("\"--show-toplevel\"", "?"), ("'--show-toplevel'", "?")],
+        .Py => [("__file__", "f:SELF"), ("os.getcwd()", "r:"), ("Path.cwd()", "r:"), ("\"--show-toplevel\"", "?"), ("'--show-toplevel'", "?")],
+        _ => [],
+    }
+}
+
+/// `!at PLACE` in the facts for all places that the file can come to, and in its names
+/// `function PLACE` for those that others can ask it for.
+fn reach_facts(lang: Lang, d: [u8], lists: Vec<str>, mut f: Facts) {
+    let out: Vec<str> = []
+    for a in anchors(lang) {
+        for p in places(d, a.0) {
+            if (p > 0 && is_word(d[p - 1]) && is_word(a.0.byte(0))) || is_word(at(d, p + a.0.len())) { continue }
+            // Of std::env::current_dir() once only.
+            if p > 1 && d[p - 1] == ':' && a.0.starts_with("env::") { continue }
+            let mine: Vec<str> = []
+            let given: Vec<str> = []
+            if a.1 == "?" { mine.push("?") } else { follow(lang, d, p, p + a.0.len(), a.1, 0, mut mine, mut given) }
+            if lang == .Rust {
+                for g in given { f.defs.push(g.clone()) }
+                // What its function does with it can come back in some other way.
+                let name = function_above(lang, d, p)
+                if !given.any({ g => g.split("\t")[0] == name }) { for m in mine { if !name.is_empty() { f.defs.push("$name\t\t$m") } } }
+            } else { for g in given { out.push(">${g.split("\t")[1]}") } }
+            out.append_cloned(mine)
+        }
+    }
+    if lang == .Py && f.reads {
+        // A folder from where the tests are started.
+        for before in ["= ", "=", "Path("] {
+            for p in places(d, before) {
+                let s = p + before.len()
+                // Not of ==, != and the like.
+                if p > 0 && before != "Path(" && !is_word(d[p - 1]) && d[p - 1] != ' ' { continue }
+                let l = literal(d, s) ?? continue
+                if !path_like(l.said) { continue }
+                let mine: Vec<str> = []
+                let given: Vec<str> = []
+                follow(lang, d, s, l.end, "w:${l.said}", 0, mut mine, mut given)
+                out.append_cloned(mine)
+                for g in given { out.push(g.split("\t")[1].clone()) }
+            }
+        }
+    }
+    if f.walks {
+        for w in lists {
+            for p in places(d, w) {
+                // Of a path it is in that path.
+                if lang == .Py && w == "glob(" && p > 0 && (is_word(d[p - 1]) || d[p - 1] == '.') && !d[0..p].ends_with("glob.") { continue }
+                let i = p + w.len()
+                while i < d.len() && is_word(d[i]) { i += 1 }
+                if at(d, i) == '(' { i += 1 }
+                if at(d, skip_space(d, i)) == '&' { i = skip_space(d, i) + 1 }
+                if literal(d, skip_space(d, i)) is .Some(l) { if !l.said.starts_with("/") { out.push("w:${l.said}") } } else if lang == .Blood && !temporary(d, i, 0) { out.push("?") }
+            }
+        }
+        if lang == .Rust {
+            for t in cs_words(d) {
+                if at(d, t.to) != '(' || word_before(d, t.from) == "fn" { continue }
+                if at(d, t.to + 1) != ')' {
+                    f.refs.push("=${t.word}:")
+                    continue
+                }
+                let mine: Vec<str> = []
+                let given: Vec<str> = []
+                follow(lang, d, name_start(d, t.from), t.to + 2, "=${t.word}:", 0, mut mine, mut given)
+                for m in mine { f.refs.push(m.clone()) }
+                for g in given { f.refs.push(g.split("\t")[1].clone()) }
+            }
+        }
+    }
+    for o in out { if f.reads || f.tests || o.starts_with(">") { f.refs.push("!at $o") } }
+}
+
+/// Whether what stands at `i` comes from a temporary folder, by the names it is made of.
+fn temporary(d: [u8], from: u64, deep: u64) -> bool {
+    let e = from
+    while e < d.len() && d[e] != '\n' && (deep > 0 || d[e] != ')' && d[e] != ',' && d[e] != '(') { e += 1 }
+    let line = text(d[from..e])
+    if line.contains("TempDir") || line.contains("..") { return line.contains("TempDir") }
+    if deep > 4 { return false }
+    for t in cs_words(d[from..e]) {
+        for p in places(d[0..from], t.word) {
+            if !word_at(d, p, t.word) { continue }
+            let b = p
+            while b > 0 && d[b - 1] != '\n' { b -= 1 }
+            let l = std.bytes.find_byte(d, p, d.len(), '\n')
+            let s = std.bytes.find(d, p, l, " = ") + 3
+            if !text(d[b..p]).contains("let ") || s >= l { continue }
+            if text(d[s..l]).contains("TempDir") || temporary(d, s, deep + 1) { return true }
+        }
+    }
+    false
+}

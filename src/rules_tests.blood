@@ -5,7 +5,7 @@ fn why(text: str) -> str { try { "${parse_rules(text)?.len()}" } catch { Failed 
 test "rules are read, or say what is wrong with them" {
     let r = parse_rules("# ours\n\ncall web/** useApi('{path}')  -> GET /api/{path}\nroute api/**  [ApiRoute(\"{path}\")] -> /api/{path}\nlink web/a/** -> api/A/**") ?? []
     assert r.len() == 3 && r[0].find == "useApi('{path}')" && r[0].method == "GET" && r[1].method == "*" && r[2].to == "api/A/**"
-    assert why("lnk a -> b") == "bloodtest.rules:1: a rule starts with link, call or route"
+    assert why("lnk a -> b") == "bloodtest.rules:1: a rule starts with link, call, route, reads or data"
     assert why("\nlink a b") == "bloodtest.rules:2: there is no -> in it"
     assert why("link a -> b c").contains("link takes") && why("call a -> /x").contains("look for") && why("call a f(x) -> x").contains("GET /todos")
     assert why("call a {x}() -> /x").contains("cannot start") && why("call a f() -> {method} /x").contains("{method}")

@@ -30,7 +30,7 @@ pub fn Local.new() -> Local { Local { seen: Map.new(), ran: Map.new(), passes: M
 
 /// To be raised with every change to what strip.blood or facts.blood write: an older graph is then
 /// read anew instead of believed.
-pub const GRAPH_HEAD: str = "bloodtest graph 30"
+pub const GRAPH_HEAD: str = "bloodtest graph 31"
 pub const GRAPH_FILE: str = "bloodtest.graph"
 const LOCAL_HEAD: str = "bloodtest local 1"
 
@@ -200,6 +200,10 @@ pub fn node_of(path: str, data: Vec<u8>, mode: Mode) -> Node {
     if lang == .Data || lang == .Inert { return Node { path: path.clone(), lang, code: raw.clone(), raw, facts: Facts.none() } }
     let code = strip(path, lang, data)
     let facts = facts_of(path, lang, code.text, mode.auto)
+    if said_reads(data) is .Some(said) {
+        if said.is_empty() { facts.refs.push("!reads ") }
+        for s in said { facts.refs.push("!reads $s") }
+    }
     facts.web.append_cloned(web_facts(path, lang, code.text, data, facts.tests, mode.rules))
     Node { path: path.clone(), lang, raw, code: hash_of(seen_code(lang, code.text)), facts }
 }
