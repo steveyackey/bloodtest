@@ -12,6 +12,7 @@ bloodtest run --all          # everything
 bloodtest web/ api/          # only below these
 bloodtest run --since main   # for CI: pass over what is as it was where the branch left main
 bloodtest --e2e              # browser tests too, which are otherwise only listed
+bloodtest --e2e --pick       # of those, only the ones whose requests lead to a change
 bloodtest --only unit        # or integration, e2e, proof; several with commas
 bloodtest graph [FILE]       # what depends on what
 bloodtest graph --check      # is the graph in Git up to date?
@@ -74,7 +75,7 @@ It depends on **all code** if the settings do not tell: no `webServer`, `docker 
 
     // bloodtest: uses ../api ../shared
 
-All tests of one application are affected together. [What it would take to pick single ones](docs/picking-browser-tests.md).
+All tests of one application are affected together, unless `--pick` is given: then the requests that each makes are written down, and later only those run whose requests lead to a change. It is for ASP.NET so far, and [what it relies on](docs/picking-browser-tests.md) is worth reading first.
 
 A pass counts only if Playwright started the servers itself. With `reuseExistingServer`, one that already runs may be another worktree's. Browser tests of several worktrees go one after the other, as they want the same ports.
 
@@ -147,6 +148,7 @@ Commit `bloodtest.graph`: a line for each source file, with its hashes and the n
 | `test/dotnet.sh` | EF Core, MediatR, NUnit, xunit v3 |
 | `test/vue_dotnet.sh` | Vue with automatic imports and ASP.NET in one repository |
 | `test/browser.sh` | Playwright in front of a back end in C#, without a browser |
+| `test/picks.sh` | Vue, ASP.NET and Playwright in Chrome: each file broken once, and each test that fails must have been picked |
 | `test/ci.sh` | `--since`, `watch`, interrupted runs |
 | `test/worktrees.sh` | ten worktrees that watch at once, two runs in one |
 | `nix flake check` | the package, `grow.sh`, `ci.sh` and `worktrees.sh`, on Linux too |

@@ -1,0 +1,375 @@
+namespace bloodtest;
+
+// Which of the browser tests of one application a change can reach. While a test runs, the requests
+// that it makes are written down. The next time they are matched to the routes that there are now, and
+// from those the graph leads to the code behind them. A test may be passed over if nothing of that has
+// changed, and nothing that every request goes through. In doubt all code counts for every test.
+
+/// What a test asked for when it passed, and the print of all that can matter to it as it was then.
+pub struct Pick { pub print: str, pub asks: Vec<str> }
+
+/// Loaded into every process of Playwright. Only those that have its library do anything: the
+/// servers it starts are Node too, and what they ask of each other is no test's doing.
+pub const RECORDER: str = r"'use strict'
+const Module = require('module')
+const fs = require('fs')
+const out = process.env.BLOODTEST_RECORD
+let tests = null
+let on = false
+const seen = new Set()
+function note(kind, method, url) {
+  let info = null
+  try { info = tests && tests.test.info() } catch {}
+  let file = '*'
+  if (info) {
+    file = info.file
+    // What a project does that others depend on, such as logging in, is done for all.
+    for (const p of info.config.projects) if ((p.dependencies || []).includes(info.project.name) || p.teardown === info.project.name) file = '*'
+  }
+  const line = JSON.stringify([file, kind, method, String(url)])
+  if (seen.has(line)) return
+  seen.add(line)
+  fs.appendFileSync(out, line + '\n')
+}
+function wrap(object, name, after) {
+  const was = object && object[name]
+  if (typeof was !== 'function' || was.bloodtest) return
+  const now = function (...args) {
+    const r = was.apply(this, args)
+    return r && r.then ? r.then(v => { after(v); return v }) : (after(r), r)
+  }
+  now.bloodtest = true
+  object[name] = now
+}
+const met = new WeakSet()
+function context(c) {
+  if (!c || met.has(c)) return
+  met.add(c)
+  note('live', '', '')
+  c.on('request', r => note(r.resourceType(), r.method(), r.url()))
+  const page = p => p.on('websocket', s => note('websocket', '*', s.url()))
+  c.pages().forEach(page)
+  c.on('page', page)
+}
+function browser(b) {
+  if (!b || met.has(b)) return
+  met.add(b)
+  const proto = Object.getPrototypeOf(b)
+  wrap(proto, 'newContext', context)
+  wrap(proto, '_newContextForReuse', context)
+  b.contexts().forEach(context)
+}
+function asked(kind, args, plain) {
+  try {
+    let [u, o] = args
+    if (u && typeof u === 'object' && !(u instanceof URL) && !u.url) { o = u; u = null }
+    if (u && u.url) { o = o || u; u = u.url }
+    if (!u) u = plain + '//' + (o.hostname || o.host || 'localhost').replace(/:\d+$/, '') + (o.port ? ':' + o.port : '') + (o.path || '/')
+    note('live', '', '')
+    note(kind, ((o && o.method) || 'GET').toUpperCase(), u)
+  } catch { note('lost', '', '') }
+}
+function start(core) {
+  if (on) return
+  on = true
+  for (const t of [core.chromium, core.firefox, core.webkit]) {
+    const proto = Object.getPrototypeOf(t)
+    wrap(proto, 'launch', browser)
+    wrap(proto, 'connect', browser)
+    wrap(proto, 'connectOverCDP', browser)
+    wrap(proto, 'launchPersistentContext', context)
+  }
+  for (const name of ['http', 'https']) {
+    const m = require(name)
+    for (const f of ['request', 'get']) {
+      const was = m[f]
+      m[f] = function (...args) { asked('http', args, name + ':'); return was.apply(this, args) }
+    }
+  }
+  Module.syncBuiltinESMExports()
+  const fetched = globalThis.fetch
+  if (fetched) globalThis.fetch = function (...args) { asked('fetch', args, 'http:'); return fetched.apply(this, args) }
+}
+if (out) {
+  const load = Module._load
+  Module._load = function (name) {
+    const m = load.apply(this, arguments)
+    if (typeof name === 'string' && name.includes('playwright') && m) {
+      try {
+        if (m.chromium && m.chromium.launch && m.request) start(m)
+        if (m.test && m.test.info && m.expect) tests = m
+      } catch {}
+    }
+    return m
+  }
+}
+"
+
+/// Whether an address is of this machine: what others answer, no change here can touch.
+fn is_here(host: str) -> bool {
+    let h = if host.starts_with("[") { "::1" } else { host.split(":")[0].clone() }
+    h == "::1" || h == "localhost" || h.starts_with("127.") || h == "0.0.0.0" || h == "host.docker.internal" || !h.contains(".") || ends_with_any(h, [".localhost", ".test", ".local", ".internal"])
+}
+
+/// Whether a part of a path is the number of a thing, which differs from run to run.
+fn is_number(s: str) -> bool {
+    let digits: u64 = 0
+    for c in std.bytes.of_str(s) {
+        if c >= '0' && c <= '9' { digits += 1 } else if !((c >= 'a' && c <= 'f') || c == '-') { return false }
+    }
+    digits == s.len() || (s.len() >= 16 && digits > 3)
+}
+
+/// The requests of each test file from what was written down, as `kind METHOD /path`. A file of which
+/// nothing is known has none here.
+pub fn read_asks(record: str) -> Map<str, Vec<str>> {
+    let own: Map<str, Vec<str>> = Map.new()
+    let live: Set<str> = Set.new()
+    for l in record.lines() {
+        let v = std.json.Value.parse(l) ?? continue
+        let p: Vec<str> = []
+        for i in 0..v.len() { if v.at_view(i) is .Some(x) { p.push(x.as_str() ?? "") } }
+        if p.len() != 4 { continue }
+        if p[1] == "live" {
+            let _ = live.insert(p[0].clone())
+            continue
+        }
+        let held = own.remove(p[0]) ?? []
+        if p[1] == "lost" { held.push("lost * /") } else if p[2] != "OPTIONS" {
+            let i = p[3].find("://") ?? p[3].len()
+            if i < p[3].len() && !p[3].starts_with("blob:") {
+                let rest = p[3][i + 3..p[3].len()].clone()
+                if is_here(rest.split("/")[0]) {
+                    let path = std.text.ascii_lower_str(rest[rest.find("/") ?? rest.len()..rest.len()].clone())
+                    let parts: Vec<str> = [if is_number(s) { "0" } else { s.clone() } for s in parts_of(path.split("?")[0].split("#")[0].clone())]
+                    held.push("${p[1]} ${if p[2] == "HEAD" { "GET" } else { p[2].clone() }} /${std.text.join(parts, "/")}")
+                }
+            }
+        }
+        own.insert(p[0].clone(), move held)
+    }
+    let shared = own.get("*") ?? []
+    let out: Map<str, Vec<str>> = Map.new()
+    for f in live.items_view() {
+        if f == "*" { continue }
+        let all = own.get(f) ?? []
+        all.append_cloned(shared)
+        tidy(mut all)
+        out.insert(f.clone(), move all)
+    }
+    out
+}
+
+/// An application as it is now, taken apart by who can tell what of it a request runs.
+pub struct App {
+    /// Why its tests cannot be told apart; empty if they can.
+    pub why: str
+    routes: Vec<Route>
+    /// The files that each route leads to, and that is all of them.
+    behind: Vec<Vec<u64>>
+    /// What counts for every test, as names and hashes.
+    all: Vec<str>
+    /// Paths of files, for what is asked for as a file.
+    files: Vec<str>
+}
+
+/// Classes that take part without being asked for.
+fn always(base: str) -> bool {
+    let all: Vec<str> = ["IHostedService", "BackgroundService", "IHostedLifecycleService", "IStartupFilter", "IMiddleware", "IExceptionHandler", "DelegatingHandler", "Profile", "Migration", "ModelSnapshot"]
+    all.contains(base) || ends_with_any(base, ["Filter", "FilterAttribute", "Interceptor", "AuthorizationHandler", "AuthenticationHandler", "ModelBinder", "ModelBinderProvider"])
+}
+
+/// Classes that speak of data and call nobody who works with it.
+fn describes(base: str) -> bool { ends_with_any(base, ["DbContext"]) || ["Profile", "Migration", "ModelSnapshot", "IEntityTypeConfiguration", "AbstractValidator"].any { b => b == base } }
+
+fn marked(n: Node, mark: str) -> bool { n.facts.web.contains(mark) }
+
+/// Reads an application from the graph. `node`: what stands for it there.
+pub fn app_of(nodes: Vec<Node>, p: Plan, node: u64) -> App {
+    let g = p.graph
+    let app = App { why: "", routes: [], behind: [], all: [], files: [] }
+    // All but the C#, with what it hangs on.
+    let mine: Vec<bool> = Vec.filled(nodes.len(), false)
+    let met: Vec<bool> = Vec.filled(g.names.len(), false)
+    let next: Vec<u64> = [node]
+    while next.len() > 0 {
+        let i = next.pop() ?? break
+        if met[i] || g.names[i].starts_with(ROUTE) || g.names[i].starts_with(SHAPE) { continue }
+        met[i] = true
+        let cs = false
+        if g.names[i].starts_with("code of ") && g.names[i].ends_with(".cs") {
+            if g.index.get_cloned(g.names[i][8..g.names[i].len()]) is .Some(f) {
+                mine[f] = true
+                cs = true
+            }
+        }
+        if !cs && !g.hash[i].is_empty() { app.all.push("${g.names[i]} ${g.hash[i]}") }
+        if i < g.files { app.files.push(g.names[i].clone()) } else if g.names[i].starts_with("code of ") { app.files.push(g.names[i][8..g.names[i].len()].clone()) }
+        next.append_copy(g.out[i])
+    }
+    let code: Vec<u64> = [i for i in 0..nodes.len() if mine[i]]
+    if code.is_empty() {
+        app.why = "there is no C# behind them"
+        return app
+    }
+    let starts: Vec<u64> = [i for i in code if marked(nodes[i], "P")]
+    if starts.len() != 1 {
+        // They can ask each other, which no test sees.
+        app.why = if starts.is_empty() { "no program starts there" } else { "several programs are behind them: ${nodes[starts[0]].path}, ${nodes[starts[1]].path}" }
+        return app
+    }
+    app.routes = [r.clone() for r in routes_of(nodes) if mine[r.file]]
+    if app.routes.is_empty() {
+        app.why = "no routes were found"
+        return app
+    }
+    let declared: Map<str, Vec<u64>> = Map.new()
+    let below: Map<str, Vec<u64>> = Map.new()
+    let within: Map<str, Vec<u64>> = Map.new()
+    for i in code {
+        for d in nodes[i].facts.defs { hold(mut declared, d, i) }
+        for b in nodes[i].facts.bases { if marked(nodes[i], "A\t$b") { hold(mut within, b, i) } else { hold(mut below, b, i) } }
+        for l in nodes[i].facts.web { if l.starts_with("K\t") { app.all.push("asks ${nodes[i].path} $l") } }
+    }
+    // From each route to what it leads to.
+    let led: Vec<bool> = Vec.filled(nodes.len(), false)
+    let memo: Map<str, Vec<u64>> = Map.new()
+    for r in app.routes {
+        app.all.push("route ${r.method} ${r.path} ${r.print} ${nodes[r.file].path}")
+        let from: Vec<u64> = []
+        if r.whole || r.file != starts[0] { from.push(r.file) }
+        for n in r.names { from.append_copy(declared.get_cloned(n) ?? []) }
+        from.sort_u64()
+        from.dedup()
+        let key = std.text.join(["$f" for f in from], " ")
+        if !memo.contains(key) { memo.insert(key.clone(), reached(g, nodes, mine, from)) }
+        let files = memo.get_cloned(key) ?? []
+        for f in files { if f < nodes.len() { led[f] = true } }
+        app.behind.push(files)
+    }
+    // What no route leads to counts for every test, with what it uses: what is merely told to the
+    // container is not used by that.
+    // 1: as a description of data, 2: as code that runs.
+    let level: Vec<u64> = Vec.filled(nodes.len(), 0)
+    let todo: Vec<(u64, u64)> = []
+    for i in code {
+        let base = nodes[i].facts.bases.any { b => always(b) && !marked(nodes[i], "A\t$b") }
+        if !led[i] || i == starts[0] || marked(nodes[i], "U") || base { todo.push((i, 2)) }
+    }
+    while todo.len() > 0 {
+        let (i, how) = todo.pop() ?? break
+        if level[i] >= how { continue }
+        level[i] = how
+        let n = nodes[i].clone()
+        if n.facts.opaque && !marked(n, "M") {
+            app.why = "${n.path} finds code in a way that is not read"
+            return app
+        }
+        let down: u64 = if how == 1 || n.facts.bases.any({ b => describes(b) }) { 1 } else { 2 }
+        for r in n.facts.refs {
+            if marked(n, "N\t$r") { continue }
+            for j in declared.get_cloned(r) ?? [] { todo.push((j, down)) }
+        }
+        for d in n.facts.defs {
+            for j in below.get_cloned(d) ?? [] { todo.push((j, down)) }
+            // Who sends a message reaches who takes it; who describes it does not.
+            if down == 2 { for j in within.get_cloned(d) ?? [] { todo.push((j, down)) } }
+        }
+    }
+    for i in code { if level[i] > 0 { app.all.push("${nodes[i].path} ${nodes[i].code}") } }
+    tidy(mut app.all)
+    app
+}
+
+/// Whether an edge to a file is there only as the file names the other's type within the brackets of
+/// a base, as in IRepository<User>: who describes a User does not run that.
+fn by_bracket(from: str, defs: Vec<str>, to: Node) -> bool {
+    if to.lang != .Cs { return false }
+    let below = "${CS_NAME}below "
+    if from.starts_with(below) { return marked(to, "A\t${from[below.len()..from.len()]}") }
+    defs.any { d => marked(to, "A\t$d") }
+}
+
+/// All nodes with content that some files lead to, among the C# of an application and beside it.
+fn reached(g: Graph, nodes: Vec<Node>, mine: Vec<bool>, from: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    // 1: as a description of data, 2: as code that runs.
+    let level: Map<u64, u64> = Map.new()
+    let next: Vec<(u64, u64)> = [(f, 2) for f in from]
+    while next.len() > 0 {
+        let (i, how) = next.pop() ?? break
+        let file = i < nodes.len()
+        if file && nodes[i].lang == .Cs && !mine[i] { continue }
+        let was = level.get(i) ?? 0
+        if was >= how { continue }
+        level.insert(i, how)
+        if was == 0 && !g.hash[i].is_empty() { out.push(i) }
+        let down = if file && nodes[i].facts.bases.any({ b => describes(b) }) { 1 } else { how }
+        for j in g.out[i] {
+            if how == 1 && j < nodes.len() {
+                let named = file && nodes[j].facts.defs.any { d => nodes[i].facts.refs.contains(d) }
+                if !named && by_bracket(g.names[i], if file { nodes[i].facts.defs.clone() } else { [] }, nodes[j]) { continue }
+            }
+            next.push((j, down))
+        }
+    }
+    out
+}
+
+/// The routes that a request may be for: none if a file of the front end answers, `.None` if that is
+/// not certain.
+fn App.answers(a: App, ask: str) -> Option<Vec<u64>> {
+    let w = ask.split(" ")
+    if w.len() != 3 || w[0] == "lost" { return .None }
+    let path = parts_of(w[2])
+    let hits: Vec<u64> = []
+    let sure = false
+    // A proxy can take away the start of a path. All are taken: a route of which the start is not
+    // known fits much, and may hide the one that is meant.
+    for skip in 0..3 {
+        if skip > 0 && skip >= path.len() { break }
+        for i in 0..a.routes.len() {
+            let r = a.routes[i].clone()
+            if (r.method != w[1] && r.method != "*" && w[1] != "*") || !fits_route(r.parts, 0, path, skip) { continue }
+            if !hits.contains(i) { hits.push(i) }
+            if (r.parts.is_empty() && skip == 0) || r.parts.any({ p => p != "**" && !p.starts_with("{") }) { sure = true }
+        }
+    }
+    if sure { return .Some(hits) }
+    if path.is_empty() { return .Some(hits) }
+    let loads: Vec<str> = ["document", "script", "stylesheet", "image", "font", "media", "manifest", "texttrack"]
+    let known = a.routes.any { r => r.parts.len() > 0 && (r.parts[0] == path[0] || (r.parts.len() > 1 && r.parts[0] == "**" && r.parts[1] == path[0])) }
+    if w[1] == "GET" && loads.contains(w[0]) && !known { return .Some(hits) }
+    if a.files.any({ f => f.ends_with("/public${w[2]}") || f == "public${w[2]}" }) { return .Some(hits) }
+    .None
+}
+
+/// Modules by which a test does what no request shows.
+fn goes_around(n: Node) -> bool {
+    let all: Vec<str> = ["child_process", "execa", "zx", "http2", "net", "ws", "dgram", "@grpc/grpc-js", "socket.io-client", "@microsoft/signalr", "undici"]
+    n.facts.refs.any { r => all.contains(if r.starts_with("node:") { r[5..r.len()].clone() } else { r.clone() }) }
+}
+
+/// The print of what can matter to one test, given what it asks for; or why that cannot be told.
+pub fn narrow(nodes: Vec<Node>, p: Plan, a: App, node: u64, u: Unit, asks: Vec<str>) -> Result<str, str> {
+    if !a.why.is_empty() { return .Err(a.why.clone()) }
+    let g = p.graph
+    let lines = a.all.clone()
+    // The test and its settings.
+    let met: Set<u64> = Set.new()
+    let next: Vec<u64> = [t for t in g.out[u.node] if t != node]
+    while next.len() > 0 {
+        let i = next.pop() ?? break
+        if !met.insert(i) { continue }
+        if i < g.files && goes_around(nodes[i]) { return .Err("${g.names[i]} can do more than ask") }
+        if !g.hash[i].is_empty() { lines.push("${g.names[i]} ${g.hash[i]}") }
+        next.append_copy(g.out[i])
+    }
+    for k in asks {
+        for r in a.answers(k) ?? return .Err("no route is known for $k") {
+            for f in a.behind[r] { lines.push("${g.names[f]} ${g.hash[f]}") }
+        }
+    }
+    tidy(mut lines)
+    .Ok(hash_of(std.bytes.of_str("$GRAPH_HEAD\n${u.key}\n${u.dir}\n${std.text.join(lines, "\n")}")))
+}

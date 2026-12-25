@@ -69,6 +69,8 @@ pub struct Plan {
     pub left: u64
     /// Rules that fit nothing.
     pub idle: Vec<str>
+    /// What stands for the application behind a browser test, by the test's node.
+    pub apps: Map<u64, u64>
 }
 
 fn Graph.set(mut g: Graph, name: str) -> u64 {
@@ -1543,7 +1545,7 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
     let packages: Vec<JsPackage> = []
     for m in man.keys_view() { if base_name(m) == "package.json" { packages.push(js_package(m, man.get(m) ?? "")) } }
     g.js_tests = js_tests(nodes, man, packages)
-    let p = Plan { graph: g, units: [], orphans: [], left: 0, idle: [] }
+    let p = Plan { graph: g, units: [], orphans: [], left: 0, idle: [], apps: Map.new() }
     let inert: Map<str, Vec<u64>> = Map.new()
     let shared = p.graph.set(SHARED_DATA)
     let phones: Vec<str> = []

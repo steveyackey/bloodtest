@@ -525,6 +525,7 @@ fn browser_tests(nodes: Vec<Node>, man: Map<str, str>, packages: Vec<JsPackage>,
             p.graph.link(u, m.1)
             let _ = p.graph.link_file(u, in_dir(b.dir, b.file))
             p.graph.link(u, app)
+            p.apps.insert(u, app)
             for j in 0..nodes.len() { if under(nodes[j].path, "$path-snapshots") { p.graph.link(u, j) } }
         }
     }

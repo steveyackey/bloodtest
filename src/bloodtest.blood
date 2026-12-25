@@ -7,6 +7,7 @@ const HELP: str = "bloodtest: runs only the tests that a change can reach
   bloodtest watch [PATH...]    run again whenever files change
   bloodtest list [PATH...]     say what would run, and why
   bloodtest --e2e              browser tests (Playwright) too, which are otherwise only listed
+  bloodtest --e2e --pick       of those, only the ones whose requests lead to a change
   bloodtest --only KIND        only unit, integration, e2e or proof; several with commas
   bloodtest run --since REF    for CI: pass over what is as it was where this branch left REF
   bloodtest graph [FILE...]    say what depends on what
@@ -22,11 +23,12 @@ struct Failed { why: str }
 /// Where the repository is, what of it we stand in, and the folder of Git that all its worktrees share.
 struct Place { root: str, prefix: str, common: str }
 
-struct World { place: Place, root: str, prefix: str, nodes: Vec<Node>, man: Map<str, str>, plan: Plan, local: Local, work: Work, fresh: bool, mode: Mode, base: Option<Base> }
+struct World { place: Place, root: str, prefix: str, nodes: Vec<Node>, man: Map<str, str>, plan: Plan, local: Local, work: Work, fresh: bool, mode: Mode, base: Option<Base>, notes: Vec<str> }
 
 /// What is asked for: `all`, also what has passed; `within` these paths; only of these `kinds`, or
 /// if there are none, of all but tests in a browser.
-struct Ask { all: bool, within: Vec<str>, kinds: Vec<Kind> }
+/// `pick`: browser tests one by one, by what they asked for.
+struct Ask { all: bool, within: Vec<str>, kinds: Vec<Kind>, pick: bool }
 
 /// How things were at a commit: the fingerprints of the units, and what they were made of.
 struct Base { prints: Map<str, str>, hashes: Map<str, str> }
@@ -205,7 +207,7 @@ fn look(place: Place, move local: Local) -> World needs { std.sys.Env, std.sys.F
     let plan = plan_here(root, nodes, man)
     // Nothing taken apart, and as many lines as there are files of code: all of them came from there.
     let fresh = work.parsed == 0 && ordered(old) == [n.path.clone() for n in nodes if n.lang != .Data && n.lang != .Inert]
-    World { place: place.clone(), root, prefix: place.prefix.clone(), fresh, mode, nodes, man, plan, local, work, base: .None }
+    World { place: place.clone(), root, prefix: place.prefix.clone(), fresh, mode, nodes, man, plan, local, work, base: .None, notes: [] }
 }
 
 fn find_place() -> Place needs { std.sys.Process } fails { Failed } {
@@ -261,7 +263,12 @@ fn adopt(mut w: World, prints: Vec<str>) needs { std.sys.Fs } {
         lacks.push(i)
     }
     if lacks.is_empty() { return }
-    let theirs = parse_local(read_or_empty(passes_file(w.place))).passes
+    let known = parse_local(read_or_empty(passes_file(w.place)))
+    for i in lacks {
+        let key = w.plan.units[i].key.clone()
+        for n in known.picks.get_cloned(key) ?? [] { remember_pick(mut w.local.picks, key, n) }
+    }
+    let theirs = std.mem.take(mut known.passes)
     for i in lacks {
         let key = w.plan.units[i].key.clone()
         if !(if theirs.get_view(key) is .Some(v) { v.contains(prints[i]) } else { false }) { continue }
@@ -271,12 +278,14 @@ fn adopt(mut w: World, prints: Vec<str>) needs { std.sys.Fs } {
 }
 
 /// Tells the other worktrees. It is only a help, so where Git's folder cannot be written nothing is said.
-fn share(place: Place, good: Vec<(str, str)>, bad: Vec<(str, str)>) needs { std.sys.Fs } {
+fn share(place: Place, good: Vec<(str, str)>, bad: Vec<(str, str)>, picks: Vec<(str, Pick)>) needs { std.sys.Fs } {
     if good.is_empty() && bad.is_empty() { return }
     let done = try {
         std.sys.Fs.make_dir_all("${place.common}/bloodtest")?
         std.sys.Fs.with_lock("${place.common}/bloodtest/lock", .Exclusive) {
-            let all = parse_local(read_or_empty(passes_file(place))).passes
+            let known = parse_local(read_or_empty(passes_file(place)))
+            let all = std.mem.take(mut known.passes)
+            for n in picks { remember_pick(mut known.picks, n.0, n.1) }
             for g in good {
                 let held = all.remove(g.0) ?? []
                 all.insert(g.0.clone(), remember(held, g.1, SHARED_MEMORY))
@@ -285,7 +294,7 @@ fn share(place: Place, good: Vec<(str, str)>, bad: Vec<(str, str)>) needs { std.
                 let held = all.remove(b.0) ?? continue
                 all.insert(b.0.clone(), [h.clone() for h in held if h != b.1])
             }
-            std.sys.Fs.write_atomic(passes_file(place), passes_text(all))?
+            std.sys.Fs.write_atomic(passes_file(place), passes_text(all, known.picks))?
         }?
     }
     let _ = done
@@ -367,6 +376,21 @@ fn Reasons.of(mut r: Reasons, w: World, u: Unit) -> str {
     "changed: ${std.text.join(steps, " > ")}"
 }
 
+/// The print of what matters to a browser test that asks for this; why there is none is noted.
+fn narrow_of(mut w: World, mut apps: Map<u64, App>, u: Unit, asks: Vec<str>) -> Option<str> {
+    let node = w.plan.apps.get(u.node) ?? return .None
+    if !apps.contains(node) { apps.insert(node, app_of(w.nodes, w.plan, node)) }
+    let a = apps.get_view(node) ?? return .None
+    match narrow(w.nodes, w.plan, a, node, u, asks) {
+        .Ok(print) => .Some(print),
+        .Err(why) => {
+            let line = "${if a.why.is_empty() { u.name.clone() } else { "browser tests in ${if u.dir.is_empty() { "." } else { u.dir.clone() }}" }}: any change counts, as $why"
+            if !w.notes.contains(line) { w.notes.push(line) }
+            .None
+        }
+    }
+}
+
 /// What has to run, how many have passed already, and the browser tests that would have to run if
 /// they were asked for.
 fn choose(mut w: World, ask: Ask) -> (Vec<Choice>, u64, Vec<Choice>) needs { std.sys.Fs, std.tasks.Tasks } {
@@ -377,6 +401,7 @@ fn choose(mut w: World, ask: Ask) -> (Vec<Choice>, u64, Vec<Choice>) needs { std
     let why = reasons(w)
     let kinds = kinds_of(w.nodes, w.plan)
     let later: Vec<Choice> = []
+    let apps: Map<u64, App> = Map.new()
     for i in 0..w.plan.units.len() {
         let u = w.plan.units[i].clone()
         if ask.kinds.len() > 0 && !kinds[i].any({ k => ask.kinds.contains(k) }) { continue }
@@ -392,6 +417,15 @@ fn choose(mut w: World, ask: Ask) -> (Vec<Choice>, u64, Vec<Choice>) needs { std
         if passed && !ask.all && !w.local.failed.contains(u.key) {
             kept += 1
             continue
+        }
+        if ask.pick && !passed && !ask.all && u.runner == .Playwright && !w.local.failed.contains(u.key) {
+            let held = w.local.picks.get_cloned(u.key) ?? []
+            let same = false
+            for k in held { if !same { same = (narrow_of(mut w, mut apps, u, k.asks) ?? "") == k.print } }
+            if same {
+                kept += 1
+                continue
+            }
         }
         let c = Choice { unit: i, print, why: if passed { "asked for" } else { why.of(w, u) } }
         // They take long, so they wait until they are asked for: by their kind, or by their own name.
@@ -435,6 +469,7 @@ fn show(w: World, chosen: Vec<Choice>, kept: u64, later: Vec<Choice>) needs { st
         for c in later { say("  ${w.plan.units[c.unit].name}  (${c.why})") }
     }
     if w.plan.left > 0 { say("${w.plan.left} tests of Cypress or Detox are not run by bloodtest") }
+    for n in w.notes { say(n) }
     for s in stale_clients(w) { say(s) }
     for r in w.plan.idle { say("$RULES_FILE: nothing fits this rule: $r") }
     for o in w.plan.orphans { say("no test tool found for $o") }
@@ -464,11 +499,13 @@ fn run(move w: World, ask: Ask) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.P
     let moved: u64 = 0
     // Passed against a server that may be another checkout's.
     let loose: u64 = 0
+    let asked: Map<u64, Vec<str>> = Map.new()
     let waiting = Verdict { passed: [], failed: [] }
     let all_batches = batches(units, [c.unit for c in chosen])
     let since = std.sys.Clock.now()
     for n in 0..all_batches.len() {
         let b = all_batches[n].clone()
+        b.record = ask.pick && b.runner == .Playwright
         say("")
         let ours = b.runner != .Playwright || serves_itself(root, units, b, man)
         let v = try { if b.runner == .Playwright { run_browser(w.place, units, b, man)? } else { run_apart(root, units, b, man, "$root/$LOCAL_DIR/report")? } } catch { std.sys.IoError { .. } => {
@@ -476,12 +513,16 @@ fn run(move w: World, ask: Ask) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.P
             Verdict { passed: [], failed: [] }
         } }
         for i in b.units { if !v.passed.contains(i) && !v.failed.contains(i) { silent.push(i) } }
+        if ours && b.record {
+            let said = read_asks(v.asked)
+            for i in v.passed { if said.get_cloned("$root/${units[i].name}") is .Some(a) { asked.insert(i, a) } }
+        }
         if ours { waiting.passed.append_copy(v.passed) } else { loose += v.passed.len() }
         waiting.failed.append_copy(v.failed)
         // What is known is kept as it comes, so that stopping loses little.
         let now = std.sys.Clock.now()
         if n + 1 < all_batches.len() && now - since < 2000000000 { continue }
-        w = settle(move w, units, prints, waiting, mut moved)?
+        w = settle(move w, units, prints, waiting, asked, mut moved)?
         passed += waiting.passed.len()
         bad.append_copy(waiting.failed)
         waiting = Verdict { passed: [], failed: [] }
@@ -490,6 +531,7 @@ fn run(move w: World, ask: Ask) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.P
     say("")
     for i in bad { say("failed: ${units[i].key}") }
     for i in silent { say("no result: ${units[i].key}") }
+    for n in w.notes { say(n) }
     if moved > 0 { say("$moved passed, but files they use changed meanwhile, so they will run again") }
     if silent.len() > 0 { say("${silent.len()} gave no result, so they will run again") }
     if loose > 0 { say("$loose passed against a server that Playwright did not start itself. It can be another checkout's, so that is not kept") }
@@ -537,8 +579,11 @@ fn serves_itself(root: str, units: Vec<Unit>, b: Batch, man: Map<str, str>) -> b
 
 /// Writes down how units went. A pass is one of the files as they were before and after: what was
 /// edited, or written by the tests, in the meantime was perhaps not what ran.
-fn settle(move w: World, units: Vec<Unit>, prints: Map<u64, str>, v: Verdict, mut moved: u64) -> World needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Failed, std.sys.IoError } {
+fn settle(move w: World, units: Vec<Unit>, prints: Map<u64, str>, v: Verdict, asked: Map<u64, Vec<str>>, mut moved: u64) -> World needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Failed, std.sys.IoError } {
     let after = look(w.place, w.local.clone())?
+    after.notes = w.notes.clone()
+    let apps: Map<u64, App> = Map.new()
+    let picks: Vec<(str, Pick)> = []
     let now: Map<str, str> = Map.new()
     let fresh = fingerprints(after.plan)
     for i in 0..fresh.len() { now.insert(after.plan.units[i].key.clone(), fresh[i].clone()) }
@@ -552,12 +597,20 @@ fn settle(move w: World, units: Vec<Unit>, prints: Map<u64, str>, v: Verdict, mu
             moved += 1
             continue
         }
+        if asked.get_cloned(i) is .Some(asks) {
+            let own = [n.clone() for n in after.plan.units if n.key == key]
+            if own.len() == 1 { if narrow_of(mut after, mut apps, own[0], asks) is .Some(p) {
+                let one = Pick { print: p, asks }
+                remember_pick(mut after.local.picks, key, one)
+                picks.push((key.clone(), one.clone()))
+            } }
+        }
         let held = after.local.passes.remove(key) ?? []
         good.push((key.clone(), print.clone()))
         after.local.passes.insert(key, remember(held, print, MEMORY))
     }
     save(after)?
-    share(after.place, good, [(units[i].key.clone(), prints.get(i) ?? "") for i in v.failed])
+    share(after.place, good, [(units[i].key.clone(), prints.get(i) ?? "") for i in v.failed], picks)
     after
 }
 
@@ -612,9 +665,16 @@ fn graph(w: World, within: Vec<str>) needs { std.sys.Stdio } {
         let to = g.out[i].clone()
         to.sort_u64()
         to.dedup()
-        if to.len() == 0 { continue }
+        let asked: Vec<str> = []
+        for u in w.plan.units {
+            if u.name != g.names[i] || u.runner != .Playwright { continue }
+            let held = w.local.picks.get_cloned(u.key) ?? []
+            if held.len() > 0 { asked = held[held.len() - 1].asks.clone() }
+        }
+        if to.len() == 0 && asked.is_empty() { continue }
         say(g.names[i])
         for j in to { say("  > ${g.names[j]}") }
+        for a in asked { say("  asks $a") }
     }
 }
 
@@ -628,6 +688,7 @@ fn act() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, st
     let skip = false
     let kinds: Vec<Kind> = []
     let only = ""
+    let pick = false
     for i in 0..args.len() {
         if skip {
             skip = false
@@ -638,7 +699,7 @@ fn act() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, st
             std.sys.Stdio.write_out(HELP)?
             return 0
         }
-        if i == 0 && (a == "run" || a == "list" || a == "graph" || a == "watch") { verb = a } else if a == "--all" { all = true } else if a == "--check" { check = true } else if a == "--since" {
+        if i == 0 && (a == "run" || a == "list" || a == "graph" || a == "watch") { verb = a } else if a == "--all" { all = true } else if a == "--check" { check = true } else if a == "--pick" { pick = true } else if a == "--since" {
             since = if i + 1 < args.len() { args[i + 1].clone() } else { fail Failed { why: "--since needs a branch or a commit" } }
             skip = true
         } else if a == "--e2e" { kinds.append_copy([Kind.Unit, Kind.Integration, Kind.E2e, Kind.Proof]) } else if a == "--only" {
@@ -646,7 +707,7 @@ fn act() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, st
             skip = true
         } else if a.starts_with("--only=") { only = a[7..a.len()].clone() } else if a.starts_with("--since=") { since = a[8..a.len()].clone() } else if a.starts_with("-") { fail Failed { why: "no such option: $a (see bloodtest --help)" } } else { paths.push(a) }
     }
-    if (all && verb == "graph") || (check && verb != "graph") || (!since.is_empty() && (verb == "graph" || verb == "watch")) { fail Failed { why: "that option does not go with $verb (see bloodtest --help)" } }
+    if ((all || pick) && verb == "graph") || (check && verb != "graph") || (!since.is_empty() && (verb == "graph" || verb == "watch")) { fail Failed { why: "that option does not go with $verb (see bloodtest --help)" } }
     if !only.is_empty() || kinds.len() > 0 {
         if verb == "graph" { fail Failed { why: "that option does not go with graph (see bloodtest --help)" } }
         if !only.is_empty() { kinds.clear() }
@@ -664,7 +725,7 @@ fn act() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, st
         }
         within.push(q)
     }
-    let ask = Ask { all, within: within.clone(), kinds }
+    let ask = Ask { all, within: within.clone(), kinds, pick }
     if verb == "watch" {
         keep_watch(place, ask)?
         return 0

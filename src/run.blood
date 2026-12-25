@@ -2,12 +2,12 @@ namespace bloodtest;
 
 /// Which units of one call passed and which failed; a unit in neither has no result.
 /// `said` is what Cargo reported on its way.
-pub struct Verdict { pub passed: Vec<u64>, pub failed: Vec<u64>, pub said: str = "" }
+pub struct Verdict { pub passed: Vec<u64>, pub failed: Vec<u64>, pub said: str = "", pub asked: str = "" }
 
 fn read_or_nothing(path: str) -> str needs { std.sys.Fs } { std.text.from_utf8_lossy(std.sys.Fs.read(path) ?? []) }
 
 /// The units of one call to a tool, as places in `Plan.units`.
-pub struct Batch { pub runner: Runner, pub dir: str, pub units: Vec<u64>, pub whole: bool }
+pub struct Batch { pub runner: Runner, pub dir: str, pub units: Vec<u64>, pub whole: bool, pub record: bool = false }
 
 /// More names than this in one call come near what a command line can hold.
 const MOST: u64 = 300
@@ -244,7 +244,9 @@ pub fn command_line(root: str, units: Vec<Unit>, b: Batch, report: str, man: Map
         .Tlapm => { cmd = ["tlapm", targets[0].clone()] }
         .Playwright => {
             // Older versions know the first name only.
-            cmd = ["env", "PLAYWRIGHT_JSON_OUTPUT_NAME=$report", "PLAYWRIGHT_JSON_OUTPUT_FILE=$report"]
+            if b.record { cmd = ["sh", "-c", RECORDED, "sh", "$report.record.cjs"] }
+            cmd.append_cloned(["env", "PLAYWRIGHT_JSON_OUTPUT_NAME=$report", "PLAYWRIGHT_JSON_OUTPUT_FILE=$report"])
+            if b.record { cmd.push("BLOODTEST_RECORD=$report.record") }
             cmd.append_cloned(js_tool(root, b.dir, "playwright"))
             cmd.append_cloned(["test", "--reporter=list,json"])
             for t in targets { cmd.push(exactly(t)) }
@@ -520,6 +522,10 @@ pub fn run_batch(root: str, units: Vec<Unit>, b: Batch, man: Map<str, str>, name
         std.sys.write_text("$report.reporter.cjs", MOCHA_REPORTER)?
         std.sys.write_text("$report.rc.cjs", MOCHA_SETTINGS)?
     }
+    if b.record {
+        std.sys.write_text("$report.record.cjs", RECORDER)?
+        std.sys.write_text("$report.record", "")?
+    }
     let docs: Vec<str> = []
     if b.runner == .Cargo {
         // A repository that has settings for nextest wants its tests run by it.
@@ -552,6 +558,7 @@ pub fn run_batch(root: str, units: Vec<Unit>, b: Batch, man: Map<str, str>, name
     let text = if std.sys.Fs.exists(report)? { std.text.from_utf8_lossy(std.sys.Fs.read(report)?) } else { "" }
     let v = read_verdict(units, b, code, text, if keep { text } else { done.stdout }, man)
     if keep { v.said = read_or_nothing(kept) }
+    if b.record { v.asked = read_or_nothing("$report.record") }
     if docs.len() > 0 && v.passed.len() > 0 {
         let more: Vec<str> = ["cargo", "test", "--doc"]
         for d in docs { more.append_cloned(["-p", d.clone()]) }
@@ -681,3 +688,6 @@ pub fn run_apart(root: str, units: Vec<Unit>, b: Batch, man: Map<str, str>, name
 
 const ERRORS_KEPT: str = "exec 3>&1; r=\"$$1\"; shift; { \"$$@\" 2>&1 >&3 3>&-; echo $$? > \"$$r.code\"; } | tee \"$$r\" >&2; exit $$(cat \"$$r.code\")"
 const ALL_KEPT: str = "r=\"$$1\"; shift; { \"$$@\" 2>&1; echo $$? > \"$$r.code\"; } | tee \"$$r\"; exit $$(cat \"$$r.code\")"
+
+/// Loads a file into Node, beside what is loaded already.
+const RECORDED: str = "r=\"$$1\"; shift; NODE_OPTIONS=\"$${NODE_OPTIONS:-} --require=\\\"$$r\\\"\" exec \"$$@\""

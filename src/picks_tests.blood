@@ -1,0 +1,103 @@
+namespace bloodtest;
+
+fn api() -> Vec<Src> {
+    [
+        Src { path: "api/Api.csproj", text: "" },
+        Src { path: "api/Program.cs", text: "var b = WebApplication.CreateBuilder(args);\nb.Services.AddControllers();\nb.Services.AddDbContext<Db>();\nb.Services.AddScoped<ITodos, Todos>();\nb.Services.AddScoped<IUsers, Users>();\nvar app = b.Build();\napp.UseMiddleware<Log>();\nusing (var s = app.Services.CreateScope()) { s.ServiceProvider.GetRequiredService<Db>().Database.Migrate(); }\napp.MapControllers();\napp.MapGet(\"/version\", (IVersion v) => v.Text());\napp.Run();" },
+        Src { path: "api/TodosController.cs", text: "[Route(\"api/todos\")] public class TodosController(ITodos t) : ControllerBase { [HttpGet] public int All() => t.N(); }" },
+        Src { path: "api/UsersController.cs", text: "[Route(\"api/users\")] public class UsersController(ISender s) : ControllerBase { [HttpGet(\"{id}\")] public int One(int id) => s.Send(new GetUser(id)); }" },
+        Src { path: "api/GetUser.cs", text: "public record GetUser(int Id);" },
+        Src { path: "api/GetUserHandler.cs", text: "public class GetUserHandler(IUsers u) : IRequestHandler<GetUser, int> { public int Handle() => u.N(); }" },
+        Src { path: "api/Todos.cs", text: "public interface ITodos { int N(); }\npublic class Todos(Db d) : ITodos { public int N() => 1; }" },
+        Src { path: "api/Users.cs", text: "public interface IUsers { int N(); }\npublic class Users(Db d) : IUsers, IRepo<User> { public int N() => 1; }" },
+        Src { path: "api/Db.cs", text: "public class Db : DbContext { DbSet<User> Us => Set<User>(); }" },
+        Src { path: "api/User.cs", text: "public class User { public int Id { get; set; } }" },
+        Src { path: "api/Log.cs", text: "public class Log { void Invoke(LogText t) {} }" },
+        Src { path: "api/LogText.cs", text: "public class LogText {}" },
+        Src { path: "api/Version.cs", text: "public interface IVersion { string Text(); }\npublic class Version : IVersion { }" },
+        Src { path: "api/appsettings.json", text: "{}" },
+        Src { path: "web/package.json", text: "{\"scripts\":{\"dev\":\"vite\"},\"devDependencies\":{\"@playwright/test\":\"1\"}}" },
+        Src { path: "web/src/main.ts", text: "fetch('/api/todos')" },
+        Src { path: "web/playwright.config.ts", text: "export default { testDir: './e2e', webServer: [{ command: 'npm run dev' }, { command: 'dotnet run --project ../api' }] }" },
+        Src { path: "web/e2e/a.spec.ts", text: "import { test } from '@playwright/test'\nimport './help'" },
+        Src { path: "web/e2e/help.ts", text: "" },
+        Src { path: "web/e2e/b.spec.ts", text: "import { test } from '@playwright/test'" },
+    ]
+}
+
+/// The narrow print of a test, or why there is none.
+fn narrowed(files: Vec<Src>, spec: str, asks: Vec<str>) -> str {
+    let nodes = nodes_of(files)
+    let man: Map<str, str> = Map.new()
+    for f in files { if is_manifest(f.path) { man.insert(f.path.clone(), f.text.clone()) } }
+    let p = build(nodes, man, Map.new())
+    for u in p.units {
+        if u.name != spec { continue }
+        let node = p.apps.get(u.node) ?? return "no app"
+        return match narrow(nodes, p, app_of(nodes, p, node), node, u, asks) {
+            .Ok(x) => x,
+            .Err(why) => why,
+        }
+    }
+    "no unit"
+}
+
+/// Which files matter to a test: one after the other gets something more at its end.
+fn matters(files: Vec<Src>, asks: Vec<str>) -> str {
+    let before = narrowed(files, "web/e2e/a.spec.ts", asks)
+    let out: Vec<str> = []
+    for i in 0..files.len() {
+        if ends_with_any(files[i].path, [".json", ".csproj", "config.ts"]) { continue }
+        let other = files.clone()
+        other[i].text = "${other[i].text}\n${if files[i].path.ends_with(".cs") { "class More$i {}" } else { "export const more = 1" }}"
+        if narrowed(other, "web/e2e/a.spec.ts", asks) != before { out.push(files[i].path.replace("api/", "").replace("web/", "").replace(".cs", "")) }
+    }
+    std.text.join(out, " ")
+}
+
+const EVERYONE: str = "Program Db User Log LogText src/main.ts e2e/a.spec.ts e2e/help.ts"
+
+test "a browser test is reached by what its requests lead to, and by what all go through" {
+    assert matters(api(), []) == EVERYONE
+    assert matters(api(), ["fetch GET /api/todos"]) == "Program TodosController Todos Db User Log LogText src/main.ts e2e/a.spec.ts e2e/help.ts"
+    assert matters(api(), ["fetch GET /api/users/0", "document GET /", "script GET /src/main.ts"]) == "Program UsersController GetUser GetUserHandler Users Db User Log LogText src/main.ts e2e/a.spec.ts e2e/help.ts"
+    // A route whose start is not known does not hide another, and a number is no name.
+    let more = api()
+    more.push(Src { path: "api/Tags.cs", text: "static class Tags { static void Map(this IEndpointRouteBuilder r) { r.MapGet(\"/tags\", () => 1); r.MapGet(\"/{x}\", () => 1); } }" })
+    let one = matters(more, ["fetch GET /x/api/users/0"])
+    assert one.contains("GetUserHandler")
+    // Through a proxy that takes the start away.
+    assert matters(api(), ["fetch GET /backend/api/todos"]).contains("TodosController")
+}
+
+test "new routes, and what constructors ask for, count for all" {
+    let base = narrowed(api(), "web/e2e/a.spec.ts", ["fetch GET /api/todos"])
+    let files = api()
+    files[3].text = files[3].text.replace("{ [HttpGet", "{ [HttpPost] public int Add() => 1; [HttpGet")
+    assert narrowed(files, "web/e2e/a.spec.ts", ["fetch GET /api/todos"]) != base
+    files = api()
+    files[7].text = files[7].text.replace("Users(Db d)", "Users(Db d, IClock c)")
+    assert narrowed(files, "web/e2e/a.spec.ts", ["fetch GET /api/todos"]) != base
+}
+
+fn why_not(f: Vec<Src>, a: Vec<str>) -> str { narrowed(f, "web/e2e/a.spec.ts", a) }
+
+test "what cannot be told counts for all" {
+    assert why_not(api(), ["fetch GET /api/other"]) == "no route is known for fetch GET /api/other"
+    assert why_not(api(), ["image GET /api/users/0/face"]).starts_with("no route") && why_not(api(), ["lost * /"]).starts_with("no route")
+    let files = api()
+    files.push(Src { path: "api/Find.cs", text: "class Find { void F() { typeof(Find).Assembly.GetTypes(); } }" })
+    assert why_not(files, []) == "api/Find.cs finds code in a way that is not read"
+    files = api()
+    files[18].text = "import 'node:child_process'"
+    assert why_not(files, []) == "web/e2e/help.ts can do more than ask"
+    files = api()
+    files.push(Src { path: "api/Other.cs", text: "var x = Host.CreateDefaultBuilder(args);" })
+    assert why_not(files, []).starts_with("several programs")
+}
+
+test "requests as they were written down" {
+    let r = "[\"/r/a.spec.ts\",\"live\",\"\",\"\"]\n[\"/r/a.spec.ts\",\"fetch\",\"GET\",\"http://localhost:5/Api/todos/17?x=1\"]\n[\"/r/a.spec.ts\",\"font\",\"GET\",\"https://fonts.example.com/a\"]\n[\"*\",\"http\",\"POST\",\"http://127.0.0.1:5/login\"]\n[\"/r/b.spec.ts\",\"fetch\",\"GET\",\"http://localhost/x\"]"
+    let a = read_asks(r)
+    assert a.len() == 1 && a.get("/r/a.spec.ts")? == ["fetch GET /api/todos/0", "http POST /login"]
+}

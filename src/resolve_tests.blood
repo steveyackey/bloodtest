@@ -4,6 +4,12 @@ struct Src { path: str, text: str }
 
 fn plan_of(files: Vec<Src>) -> Plan { plan_in(files, Map.new()) }
 
+fn nodes_of(files: Vec<Src>) -> Vec<Node> {
+    let nodes = [node_of(f.path, std.bytes.of_str(f.text), Mode.plain()) for f in files]
+    nodes.sort_by { a, b => a.path.cmp(b.path) }
+    nodes
+}
+
 fn plan_in(files: Vec<Src>, env: Map<str, str>) -> Plan {
     let rules = ""
     for f in files { if f.path == RULES_FILE { rules = f.text.clone() } }
