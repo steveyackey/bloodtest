@@ -12,6 +12,7 @@ bloodtest run --all          # everything
 bloodtest web/ api/          # only below these
 bloodtest run --since main   # for CI: pass over what is as it was where the branch left main
 bloodtest run --shard 1/2    # for CI: the part of the first of two machines
+bloodtest run --since main --audit   # run everything, and say which failures would not have been picked
 bloodtest --timeout 60       # the limit for a test, in seconds
 bloodtest list --summary     # a line for each tool; --json for programs
 bloodtest --e2e              # browser tests too, which are otherwise only listed
@@ -132,6 +133,8 @@ If the client is generated, generate it before `bloodtest`: a client that Git ig
 
 **What is left behind.** Each tool runs in a session of its own. When `bloodtest` is interrupted it ends them, and the test programs that Blood 0.0.22 would leave running for ever. If `bloodtest` itself is killed, the next run in the checkout does it. Descriptors that whoever started `bloodtest` left open are not passed on.
 
+**Rust** is picked by the program, too. After an edit Cargo builds the tests that the graph names, and those whose program came out as it was when it passed, with the same data, do not run again: so an edit of one function runs the tests that hold it, and a comment mostly runs none. What only debuggers and linkers read does not count. The programs of the test's own crate do, as it may start them. `--all` runs them all the same. It takes Cargo's `runner`, so where a repository or `~/.cargo` sets one, and for crates with examples in comments, it is left out.
+
 **Blood** runs package by package, side by side, as many as half the cores and the free memory allow (1.3 GB for each); `--jobs N` sets it. A package with more than 60 files of tests runs in up to four parts. Each has its own store in `.bloodtest/blood/`, up to 4 GB together, or `BLOODTEST_STORES_GB`. What does not fit, or leaves less than 10 GB on the disk, is dropped as soon as its package is done. If you set `BLOODTEST_STORES_GB`, only that limit counts, and the 10 GB no longer do.
 
 Blood 0.0.22 can run old code from its store: after `g(a, b)` became `g(b, a)`, with two values of one type, the test may run what was there before. So a test that fails with a store in use is run again from nothing before it is said to have failed, and a pass counts for everybody only if the store was empty. One with a store in use counts in this checkout alone, not in other worktrees and not in CI. `bloodtest --fresh` runs those from nothing; with `CI` set, that is always so.
@@ -177,7 +180,11 @@ steps:
 
 What belongs to which part depends on the commit alone, so together they run everything, whatever each has in its cache. `bloodtest times` writes how long things took here into `bloodtest.times`; commit it now and then, and the parts take about equally long. `bloodtest list --json` says beforehand what would run, with tool, kind and time, for a job that starts others.
 
-**CI should not choose by bloodtest alone yet.** Run everything on main, or each night, and see that nothing fails there that a branch had passed over.
+**CI should not choose by bloodtest alone yet.** Let it run everything and say what it would have done:
+
+    bloodtest run --since origin/main --audit
+
+This runs all tests, and ends with how many would have been picked and with each failure that would have been missed; on GitHub that is a warning at the run. Without surprises for a while, take `--audit` away on branches and keep running everything on main.
 
 What was tried so far, on old commits of one large repository: the code of a commit was put back while its tests stayed, all of Vitest and pytest ran before and after, and each file of tests with another outcome had to be picked.
 
@@ -209,6 +216,7 @@ The first row says little, as nearly everything was picked, and the second rests
 | `test/picks.sh` | Vue, ASP.NET and Playwright in Chrome: each file broken once, and each test that fails must have been picked |
 | `test/blood.sh` | Blood packages side by side, old code in their stores, limits, signals, what killed runs leave, parts and shards |
 | `test/ci.sh` | `--since`, `watch`, interrupted runs |
+| `test/same.sh` | Rust: programs that are as they were when they passed |
 | `test/worktrees.sh` | ten worktrees that watch at once, two runs in one |
 | `nix flake check` | the package, `grow.sh`, `ci.sh`, `worktrees.sh` and `blood.sh`, on Linux too |
 

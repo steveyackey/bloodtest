@@ -30,9 +30,12 @@ pub struct Local {
     pub ms: Map<str, u64>
     /// The stamp and the version of each tool, by its path.
     pub tools: Map<str, Vec<str>>
+    /// With which programs and which data the tests of a target passed, the newest last. Paths of this
+    /// checkout are in the programs.
+    pub programs: Map<str, Vec<str>>
 }
 
-pub fn Local.new() -> Local { Local { seen: Map.new(), ran: Map.new(), passes: Map.new(), failed: Set.new(), picks: Map.new(), desk: Map.new(), ms: Map.new(), tools: Map.new() } }
+pub fn Local.new() -> Local { Local { seen: Map.new(), ran: Map.new(), passes: Map.new(), failed: Set.new(), picks: Map.new(), desk: Map.new(), ms: Map.new(), tools: Map.new(), programs: Map.new() } }
 
 /// To be raised with every change to what strip.blood or facts.blood write: an older graph is then
 /// read anew instead of believed.
@@ -153,6 +156,7 @@ pub fn local_text(l: Local) -> str {
     for k in l.desk.keys_view() { if l.desk.get_view(k) is .Some(v) { out.push("d\t${enc(k)}\t${list(v)}\n") } }
     for k in l.ms.keys_view() { out.push("t\t${enc(k)}\t${l.ms.get(k) ?? 0}\n") }
     for k in l.tools.keys_view() { if l.tools.get_view(k) is .Some(v) { out.push("v\t${enc(k)}\t${list(v)}\n") } }
+    for k in l.programs.keys_view() { if l.programs.get_view(k) is .Some(v) { out.push("b\t${enc(k)}\t${list(v)}\n") } }
     out.push(picks_text(l.picks))
     out
 }
@@ -176,6 +180,8 @@ pub fn parse_local(text: str) -> Local {
             l.passes.insert(key, unlist(p[2]))
         } else if p[0] == "d" && p.len() == 3 {
             l.desk.insert(key, unlist(p[2]))
+        } else if p[0] == "b" && p.len() == 3 {
+            l.programs.insert(key, unlist(p[2]))
         } else if p[0] == "v" && p.len() == 3 {
             // A stamp that is empty leaves one word.
             let said = unlist(p[2])

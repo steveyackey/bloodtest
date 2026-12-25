@@ -1954,11 +1954,14 @@ fn Walk.from(mut w: Walk, g: Graph, leaves: Vec<str>, fence: u64, root: u64) {
 }
 
 /// For each unit a hash that changes whenever a file that it can reach changes, comes or goes.
-pub fn fingerprints(p: Plan) -> Vec<str> needs { std.tasks.Tasks } {
+pub fn fingerprints(p: Plan) -> Vec<str> needs { std.tasks.Tasks } { prints_with(p, [leaf(p.graph, i) for i in 0..p.graph.names.len()]) }
+
+/// What a node by itself adds to a fingerprint.
+fn leaf(g: Graph, i: u64) -> str { if g.hash[i].is_empty() { "" } else { "=${hash_of(std.bytes.of_str("${g.names[i]}\t${g.hash[i]}"))}" } }
+
+fn prints_with(p: Plan, leaves: Vec<str>) -> Vec<str> needs { std.tasks.Tasks } {
     let g = p.graph
     let n = g.names.len()
-    let leaves: Vec<str> = []
-    for i in 0..n { leaves.push(if g.hash[i].is_empty() { "" } else { "=${hash_of(std.bytes.of_str("${g.names[i]}\t${g.hash[i]}"))}" }) }
     let behind: Vec<Vec<u64>> = []
     for _ in g.fences { behind.push([]) }
     for i in 0..p.units.len() { behind[g.fence.get(p.units[i].node) ?? 0].push(i) }

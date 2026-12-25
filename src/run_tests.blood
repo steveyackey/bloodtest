@@ -72,3 +72,24 @@ test "an answer of git that is cut short is none" {
     assert without_end(std.bytes.of_str("a\0b\0\n-- all of it --")) == .Some(std.bytes.of_str("a\0b\0"))
     assert without_end(std.bytes.of_str("a\0b")).is_none() && without_end([]).is_none()
 }
+
+test "the programs that Cargo names" {
+    let line = "{\"reason\":\"compiler-artifact\",\"manifest_path\":\"/r/a/Cargo.toml\",\"target\":{\"src_path\":\"/r/a/tests/x.rs\"},\"profile\":{\"test\":true},\"executable\":\"/t/x-1\"}"
+    let all = built("Compiling a\n$line\n{\"reason\":\"compiler-artifact\",\"executable\":null}\n{\"reason\":\"build-finished\"}", "/r")
+    assert all.len() == 1
+    assert all[0].crate_dir == "a" && all[0].source == "a/tests/x.rs" && all[0].tests && all[0].path == "/t/x-1"
+}
+
+test "a file that is no program counts as a whole" {
+    let short = std.bytes.of_str("abc")
+    assert loaded_hash(short) == hash_of(short)
+    // It says that it is one, and is cut short.
+    let mach: Vec<u8> = Vec.filled(40, 255u8)
+    mach.put_u32_le(0, 0xFEEDFACF)
+    assert loaded_hash(mach) == hash_of(mach)
+    let elf: Vec<u8> = Vec.filled(80, 255u8)
+    elf.put_u32_le(0, 0x464C457F)
+    elf[4] = 2
+    elf[5] = 1
+    assert loaded_hash(elf) == hash_of(elf)
+}

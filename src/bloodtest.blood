@@ -10,6 +10,7 @@ const HELP: str = "bloodtest: runs only the tests that a change can reach
   bloodtest --e2e --pick       of those, only the ones whose requests lead to a change
   bloodtest --only KIND        only unit, integration, e2e or proof; several with commas
   bloodtest run --since REF    for CI: pass over what is as it was where this branch left REF
+  bloodtest run --since REF --audit   run everything, and say which failures would not have been picked
   bloodtest run --shard 1/2    for CI: the part of the first of two machines
   bloodtest run --fresh        Blood from nothing, also what passed only with what it had kept
   bloodtest --timeout SEC      the limit for a test, where the tool has one; Blood's is 120
@@ -34,8 +35,9 @@ struct World { place: Place, root: str, prefix: str, nodes: Vec<Node>, man: Map<
 /// What is asked for: `all`, also what has passed; `within` these paths; only of these `kinds`, or
 /// if there are none, of all but tests in a browser.
 /// `pick`: browser tests one by one, by what they asked for.
+/// `audit`: say in the end what of the failures would not have been picked.
 /// `fresh`: what Blood passed with what it had kept does not count. `ci`: this is a CI system.
-struct Ask { all: bool, within: Vec<str>, kinds: Vec<Kind>, pick: bool, fresh: bool = false, ci: bool = false, seconds: u64 = 0, jobs: u64 = 0, shard: Option<Shard> = Option.None }
+struct Ask { all: bool, within: Vec<str>, kinds: Vec<Kind>, pick: bool, fresh: bool = false, ci: bool = false, seconds: u64 = 0, jobs: u64 = 0, shard: Option<Shard> = Option.None, audit: bool = false }
 
 /// How things were at a commit: the fingerprints of the units, and what they were made of.
 struct Base { prints: Map<str, str>, hashes: Map<str, str> }
@@ -594,6 +596,9 @@ struct Tally {
     loose: u64
     /// Passed with what Blood had kept.
     warm: u64
+    /// Units that are the same programs, with the same data, as when they passed.
+    same: u64
+    programs: Map<u64, str>
     since: u64
     logs: u64
     last: str
@@ -643,7 +648,7 @@ fn Tally.note(mut t: Tally, units: Vec<Unit>, prints: Map<u64, str>, b: Batch, v
     t.waiting.failed.append_copy(v.failed)
     // What is known is kept as it comes, so that stopping loses little.
     if !end && std.sys.Clock.now() - t.since < 2000000000 { return }
-    settle(mut t.w, units, prints, t.waiting, t.asked, mut t.moved)?
+    settle(mut t.w, units, prints, t.waiting, t.asked, t.programs, mut t.moved)?
     t.passed += t.waiting.passed.len()
     t.bad.append_copy(t.waiting.failed)
     t.waiting = Verdict { passed: [], failed: [] }
@@ -656,6 +661,13 @@ fn untested(w: World, ask: Ask) -> Vec<str> { [p.clone() for p in ask.within if 
 fn run(move w: World, ask: Ask) -> u8 needs { Kernel, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let none = untested(w, ask)
     if !none.is_empty() { fail Failed { why: "no tests at ${std.text.join(none, ", ")}" } }
+    let picked: Set<u64> = Set.new()
+    if ask.audit {
+        let less = ask.clone()
+        less.all = false
+        let (would, _, _) = choose(mut w, less)
+        for c in would { picked.insert(c.unit) }
+    }
     let (chosen, kept, later) = choose(mut w, ask)
     save(w)?
     show(w, chosen, kept, later)
@@ -669,9 +681,11 @@ fn run(move w: World, ask: Ask) -> u8 needs { Kernel, std.sys.Env, std.sys.Fs, s
     let prints: Map<u64, str> = Map.new()
     for c in chosen { prints.insert(c.unit, c.print.clone()) }
     w.local.ran = move hashes
+    let data: Vec<str> = if chosen.any({ c => units[c.unit].runner == .Cargo }) { data_prints(w.plan) } else { [] }
+    let before = w.local.programs.clone()
     let times = w.local.ms.clone()
     let cores = w.cores
-    let t = Tally { w, waiting: Verdict { passed: [], failed: [] }, asked: Map.new(), passed: 0, bad: [], late: [], silent: [], moved: 0, loose: 0, warm: 0, since: std.sys.Clock.now(), logs: 0, last: "" }
+    let t = Tally { w, waiting: Verdict { passed: [], failed: [] }, asked: Map.new(), passed: 0, bad: [], late: [], silent: [], moved: 0, loose: 0, warm: 0, same: 0, programs: Map.new(), since: std.sys.Clock.now(), logs: 0, last: "" }
     let place = t.w.place.clone()
     let all = batches(units, [c.unit for c in chosen])
     let blood = [b.clone() for b in all if b.runner == .Blood]
@@ -681,10 +695,26 @@ fn run(move w: World, ask: Ask) -> u8 needs { Kernel, std.sys.Env, std.sys.Fs, s
         b.record = ask.pick && b.runner == .Playwright
         say("")
         let ours = b.runner != .Playwright || serves_itself(root, units, b, how.man)
-        let v = try { if b.runner == .Playwright { run_browser(place, how, units, b)? } else { run_apart(how, units, b, "$root/$LOCAL_DIR/report")? } } catch { std.sys.IoError { .. } => {
+        let same: Vec<u64> = []
+        if b.runner == .Cargo {
+            say("cargo test: building")
+            let made = programs_of(how, units, b)
+            for i in b.units {
+                let hash = made.hash.get_cloned(i) ?? continue
+                let one = "$hash-${data[i]}"
+                t.programs.insert(i, one.clone())
+                if ask.all || !(before.get_cloned(units[i].key) ?? []).contains(one) { continue }
+                same.push(i)
+                b.same.append_cloned(made.paths.get_cloned(i) ?? [])
+            }
+            t.same += same.len()
+        }
+        let v = try { if same.len() == b.units.len() { Verdict { passed: same.clone(), failed: [] } } else if b.runner == .Playwright { run_browser(place, how, units, b)? } else { run_apart(how, units, b, "$root/$LOCAL_DIR/report")? } } catch { std.sys.IoError { .. } => {
             say("cannot start ${b.runner.tag()} in ${start_dir(root, b)}: is it installed?")
             Verdict { passed: [], failed: [] }
         } }
+        // Of those Cargo or nextest says nothing, or that none of their tests ran.
+        if v.lost == 0 { for i in same { if !v.passed.contains(i) && !v.failed.contains(i) { v.passed.push(i) } } }
         t.note(units, prints, b, v, ours, n + 1 == others.len())?
     }
     if blood.len() > 0 {
@@ -714,11 +744,31 @@ fn run(move w: World, ask: Ask) -> u8 needs { Kernel, std.sys.Env, std.sys.Fs, s
     for n in t.w.notes { say(n) }
     if t.moved > 0 { say("${t.moved} passed, but files they use changed meanwhile, so they will run again") }
     if t.silent.len() > 0 { say("${t.silent.len()} gave no result, so they will run again") }
+    if t.same > 0 { say("${t.same} are the same programs, with the same data, as when they passed, so they did not run again") }
     if t.loose > 0 { say("${t.loose} passed against a server that Playwright did not start itself. It can be another checkout's, so that is not kept") }
     if t.warm > 0 { say("${t.warm} passed with what Blood had kept, which can be old code, so that counts in this checkout only: bloodtest --fresh runs them from nothing") }
     if later.len() > 0 { say("${later.len()} browser tests are affected too: bloodtest --e2e") }
     say("${t.passed + t.loose} passed, ${t.bad.len()} failed${if t.late.len() > 0 { " (${t.late.len()} timed out)" } else { "" }}, $kept unchanged")
+    if ask.audit { audit(units, [c.unit for c in chosen], picked, t.bad, t.w.local.ms) }
     if t.bad.len() > 0 || t.silent.len() > 0 { 1 } else { 0 }
+}
+
+/// Says how a run of only what is picked would have gone beside this one of everything.
+fn audit(units: Vec<Unit>, all: Vec<u64>, picked: Set<u64>, bad: Vec<u64>, ms: Map<str, u64>) needs { std.sys.Env, std.sys.Stdio } {
+    let took = [ms.get(units[i].key) ?? 0 for i in all]
+    let whole: u64 = 0
+    let part: u64 = 0
+    for k in 0..all.len() {
+        whole += took[k]
+        if picked.contains(all[k]) { part += took[k] }
+    }
+    say("audit: ${[i for i in all if picked.contains(i)].len()} of ${all.len()} would have been picked, about ${span(part)} of ${span(whole)}")
+    let missed = [units[i].key.clone() for i in bad if !picked.contains(i)]
+    for m in missed {
+        let what = "$m failed, though nothing that it is known to use has changed"
+        say(if std.sys.Env.var("GITHUB_ACTIONS").is_some() { "::warning title=bloodtest would have missed this::$what" } else { "audit: $what" })
+    }
+    if missed.is_empty() { say("audit: ${bad.len()} failed, and none of them would have been missed") }
 }
 
 /// Tests one package of Blood, as soon as there is memory for it beside the others.
@@ -786,7 +836,7 @@ fn serves_itself(root: str, units: Vec<Unit>, b: Batch, man: Map<str, str>) -> b
 /// Writes down how units went. A pass is one of the files as they were before and after: what was
 /// edited, or written by the tests, in the meantime was perhaps not what ran.
 /// Of `v`, `late` are here those that passed with what Blood had kept.
-fn settle(mut w: World, units: Vec<Unit>, prints: Map<u64, str>, v: Verdict, asked: Map<u64, Vec<str>>, mut moved: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Failed, std.sys.IoError } {
+fn settle(mut w: World, units: Vec<Unit>, prints: Map<u64, str>, v: Verdict, asked: Map<u64, Vec<str>>, programs: Map<u64, str>, mut moved: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Failed, std.sys.IoError } {
     let after = look(w.place, w.local.clone())?
     after.notes = w.notes.clone()
     let apps: Map<u64, App> = Map.new()
@@ -795,7 +845,12 @@ fn settle(mut w: World, units: Vec<Unit>, prints: Map<u64, str>, v: Verdict, ask
     let fresh = fingerprints(after.plan)
     for i in 0..fresh.len() { now.insert(after.plan.units[i].key.clone(), fresh[i].clone()) }
     let good: Vec<(str, str)> = []
-    for i in v.failed { after.local.failed.insert(units[i].key.clone()) }
+    for i in v.failed {
+        after.local.failed.insert(units[i].key.clone())
+        // One that has passed, too, is not to be believed.
+        let ran = after.local.programs.remove(units[i].key) ?? []
+        after.local.programs.insert(units[i].key.clone(), [r.clone() for r in ran if r != (programs.get_cloned(i) ?? "")])
+    }
     for i in v.passed {
         let key = units[i].key.clone()
         let print = prints.get(i) ?? continue
@@ -816,6 +871,10 @@ fn settle(mut w: World, units: Vec<Unit>, prints: Map<u64, str>, v: Verdict, ask
             let held = after.local.desk.remove(key) ?? []
             after.local.desk.insert(key, remember(held, print, MEMORY))
             continue
+        }
+        if programs.get_cloned(i) is .Some(made) {
+            let ran = after.local.programs.remove(key) ?? []
+            after.local.programs.insert(key.clone(), remember(ran, made, MEMORY))
         }
         let held = after.local.passes.remove(key) ?? []
         good.push((key.clone(), print.clone()))
@@ -902,7 +961,7 @@ fn is_one(s: str, all: [str]) -> bool {
 fn read_args(args: Vec<str>) -> (Map<str, str>, Vec<str>) fails { Failed } {
     let given: Map<str, str> = Map.new()
     let paths: Vec<str> = []
-    let plain: Vec<str> = ["--all", "--check", "--pick", "--e2e", "--fresh", "--summary", "--json"]
+    let plain: Vec<str> = ["--all", "--check", "--pick", "--e2e", "--fresh", "--summary", "--json", "--audit"]
     let i: u64 = 0
     while i < args.len() {
         let a = args[i].clone()
@@ -938,6 +997,7 @@ fn takes(verb: str, name: str) -> bool {
     if verb == "graph" { return name == "--check" }
     if verb == "times" || name == "--check" { return false }
     if name == "--summary" || name == "--json" { return verb == "list" }
+    if name == "--audit" { return verb == "run" }
     if name == "--timeout" || name == "--jobs" { return verb != "list" }
     if name == "--since" { return verb != "watch" }
     true
@@ -963,6 +1023,8 @@ fn act() -> u8 needs { Kernel, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Pro
     } else if given.contains("--e2e") { kinds.append_copy([Kind.Unit, Kind.Integration, Kind.E2e, Kind.Proof]) }
     let shard: Option<Shard> = .None
     if given.get_cloned("--shard") is .Some(s) { shard = .Some(Shard.parse(s) ?? fail Failed { why: "--shard needs a part such as 1/2, not $s" }) }
+    let audited = given.contains("--audit")
+    if audited && since.is_empty() { fail Failed { why: "--audit needs --since REF, to know what has changed" } }
     let place = find_place()?
     let within: Vec<str> = []
     for p in paths {
@@ -976,7 +1038,7 @@ fn act() -> u8 needs { Kernel, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Pro
         within.push(q)
     }
     let ci = (std.sys.Env.var("CI") ?? "") != "" && (std.sys.Env.var("CI") ?? "") != "false"
-    let ask = Ask { all: given.contains("--all"), within: within.clone(), kinds, pick: given.contains("--pick"), fresh: ci || given.contains("--fresh"), ci, seconds: number(given, "--timeout")?, jobs: number(given, "--jobs")?, shard }
+    let ask = Ask { all: audited || given.contains("--all"), audit: audited, within: within.clone(), kinds, pick: given.contains("--pick"), fresh: ci || given.contains("--fresh"), ci, seconds: number(given, "--timeout")?, jobs: number(given, "--jobs")?, shard }
     if verb == "watch" {
         keep_watch(place, ask)?
         return 0

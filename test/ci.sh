@@ -41,11 +41,22 @@ expect "the CI system's variables do not count" "$(GITHUB_SHA=1 picked --since m
 rm out.txt
 if "$bin" list --since nowhere > /dev/null 2>&1; then expect "an unknown base" fails passes; else expect "an unknown base" 2 $?; fi
 
+# A test that uses what nobody can see.
+mkdir e && printf 'package e\n\nimport ("os"; "testing")\n\nfunc TestE(t *testing.T) { if _, err := os.Stat("../.git/breaks"); err == nil { t.Fatal() } }\n' > e/e_test.go
+git add -A && git commit -qm e
+"$bin" run --since HEAD --audit > "$dir/.git/out" 2>&1 && expect "an audit in which nothing fails" "audit: 0 failed, and none of them would have been missed" "$(tail -1 "$dir/.git/out")"
+touch .git/breaks
+if "$bin" run --since HEAD --audit > "$dir/.git/out" 2>&1; then expect "an audit fails with its tests" fails passes; fi
+expect "an audit names what would have been missed" "audit: go test e failed, though nothing that it is known to use has changed" "$(tail -1 "$dir/.git/out")"
+expect "and how much would have been picked" 1 "$(grep -c 'audit: 0 of 3 would have been picked' "$dir/.git/out")"
+rm .git/breaks
+if "$bin" run --audit > /dev/null 2>&1; then expect "an audit needs a base" fails passes; else expect "an audit needs a base" 2 $?; fi
+
 "$bin" watch > "$dir/.git/watch.log" 2>&1 &
 watcher=$!
 until_line() { for _ in $(seq 100); do grep -q "$1" .git/watch.log && return 0; sleep 0.1; done; echo "WRONG: no '$1'"; cat .git/watch.log; exit 1; }
 until_line 'watching'
 printf 'package b\n\nfunc F() int { return 9 }\n' > b/b.go
-until_line '1 passed, 0 failed, 1 unchanged'
+until_line '1 passed, 0 failed, 2 unchanged'
 echo "ok: watch runs what a change reaches"
 exit $wrong

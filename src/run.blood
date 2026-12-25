@@ -32,8 +32,8 @@ pub struct How { pub root: str, pub man: Map<str, str>, pub seconds: u64, pub fr
 
 fn read_or_nothing(path: str) -> str needs { std.sys.Fs } { std.text.from_utf8_lossy(std.sys.Fs.read(path) ?? []) }
 
-/// The units of one call to a tool, as places in `Plan.units`.
-pub struct Batch { pub runner: Runner, pub dir: str, pub units: Vec<u64>, pub whole: bool, pub record: bool = false }
+/// The units of one call to a tool, as places in `Plan.units`. `same`: programs that need not run.
+pub struct Batch { pub runner: Runner, pub dir: str, pub units: Vec<u64>, pub whole: bool, pub record: bool = false, pub same: Vec<str> = [] }
 
 /// More names than this in one call come near what a command line can hold.
 const MOST: u64 = 300
@@ -645,6 +645,7 @@ pub fn run_batch(how: How, units: Vec<Unit>, b: Batch, name: str) -> Verdict nee
             line = cargo_line(units, b, "$name.toml")
         }
     }
+    pass_over(mut line, name, b.same)?
     let told = with_limit(b.runner, how.seconds, b.runner == .Dotnet && new_platform(b.dir, how.man), mut line) || nextest
     let limit = if told { 0 } else { how.seconds * 1000000000 * b.units.len() }
     // These say only in what they print how each part went.
@@ -752,7 +753,7 @@ pub fn run_apart(how: How, units: Vec<Unit>, b: Batch, name: str) -> Verdict nee
         let half = (rest.len() + 1) / 2
         for part in [rest.slice(0, half), rest.slice(half, rest.len())] {
             if part.is_empty() { continue }
-            let more = run_apart(how, units, Batch { runner: b.runner, dir: b.dir.clone(), units: part.clone(), whole: false }, name)?
+            let more = run_apart(how, units, Batch { runner: b.runner, dir: b.dir.clone(), units: part.clone(), whole: false, same: b.same.clone() }, name)?
             v.join(more)
         }
         return v
@@ -766,14 +767,14 @@ pub fn run_apart(how: How, units: Vec<Unit>, b: Batch, name: str) -> Verdict nee
     let rest = [i for i in b.units if !lost.contains(crate_of(units[i]))]
     let all = Verdict { passed: [], failed: [], said: v.said.clone() }
     if rest.len() > 0 && rest.len() < b.units.len() {
-        all.join(run_apart(how, units, Batch { runner: .Cargo, dir: b.dir.clone(), units: rest.clone(), whole: false }, name)?)
+        all.join(run_apart(how, units, Batch { runner: .Cargo, dir: b.dir.clone(), units: rest.clone(), whole: false, same: b.same.clone() }, name)?)
         for i in b.units { if !rest.contains(i) { all.failed.push(i) } }
         return all
     }
     let parts: Vec<Batch> = []
     for i in b.units {
         let n = parts.len()
-        if n > 0 && crate_of(units[parts[n - 1].units[0]]) == crate_of(units[i]) { parts[n - 1].units.push(i) } else { parts.push(Batch { runner: b.runner, dir: b.dir.clone(), units: [i], whole: false }) }
+        if n > 0 && crate_of(units[parts[n - 1].units[0]]) == crate_of(units[i]) { parts[n - 1].units.push(i) } else { parts.push(Batch { runner: b.runner, dir: b.dir.clone(), units: [i], whole: false, same: b.same.clone() }) }
     }
     if parts.len() < 2 { return v }
     for p in parts {

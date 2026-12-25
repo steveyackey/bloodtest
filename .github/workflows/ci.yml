@@ -1,0 +1,43 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - run: nix flake check -L
+
+  tools:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - run: nix build .#bloodtest
+      - run: echo "BLOODTEST=$PWD/result/bin/bloodtest" >> "$GITHUB_ENV"
+      # Everything runs, and what would have been missed by picking is named.
+      - run: nix develop -c "$BLOODTEST" run --since HEAD~1 --audit
+      - run: nix develop -c bash test/e2e.sh
+      - run: nix develop -c bash test/same.sh
+      - run: nix develop -c bash test/dotnet.sh
+      - run: nix develop -c bash test/vue_dotnet.sh
+      - run: nix develop -c bash test/picks.sh
