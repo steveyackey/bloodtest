@@ -87,3 +87,7 @@ test "vue: only the scripts are stripped" {
     assert vue("<script setup lang=\"ts\">\n// a\nlet x = 1 // b\n</script>\n\n<template>\n  <a>// c</a>\n<!-- d -->\n</template>\n") == "<script setup lang=\"ts\">\nlet x = 1\n</script>\n\n<template>\n  <a>// c</a>\n<!-- d -->\n</template>\n"
     assert vue("<template>\n<script>\n</template>\n") == "<template>\n<script>\n</template>\n"
 }
+
+test "what a build puts into JSON.parse is data" {
+    assert std.text.from_utf8_lossy(without_json(std.bytes.of_str("a = JSON.parse(\"x from \\\"y\\\"\"); b = JSON.parse(c); d"))) == "a = JSON.parse(); b = JSON.parse(c); d"
+}

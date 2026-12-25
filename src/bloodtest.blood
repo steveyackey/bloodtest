@@ -53,13 +53,69 @@ fn listed(root: str, kind: Vec<str>) -> Vec<str> needs { std.sys.Process } fails
 
 fn read_or_empty(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "" }
 
-/// The text of a file that an import without its ending means, or nothing.
-fn built_file(path: str) -> str needs { std.sys.Fs } {
-    for end in ["", ".ts", ".tsx", ".js", ".mjs", ".vue", ".d.ts", ".json", "/index.ts", "/index.tsx", "/index.js"] {
-        let text = read_or_empty("$path$end")
-        if !text.is_empty() { return text }
+const BUILT_ENDS: [str; 12] = ["", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".vue", ".d.ts", ".json", "/index.ts", "/index.tsx", "/index.js"]
+
+/// More files than this that Git does not know are not looked through.
+const BUILT_MOST: u64 = 3000
+
+/// Follows a file that Git does not know, one that a build wrote, through all it imports. Answers a
+/// hash of those that Git does not know either, and links `i` to those it does. Where a name
+/// may lead anywhere, `i` depends on all JavaScript.
+fn follow_built(root: str, i: u64, path: str, deps: Set<str>, mut g: Graph) -> str needs { std.sys.Fs } {
+    let next: Vec<str> = [path.clone()]
+    let seen: Set<str> = Set.new()
+    let hashes: Vec<str> = []
+    let lost = false
+    while next.len() > 0 {
+        let p = next.pop() ?? break
+        if !seen.insert(p.clone()) { continue }
+        let known = false
+        if p != path {
+            for end in BUILT_ENDS { if g.index.get_cloned("$p$end") is .Some(j) { if j < g.files {
+                g.link(i, j)
+                known = true
+            } } }
+            // As TypeScript writes `./a.js` for a.ts.
+            if !known && p.ends_with(".js") { if g.index.get_cloned("${p[0..p.len() - 3]}.ts") is .Some(j) {
+                g.link(i, j)
+                known = true
+            } }
+        }
+        if known { continue }
+        let at_ = ""
+        let text = ""
+        let tries: Vec<str> = ["$p$e" for e in BUILT_ENDS]
+        if p.ends_with(".js") { tries.push("${p[0..p.len() - 3]}.ts") }
+        for t in tries {
+            text = read_or_empty("$root/$t")
+            if !text.is_empty() {
+                at_ = t.clone()
+                break
+            }
+        }
+        if text.is_empty() { continue }
+        hashes.push("$at_ ${hash_of(std.bytes.of_str(text))}")
+        if !is_js(at_) { continue }
+        if seen.len() > BUILT_MOST {
+            lost = true
+            break
+        }
+        let f = facts_of(at_, .Ts, strip(at_, .Ts, without_json(std.bytes.of_str(text))).text, false)
+        if f.opaque { lost = true }
+        for r in f.refs {
+            let spec = if r.starts_with("~.") { r[1..r.len()].clone() } else { r.clone() }
+            if spec.starts_with(".") {
+                if norm("${dir_name(at_)}/$spec") is .Some(t) { next.push(t.clone()) } else { lost = true }
+                continue
+            }
+            let mark = spec.byte(0)
+            if mark == '%' || mark == '$' || mark == '<' || mark == '=' || mark == '&' { continue }
+            if !node_builtin(package_part(spec)) && !deps.contains(package_part(spec)) { lost = true }
+        }
     }
-    ""
+    if lost { if g.index.get_cloned(any_of(.Ts)) is .Some(any) { g.link(i, any) } }
+    hashes.sort()
+    if hashes.is_empty() { "none" } else { hash_of(std.bytes.of_str(std.text.join(hashes, "\n"))) }
 }
 
 /// Variables that differ between shells, or between runs of a CI system, and say nothing about the code.
@@ -81,17 +137,13 @@ fn plan_here(root: str, nodes: Vec<Node>, man: Map<str, str>) -> Plan needs { st
         }
     }
     let plan = build(nodes, man, env)
+    let deps = all_deps(man)
     // What code imports from outside of Git is as it is on disk, if it is there at all.
     for i in plan.graph.files..plan.graph.names.len() {
         if !plan.graph.names[i].starts_with(UNTRACKED) { continue }
         let path = plan.graph.names[i][UNTRACKED.len()..plan.graph.names[i].len()].clone()
-        let text = built_file("$root/$path")
-        plan.graph.hash[i] = if text.is_empty() { "none" } else { hash_of(std.bytes.of_str(text)) }
-        // It may import what is in Git again, and is not looked through.
-        if text.contains("'.") || text.contains("\".") {
-            let any = plan.graph.index.get(any_of(.Ts)) ?? continue
-            plan.graph.link(i, any)
-        }
+        let hash = follow_built(root, i, path, deps, mut plan.graph)
+        plan.graph.hash[i] = move hash
     }
     plan
 }

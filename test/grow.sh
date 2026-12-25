@@ -170,4 +170,17 @@ t proofs/Queue.tla "Queue QueueSmall"
 t proofs/QueueSmall.cfg QueueSmall
 t core/rank/src/lib.rs "src runs.rs helps.rs"
 
+# 7. A client that a build writes and Git ignores: it is followed to the files in Git that it uses.
+put web/.gitignore <<<'src/gen/'
+put web/src/gen/sdk.ts <<<$'import { send } from "./core"\nexport const list = () => send("/todos")'
+put web/src/gen/core.ts <<<$'import { wire } from "../lib/wire"\nexport const send = (p: string) => wire(p)'
+put web/src/lib/wire.ts <<<'export const wire = (p: string) => p'
+put web/src/lib/alone.ts <<<'export const alone = 1'
+put web/src/sdk.test.ts <<<$'import { test } from "vitest"\nimport { list } from "./gen/sdk"\ntest("sdk", () => { list() })'
+step "7. a generated client"
+t web/src/gen/sdk.ts sdk
+t web/src/gen/core.ts sdk
+t web/src/lib/wire.ts sdk
+t web/src/lib/alone.ts ""
+
 if [ $wrong = 0 ]; then echo "all $looks changes chose what they should"; else echo "$wrong of $looks wrong"; exit 1; fi

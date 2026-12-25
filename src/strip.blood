@@ -567,6 +567,22 @@ fn strip_vue(d: [u8]) -> Option<Vec<u8>> {
     .Some(std.bytes.Bytes.into_vec(move out))
 }
 
+/// JavaScript without the long texts that a build puts into `JSON.parse("..")`: they are data.
+pub fn without_json(d: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let done: u64 = 0
+    loop {
+        let p = std.bytes.find(d, done, d.len(), "JSON.parse(")
+        if p + 11 >= d.len() { break }
+        let q = d[p + 11]
+        let end = if q == '"' || q == '\'' { line_end(d, p + 11, q) ?? p + 11 } else { p + 11 }
+        out.push_bytes(d[done..p + 11])
+        done = std.num.min(end, d.len())
+    }
+    out.push_bytes(d[done..d.len()])
+    std.bytes.Bytes.into_vec(move out)
+}
+
 /// Languages of markup that are not taken apart here, and cgo, which reads comments.
 fn too_hard(path: str, lang: Lang, d: [u8]) -> bool {
     match lang {

@@ -53,8 +53,8 @@ pub struct Graph {
     pub files: u64
     /// Endings of React Native that files here have, such as `.ios`.
     pub platforms: Vec<str>
-    /// The path of each file up to the first dot of its name.
-    pub stems: Set<str>
+    /// The files by their paths up to the first dot of the name.
+    pub stems: Map<str, Vec<u64>>
     /// The JavaScript files that a tool takes for tests.
     pub js_tests: Set<str>
 }
@@ -265,37 +265,49 @@ fn stem(path: str) -> str {
     path[0..path.find_from(".", at) ?? path.len()].clone()
 }
 
+const JS_ENDS: [str; 13] = [".ts", ".tsx", ".d.ts", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json", ".vue", ".svelte", ".astro"]
+
+/// Whether an import can leave this end of a file's name out. React Native takes one file for its
+/// platform; a test can be of any.
+fn Graph.left_out(g: Graph, end: str) -> bool {
+    for e in JS_ENDS { if end == e { return true } }
+    for s in g.platforms { if end.starts_with(s) { for e in JS_ENDS { if end.len() == s.len() + e.len() && end.ends_with(e) { return true } } } }
+    false
+}
+
+/// Links to all files that an import of `path` can mean. Only those that are there are looked at.
 fn js_link(mut g: Graph, from: u64, path: str) -> bool {
-    // Most of what is asked for is not there, and there are many endings to try.
-    if !g.stems.contains(stem(path)) && !g.stems.contains(in_dir(path, "index")) { return false }
-    let exts: Vec<str> = [".ts", ".tsx", ".d.ts", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json", ".vue", ".svelte", ".astro"]
-    let hit = g.link_file(from, path)
-    for e in exts {
-        if g.link_file(from, "$path$e") { hit = true }
-        if g.link_file(from, in_dir(path, "index$e")) { hit = true }
-        // React Native takes one for its platform; a test can be of any.
-        for i in 0..g.platforms.len() {
-            let s = g.platforms[i].clone()
-            if g.link_file(from, "$path$s$e") { hit = true }
-            if g.link_file(from, in_dir(path, "index$s$e")) { hit = true }
+    let hits: Vec<u64> = []
+    if g.stems.get_view(stem(path)) is .Some(held) {
+        // TypeScript writes `./a.js` for a.ts.
+        let pairs: Vec<(str, str)> = [(".js", ".ts"), (".js", ".tsx"), (".jsx", ".tsx"), (".mjs", ".mts"), (".cjs", ".cts")]
+        for i in held.view_of() {
+            let name = g.names[i].clone()
+            if name.starts_with(path) && (name.len() == path.len() || g.left_out(name[path.len()..name.len()].clone())) { hits.push(i) }
+            for p in pairs { if path.ends_with(p.0) && name.len() == path.len() - p.0.len() + p.1.len() && name.ends_with(p.1) && name.starts_with(path[0..path.len() - p.0.len()]) { hits.push(i) } }
         }
     }
+    let index = in_dir(path, "index")
+    if g.stems.get_view(index) is .Some(held) { for i in held.view_of() { if g.left_out(g.names[i][index.len()..g.names[i].len()].clone()) { hits.push(i) } } }
     // A picture in several sizes.
-    if ends_with_any(path, [".png", ".jpg", ".jpeg", ".webp"]) {
+    if hits.len() > 0 && ends_with_any(path, [".png", ".jpg", ".jpeg", ".webp"]) {
         let at = std.text.rfind(path, ".") ?? path.len()
-        for s in ["@2x", "@3x"] { if g.link_file(from, "${path[0..at]}$s${path[at..path.len()]}") { hit = true } }
+        for s in ["@2x", "@3x"] { if g.index.get_cloned("${path[0..at]}$s${path[at..path.len()]}") is .Some(i) { hits.push(i) } }
     }
-    // TypeScript writes `./a.js` for a.ts.
-    let pairs: Vec<(str, str)> = [(".js", ".ts"), (".js", ".tsx"), (".jsx", ".tsx"), (".mjs", ".mts"), (".cjs", ".cts")]
-    for p in pairs {
-        if path.ends_with(p.0) && g.link_file(from, "${path[0..path.len() - p.0.len()]}${p.1}") { hit = true }
-    }
-    hit
+    for i in hits { g.link(from, i) }
+    hits.len() > 0
 }
 
 fn package_part(spec: str) -> str {
     let p = spec.split("/")
     if spec.starts_with("@") && p.len() > 1 { "${p[0]}/${p[1]}" } else { p[0].clone() }
+}
+
+/// The packages that any package.json here asks for.
+pub fn all_deps(man: Map<str, str>) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for m in man.keys_view() { if base_name(m) == "package.json" { for d in js_package(m, man.get(m) ?? "").deps { out.insert(d.clone()) } } }
+    out
 }
 
 fn node_builtin(name: str) -> bool {
@@ -1504,13 +1516,13 @@ fn readers(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
 /// Works out who depends on whom. `man` has the text of the manifests by path.
 /// `env` has the variables that are set, by name.
 pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
-    let g = Graph { names: [], hash: [], out: [], index: Map.new(), raw: [n.raw.clone() for n in nodes], home: Vec.filled(nodes.len(), 0), fences: [[]], fence: Map.new(), files: nodes.len(), platforms: [], stems: Set.new(), js_tests: Set.new() }
+    let g = Graph { names: [], hash: [], out: [], index: Map.new(), raw: [n.raw.clone() for n in nodes], home: Vec.filled(nodes.len(), 0), fences: [[]], fence: Map.new(), files: nodes.len(), platforms: [], stems: Map.new(), js_tests: Set.new() }
     for i in 0..nodes.len() {
         g.names.push(nodes[i].path.clone())
         g.hash.push(nodes[i].code.clone())
         g.out.push([])
         g.index.insert(nodes[i].path.clone(), i)
-        g.stems.insert(stem(nodes[i].path))
+        hold(mut g.stems, stem(nodes[i].path), i)
     }
     for s in [".ios", ".android", ".native", ".web", ".windows", ".macos"] { if nodes.any({ n => n.lang == .Ts && n.path.contains("$s.") }) { g.platforms.push(s.clone()) } }
     let packages: Vec<JsPackage> = []
