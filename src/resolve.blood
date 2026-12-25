@@ -1876,7 +1876,7 @@ fn script_reads(nodes: Vec<Node>, man: Map<str, str>, rules: Vec<Rule>, scripts:
             }
             let d = std.bytes.of_str(line)
             let tools: Vec<str> = []
-            tool_facts(d, true, mut tools)
+            tool_facts(d, true, false, mut tools)
             p.starts(own, tools)
             let k: u64 = 0
             while k < d.len() {
