@@ -1381,7 +1381,10 @@ fn packs(nodes: Vec<Node>, man: Map<str, str>, lang: Lang, manifest: str, runner
         }
         if !tests { continue }
         // Blood is told a folder, from the workspace's.
-        let base = nearest(k.dir, spaces) ?? k.dir.clone()
+        // One that the workspace does not name is only known in its own folder.
+        let space = nearest(k.dir, spaces) ?? k.dir.clone()
+        let inside = space == k.dir || (man.get(in_dir(space, "workspace.blood")) ?? "").contains("\"${below(k.dir, space)}\"")
+        let base = if inside { space } else { k.dir.clone() }
         let target = if k.dir == base { "." } else { below(k.dir, base) }
         let name = if k.dir.is_empty() { "." } else { k.dir.clone() }
         // A large package runs in parts, side by side, and only those that failed run again.
@@ -1872,7 +1875,7 @@ pub fn is_script(path: str) -> bool {
 /// The manifests that `build` wants the text of.
 pub fn is_manifest(path: str) -> bool {
     let b = base_name(path)
-    b == "package.json" || b.ends_with(".nix") || (is_script(path) && Lang.of(path) == .Data) || path == RULES_FILE || is_browser_config(path) || b.starts_with(".mocharc.") || (b.starts_with("tsconfig") && b.ends_with(".json")) || b == "jsconfig.json" || b.ends_with(".csproj") || b.ends_with(".props") || b.ends_with(".targets") || b == "global.json" || b == "go.mod" || b == "Cargo.toml" || b == "package.blood" || b == "lakefile.toml" || b == "lakefile.lean" || (b.ends_with(".cfg") && b != "setup.cfg")
+    b == "package.json" || b.ends_with(".nix") || (is_script(path) && Lang.of(path) == .Data) || path == RULES_FILE || is_browser_config(path) || b.starts_with(".mocharc.") || (b.starts_with("tsconfig") && b.ends_with(".json")) || b == "jsconfig.json" || b.ends_with(".csproj") || b.ends_with(".props") || b.ends_with(".targets") || b == "global.json" || b == "go.mod" || b == "Cargo.toml" || b == "package.blood" || b == "workspace.blood" || b == "lakefile.toml" || b == "lakefile.lean" || (b.ends_with(".cfg") && b != "setup.cfg")
 }
 
 /// Whether a process behind the fence can load the file. Sets of files are open to all.

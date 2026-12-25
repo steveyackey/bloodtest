@@ -662,7 +662,7 @@ fn run(move w: World, ask: Ask) -> u8 needs { Kernel, std.sys.Env, std.sys.Fs, s
     if chosen.len() == 0 { return 0 }
     let units = w.plan.units.clone()
     let root = w.root.clone()
-    let how = How { root: root.clone(), man: w.man.clone(), seconds: ask.seconds, fresh: ask.fresh, ci: ask.ci, jobs: 0, straight: std.sys.Stdio.is_tty(1), stores: stores_limit() }
+    let how = How { root: root.clone(), man: w.man.clone(), seconds: ask.seconds, fresh: ask.fresh, ci: ask.ci, jobs: 0, straight: std.sys.Stdio.is_tty(1), stores: stores_limit(), floor: disk_floor() }
     std.sys.Fs.remove_tree("$root/$LOCAL_DIR/said") ?? ()
     // What the tests are about to see.
     let hashes = hashes_of(w.nodes, w.plan)

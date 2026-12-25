@@ -14,7 +14,10 @@ no() { echo "WRONG $1"; sed 's/^/      /' "$work/out" | tail -${2:-25}; bad=1; }
 has() { if grep -qE -- "$2" "$work/out"; then ok "$1"; else no "$1"; fi; }
 hasnt() { if grep -qE -- "$2" "$work/out"; then no "$1"; else ok "$1"; fi; }
 run() { "$bt" "$@" >"$work/out" 2>&1; }
-loops() { ps -Axo command= | grep -v grep | grep -cE '/\.k2-cohort\.|\.blood-tmp-|--internal-arm64-test-worker'; }
+loops() { ps -A -ww -o command= | grep -v grep | grep -cE '/\.k2-cohort\.|\.blood-tmp-|--internal-arm64-test-worker'; }
+
+# Stores are kept here however full the disk is.
+export BLOODTEST_STORES_GB=4
 
 mkdir "$work/repo" && cd "$work/repo" || exit 1
 git init -q
@@ -70,6 +73,11 @@ run nothing 2>/dev/null; has "a path that is not there" 'no such file or folder'
 mkdir docs && echo hi >docs/a.md
 run docs; code=$?
 if [ $code = 2 ]; then has "a path without tests is an error" 'no tests at docs'; else no "a path without tests is an error ($code)"; fi
+
+mkdir -p tools/lone && printf 'Package {\n    name: "lone"\n}\n' >tools/lone/package.blood
+printf 'namespace lone;\n\ntest "alone" { assert "a".len() == 1 }\n' >tools/lone/lone_tests.blood
+run tools; has "a package outside of the workspace runs too" '1 passed, 0 failed'
+rm -r tools
 
 # Tests that go on for ever.
 before=$(loops)
