@@ -26,9 +26,10 @@ fn Verdict.join(mut v: Verdict, more: Verdict) {
 
 /// How tests are run. `seconds`: the limit for a test, 0 for that of its tool. `fresh`: Blood from
 /// nothing; `ci`: and nothing is kept of it. `straight`: tools write to the terminal themselves.
+/// `watched`: somebody looks at what the tests read.
 /// `stores`: how much Blood's stores may take, and `floor`: how much has to stay free on the disk, in
 /// units of 1024 bytes.
-pub struct How { pub root: str, pub man: Map<str, str>, pub seconds: u64, pub fresh: bool, pub ci: bool, pub jobs: u64, pub straight: bool, pub stores: u64, pub floor: u64 }
+pub struct How { pub root: str, pub man: Map<str, str>, pub seconds: u64, pub fresh: bool, pub ci: bool, pub jobs: u64, pub straight: bool, pub stores: u64, pub floor: u64, pub watched: bool = false }
 
 fn read_or_nothing(path: str) -> str needs { std.sys.Fs } { std.text.from_utf8_lossy(std.sys.Fs.read(path) ?? []) }
 
@@ -647,6 +648,7 @@ pub fn run_batch(how: How, units: Vec<Unit>, b: Batch, name: str) -> Verdict nee
     }
     pass_over(mut line, name, b.same)?
     let told = with_limit(b.runner, how.seconds, b.runner == .Dotnet && new_platform(b.dir, how.man), mut line) || nextest
+    if how.watched { line = watched_line(line) }
     let limit = if told { 0 } else { how.seconds * 1000000000 * b.units.len() }
     // These say only in what they print how each part went.
     let needed = b.runner == .Lake || b.runner == .Tlapm || b.runner == .Cargo || b.runner == .Go
@@ -684,6 +686,12 @@ pub fn run_batch(how: How, units: Vec<Unit>, b: Batch, name: str) -> Verdict nee
     v
 }
 
+fn watched_line(line: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = [w.clone() for w in WATCHED_ENV]
+    out.append_cloned(line)
+    out
+}
+
 /// More failed tests than this are not checked one by one.
 const CHECKED_MOST: u64 = 20
 
@@ -714,7 +722,8 @@ pub fn run_blood(how: How, u: Unit, i: u64) -> Verdict needs { Kernel, std.sys.C
 
 /// One call of Blood for these files, packages or tests.
 fn blood_once(how: How, u: Unit, i: u64, store: str, targets: Vec<str>) -> Verdict needs { Kernel, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
-    let done = run_tool(how.root, blood_line(targets, store, how.jobs, how.seconds), if u.dir.is_empty() { how.root.clone() } else { "${how.root}/${u.dir}" }, .Kept, 0)?
+    let line = blood_line(targets, store, how.jobs, how.seconds)
+    let done = run_tool(how.root, if how.watched { watched_line(line) } else { line }, if u.dir.is_empty() { how.root.clone() } else { "${how.root}/${u.dir}" }, .Kept, 0)?
     let v = Verdict { passed: [], failed: [], said: done.said.clone() }
     match done.end {
         .Code { code } => {

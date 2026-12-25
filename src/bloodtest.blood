@@ -18,6 +18,7 @@ const HELP: str = "bloodtest: runs only the tests that a change can reach
   bloodtest list --summary     a line for each tool; --json: all of it, for programs
   bloodtest times              write bloodtest.times, by which --shard divides
   bloodtest graph [FILE...]    say what depends on what
+  bloodtest reads [PATH...]    run tests one by one, and hold what they read against the graph
   bloodtest graph --check      fail if bloodtest.graph is not up to date
 
 bloodtest.graph belongs in Git. .bloodtest/ is this checkout's own and ignores itself.
@@ -949,6 +950,67 @@ fn graph(w: World, within: Vec<str>) needs { std.sys.Stdio } {
     }
 }
 
+/// Runs tests one by one and says what they read that the graph does not know of, and how its guesses
+/// could be made narrower. 1 if there was anything of the first kind.
+fn reads(place: Place, ask: Ask) -> u8 needs { Kernel, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let root = place.root.clone()
+    if busy(root)? { say("waiting for another bloodtest in this checkout") }
+    std.sys.Fs.with_lock("$root/$LOCAL_DIR/lock", .Exclusive) {
+        end_earlier(root)
+        let w = open_world(place)?
+        let all = ask.clone()
+        all.all = true
+        let (chosen, _, _) = choose(mut w, all)
+        let units = w.plan.units.clone()
+        let own = own_dir(root)?
+        if !tells_reads(own) { fail Failed { why: "this file system does not say when files are read (it may be mounted with noatime)" } }
+        let how = How { root: root.clone(), man: w.man.clone(), seconds: if ask.seconds > 0 { ask.seconds } else { BLOOD_SECONDS }, fresh: false, ci: false, jobs: 0, straight: false, stores: stores_limit(), floor: disk_floor(), watched: true }
+        let mark = "$own/read-mark"
+        let rules: Map<str, Set<str>> = Map.new()
+        let bad: u64 = 0
+        for c in chosen {
+            let u = units[c.unit].clone()
+            let b = Batch { runner: u.runner, dir: u.dir.clone(), units: [c.unit], whole: false }
+            // Compilers read what the tests do not, so it is built before.
+            let twice = u.runner == .Cargo || u.runner == .Dotnet || u.runner == .Go
+            let went = Verdict { passed: [], failed: [] }
+            for n in 0..2u64 {
+                if n == 0 && !twice { continue }
+                for f in w.nodes { put_back("$root/${f.path}") }
+                set_mark(mark)
+                went = if u.runner == .Blood { run_blood(how, u, c.unit)? } else { run_apart(how, units, b, "$own/report")? }
+            }
+            let seen = read_since(root, mark)
+            // Blood reads all packages of a workspace.
+            let found = compared(w.plan.graph, u.node, seen, if u.runner == .Blood { "blood" } else { "" })
+            say("")
+            say("${u.key}: ${[f.clone() for f in seen.items_view() if w.plan.graph.index.contains(f)].len()} files read, of ${found.known} that it is taken to use${if went.passed.is_empty() { ". It did not pass, so that may not be all" } else { "" }}")
+            for f in found.gaps { say("  not in the graph: $f") }
+            bad += found.gaps.len()
+            if went.passed.is_empty() { continue }
+            for r in found.rules {
+                let part = r.split("  -> ")
+                let to = rules.remove(part[0]) ?? Set.new()
+                for t in part[1].split(" ") { if t != "nothing" { to.insert(t.clone()) } }
+                rules.insert(part[0].clone(), move to)
+            }
+        }
+        if rules.len() > 0 {
+            say("")
+            say("These lines in $RULES_FILE would take the place of guesses. They say what was read just now: look whether that can ever be more, as a rule that says too little hides failures.")
+            say("")
+            for k in rules.keys_view() {
+                let to = [t.clone() for t in (rules.get_cloned(k) ?? Set.new()).items_view()]
+                to.sort_unstable()
+                say("$k  -> ${if to.is_empty() { "nothing" } else { std.text.join(to, " ") }}")
+            }
+        }
+        say("")
+        say(if bad == 0 { "nothing was read that the graph does not know of" } else { "$bad times something was read that the graph does not know of" })
+        if bad == 0 { 0 } else { 1 }
+    }?
+}
+
 /// The options that need a word after them, or after a `=`.
 const WITH_WORD: [str; 5] = ["--since", "--only", "--timeout", "--jobs", "--shard"]
 
@@ -990,11 +1052,12 @@ fn number(given: Map<str, str>, name: str) -> u64 fails { Failed } {
     n
 }
 
-const VERBS: [str; 5] = ["run", "list", "graph", "watch", "times"]
+const VERBS: [str; 6] = ["run", "list", "graph", "watch", "times", "reads"]
 
 /// The options that each verb takes.
 fn takes(verb: str, name: str) -> bool {
     if verb == "graph" { return name == "--check" }
+    if verb == "reads" { return ["--only", "--timeout", "--e2e"].any({ n => n == name }) }
     if verb == "times" || name == "--check" { return false }
     if name == "--summary" || name == "--json" { return verb == "list" }
     if name == "--audit" { return verb == "run" }
@@ -1043,6 +1106,7 @@ fn act() -> u8 needs { Kernel, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Pro
         keep_watch(place, ask)?
         return 0
     }
+    if verb == "reads" { return reads(place, ask)? }
     let base: Option<Base> = if since.is_empty() { .None } else { .Some(base_at(open_world(place)?, since)?) }
     if verb == "run" { return run_alone(place, move base, ask)? }
     // While another one runs tests here, what is known is its to write.

@@ -777,6 +777,52 @@ fn env_facts(d: [u8], mut f: Facts) {
     }
 }
 
+/// The tools that read a repository's code when they are started, and of what language.
+const STARTED: [(str, Lang); 6] = [("cargo", .Rust), ("go", .Go), ("dotnet", .Cs), ("blood", .Blood), ("lake", .Lean), ("npm", .Ts)]
+/// What they are asked, when manifests are enough for the answer, and when all code can matter.
+const ASKS_MANIFESTS: str = " metadata tree locate-project read-manifest pkgid generate-lockfile restore mod pkg "
+const ASKS_CODE: str = " build test run check clippy nextest bench doc rustc install package publish expand miri fmt vet list generate publish pack lint map show load rewrite exec env start "
+
+/// Tools that a file starts: `cargo metadata` in one string, or `"cargo", "metadata"` and
+/// `Command::new("cargo").arg("metadata")`. In a shell script it needs no quotes.
+pub fn tool_facts(d: [u8], shell: bool, mut refs: Vec<str>) {
+    for t in STARTED {
+        for p in places(d, t.0) {
+            let before = if p > 0 { d[p - 1] } else { ' ' }
+            if is_word(before) || before == '-' || before == '.' || before == '/' { continue }
+            let i = p + t.0.len()
+            let quote = at(d, i)
+            let verb = ""
+            if quote == ' ' && (shell || before != ' ' || in_string(d, p)) { verb = word_with_dashes(d, i + 1) } else if (quote == '"' || quote == '\'') && before == quote {
+                // The next string, if it is near and in the same call or list.
+                let k = i + 1
+                while k < d.len() && k < i + 60 && d[k] != quote && d[k] != ';' && d[k] != '}' && d[k] != '=' { k += 1 }
+                if at(d, k) == quote { verb = word_with_dashes(d, k + 1) }
+            }
+            if verb.is_empty() { continue }
+            if ASKS_MANIFESTS.contains(" $verb ") { refs.push("!starts ${t.1.tag()} manifests") } else if ASKS_CODE.contains(" $verb ") { refs.push("!starts ${t.1.tag()} code") }
+        }
+    }
+}
+
+/// Whether a quote stands before this place in its line, and is not closed there.
+fn in_string(d: [u8], p: u64) -> bool {
+    let open: u8 = 0
+    let i = p
+    while i > 0 && d[i - 1] != '\n' { i -= 1 }
+    while i < p {
+        if open == 0 && (d[i] == '"' || d[i] == '\'' || d[i] == 96) { open = d[i] } else if d[i] == open { open = 0 }
+        i += 1
+    }
+    open != 0
+}
+
+fn word_with_dashes(d: [u8], from: u64) -> str {
+    let e = from
+    while e < d.len() && (is_word(d[e]) || d[e] == '-') { e += 1 }
+    if from >= d.len() { "" } else { text(d[from..e]) }
+}
+
 /// Whether a call that lists a folder names one from the root of the machine, such as
 /// `/proc/self/fd`: no folder of this repository.
 fn lists_outside(d: [u8], p: u64) -> bool {
@@ -1062,6 +1108,8 @@ fn facts_from(path: str, lang: Lang, code: [u8], auto: bool) -> Facts {
         let stores: Vec<str> = ["sql", "postgres", "pgx", "database", "gorm", "dbcontext", "sequelize", "prisma", "insert into"]
         if stores.any({ x => low.contains(x) }) { f.refs.push("@database") }
         env_facts(code, mut f)
+        // What starts servers for a browser is followed by browser.blood.
+        if !is_browser_config(path) { tool_facts(code, false, mut f.refs) }
         // Of Rust its tests and the rest are looked at apart.
         if lang != .Rust { reach_facts(lang, code, listers(lang), mut f) }
     }

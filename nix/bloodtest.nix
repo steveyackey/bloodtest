@@ -31,13 +31,14 @@ let
       blood pkg fetch
     '';
     installPhase = ''
-      # The clone differs from one fetch to the next, and is no longer needed.
-      rm -rf $out/cache/git
+      # The clone differs from one fetch to the next, and what was worked out from the code from one
+      # system to the next. Neither is needed.
+      rm -rf $out/cache/git $out/cache/ffi-symbols
       cp -r .blood/pkgs $out/pkgs
     '';
     dontFixup = true;
     outputHashMode = "recursive";
-    outputHash = "sha256-ZoMhcOKc9dE3qcIb6D661JaiPppIql3IYP4IPcYx9rI=";
+    outputHash = "sha256-zCMo3UKxkpdSG3jqWua6g2600Hq0LJSwvof3sRUYUdA=";
   };
 in
 stdenv.mkDerivation {

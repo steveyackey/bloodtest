@@ -107,3 +107,25 @@ test "a folder of the machine is none of the repository" {
     assert facts("a_tests.blood", "test \"a\" { std.sys.Fs.list(\"/proc/self/fd\"); std.sys.Fs.list(d) }").walks
     assert !facts("a_test.py", "import os\nos.listdir('/dev')").walks && facts("a_test.py", "import os\nos.listdir('dev')").walks
 }
+
+test "tools that code starts" {
+    let seen = fn_tools("subprocess.run([\"cargo\", \"metadata\", x])", false)
+    assert seen == ["!starts rs manifests"]
+    assert fn_tools("Command::new(\"cargo\").arg(\"build\")", false) == ["!starts rs code"]
+    assert fn_tools("run('cd x && go build ./...')", false) == ["!starts go code"]
+    assert fn_tools("go test ./...", true) == ["!starts go code"]
+    // What is no call of the tool.
+    for s in ["go run(x)", "base / \"cargo\"\nx = \"test\"", "bin/cargo test", "\"cargo\", \"--version\"", "a = \"it will go on\""] { assert fn_tools(s, false).is_empty() }
+}
+
+fn fn_tools(s: str, shell: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    tool_facts(std.bytes.of_str(s), shell, mut out)
+    out
+}
+
+test "files as a rule says them" {
+    assert as_places([]) == "nothing"
+    assert as_places(["a/b.txt", "c.txt"]) == "a/b.txt c.txt"
+    assert as_places(["a/1", "a/2", "a/3", "a/4", "a/b/5", "c"]) == "a/** c"
+}

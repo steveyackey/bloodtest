@@ -1549,6 +1549,7 @@ fn readers(nodes: Vec<Node>, man: Map<str, str>, rules: Vec<Rule>, mut p: Plan) 
             i = p.graph.set("tests in ${n.path}")
             for r in n.facts.refs { if r.starts_with("#") { p.graph.hash[i] = r[1..r.len()].clone() } }
         }
+        p.starts(i, n.facts.refs)
         let dir = dir_name(n.path)
         if told {
             p.told(nodes, dirs, rules, i, nodes[k % nodes.len()].clone())
@@ -1624,6 +1625,22 @@ fn readers(nodes: Vec<Node>, man: Map<str, str>, rules: Vec<Rule>, mut p: Plan) 
 }
 
 /// Links a file to what its comment or a rule says that it reads, and to nothing else.
+/// Links who starts a tool to what that reads.
+fn Plan.starts(mut p: Plan, i: u64, refs: Vec<str>) {
+    for r in refs {
+        if !r.starts_with("!starts ") { continue }
+        let w = r.split(" ")
+        for l in code_langs() {
+            if l.tag() != w[1] { continue }
+            let data = p.graph.set(data_of(l))
+            p.graph.link(i, data)
+            if w[2] != "code" { continue }
+            let any = p.graph.set(any_of(l))
+            p.graph.link(i, any)
+        }
+    }
+}
+
 fn Plan.told(mut p: Plan, nodes: Vec<Node>, dirs: Set<str>, rules: Vec<Rule>, i: u64, n: Node) {
     for r in n.facts.refs {
         if !r.starts_with("!reads ") { continue }
@@ -1782,7 +1799,7 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
     tla(nodes, mut p)
     contracts(nodes, mut p)
     apply_links(nodes, rules, mut p)
-    script_reads(nodes, man, scripts, mut p)
+    script_reads(nodes, man, rules, scripts, mut p)
     // A script concerns the tests that name it, and if there are none, perhaps all.
     let named: Set<u64> = Set.new()
     if scripts.len() > 0 {
@@ -1802,7 +1819,7 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
 
 /// Links scripts to the files and folders that stand in them, as seen from the root, from their own
 /// folder and from the one above. One that asks Git or find for all files may read all.
-fn script_reads(nodes: Vec<Node>, man: Map<str, str>, scripts: Vec<u64>, mut p: Plan) {
+fn script_reads(nodes: Vec<Node>, man: Map<str, str>, rules: Vec<Rule>, scripts: Vec<u64>, mut p: Plan) {
     if scripts.is_empty() { return }
     let dirs: Set<str> = Set.new()
     for n in nodes { for d in upward(dir_name(n.path)) { if !d.is_empty() { dirs.insert(d.clone()) } } }
@@ -1813,6 +1830,10 @@ fn script_reads(nodes: Vec<Node>, man: Map<str, str>, scripts: Vec<u64>, mut p: 
         // Apart from the script itself: these count for who runs it, not for who reads it.
         let own = p.graph.set("what $path reads")
         users.push((i, own))
+        if rules.any({ r => r.act == .Reads && in_files(r.files, path) }) {
+            p.told(nodes, dirs, rules, own, nodes[i].clone())
+            continue
+        }
         for l in (man.get(path) ?? "").lines() {
             let line = l.trim().clone()
             if line.starts_with("#") { continue }
@@ -1821,6 +1842,9 @@ fn script_reads(nodes: Vec<Node>, man: Map<str, str>, scripts: Vec<u64>, mut p: 
                 p.graph.link(own, every)
             }
             let d = std.bytes.of_str(line)
+            let tools: Vec<str> = []
+            tool_facts(d, true, mut tools)
+            p.starts(own, tools)
             let k: u64 = 0
             while k < d.len() {
                 let s = k
