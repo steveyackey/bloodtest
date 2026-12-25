@@ -2,7 +2,7 @@
 # bloodtest reads: what tests read, against what the graph says. Needs python3 with pytest, and cargo.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
-bin=${BLOODTEST:-$here/build/bloodtest}
+bin=$(realpath "${1:-$here/build/bloodtest}")
 dir=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$dir"' EXIT
 unset CI
