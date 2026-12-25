@@ -1,7 +1,7 @@
 namespace bloodtest;
 
 @derive(Copy, Eq)
-pub enum Runner { Vitest, VitePlus, Jest, Mocha, Bun, Node, Tsx, Pytest, Dotnet, Go, Cargo, Blood, Lake, Tlc, Tlapm }
+pub enum Runner { Vitest, VitePlus, Jest, Mocha, Bun, Node, Tsx, Pytest, Dotnet, Go, Cargo, Blood, Lake, Tlc, Tlapm, Playwright }
 
 pub fn Runner.tag(r: Runner) -> str {
     match r {
@@ -20,6 +20,7 @@ pub fn Runner.tag(r: Runner) -> str {
         .Lake => "lake build",
         .Tlc => "tlc",
         .Tlapm => "tlapm",
+        .Playwright => "playwright test",
     }
 }
 
@@ -64,6 +65,8 @@ pub struct Plan {
     pub units: Vec<Unit>
     /// Files that look like tests and that no tool here would run.
     pub orphans: Vec<str>
+    /// How many tests of Cypress and Detox there are, which nothing here runs.
+    pub left: u64
 }
 
 fn Graph.set(mut g: Graph, name: str) -> u64 {
@@ -632,11 +635,21 @@ fn js(nodes: Vec<Node>, man: Map<str, str>, packages: Vec<JsPackage>, mut p: Pla
             if p.graph.index.get_cloned(in_dir(dir_name(dir), "${base[0..std.text.rfind(base, ".") ?? base.len()]}$end")) is .Some(a) { p.graph.link(a, j) }
         }
     }
+    let browser = browser_tests(nodes, man, packages, mut p)
     for i in 0..nodes.len() {
         let path = nodes[i].path.clone()
+        if nodes[i].lang == .Ts && base_name(path).contains(".cy.") { p.left += 1 }
         if nodes[i].lang != .Ts || !tests.contains(path) { continue }
-        // Playwright's tests have the same names.
-        if nodes[i].facts.refs.contains("@playwright/test") || nodes[i].facts.refs.contains("detox") || (deps.contains("detox") && has_part(path, "e2e")) { continue }
+        if browser.contains(path) { continue }
+        if nodes[i].facts.refs.contains("detox") || (deps.contains("detox") && has_part(path, "e2e")) {
+            p.left += 1
+            continue
+        }
+        // Playwright's tests have the same names. Without its settings there is nothing to go by.
+        if nodes[i].facts.refs.contains("@playwright/test") {
+            p.orphans.push(path)
+            continue
+        }
         let .Some(at_home) = js_home(packages, path) else {
             p.orphans.push(path)
             continue
@@ -1528,7 +1541,7 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
     let packages: Vec<JsPackage> = []
     for m in man.keys_view() { if base_name(m) == "package.json" { packages.push(js_package(m, man.get(m) ?? "")) } }
     g.js_tests = js_tests(nodes, man, packages)
-    let p = Plan { graph: g, units: [], orphans: [] }
+    let p = Plan { graph: g, units: [], orphans: [], left: 0 }
     let inert: Map<str, Vec<u64>> = Map.new()
     let shared = p.graph.set(SHARED_DATA)
     let phones: Vec<str> = []
@@ -1618,7 +1631,7 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
 /// The manifests that `build` wants the text of.
 pub fn is_manifest(path: str) -> bool {
     let b = base_name(path)
-    b == "package.json" || b.starts_with(".mocharc.") || (b.starts_with("tsconfig") && b.ends_with(".json")) || b == "jsconfig.json" || b.ends_with(".csproj") || b.ends_with(".props") || b.ends_with(".targets") || b == "global.json" || b == "go.mod" || b == "Cargo.toml" || b == "package.blood" || b == "lakefile.toml" || b == "lakefile.lean" || (b.ends_with(".cfg") && b != "setup.cfg")
+    b == "package.json" || is_browser_config(path) || b.starts_with(".mocharc.") || (b.starts_with("tsconfig") && b.ends_with(".json")) || b == "jsconfig.json" || b.ends_with(".csproj") || b.ends_with(".props") || b.ends_with(".targets") || b == "global.json" || b == "go.mod" || b == "Cargo.toml" || b == "package.blood" || b == "lakefile.toml" || b == "lakefile.lean" || (b.ends_with(".cfg") && b != "setup.cfg")
 }
 
 /// Whether a process behind the fence can load the file. Sets of files are open to all.

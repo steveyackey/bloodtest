@@ -1,0 +1,571 @@
+namespace bloodtest;
+
+// Tests in a browser, by Playwright. Such a test knows an address and imports nothing of what
+// answers there. What does is told by the settings, which name the commands that start it
+// (`webServer`). Where they do not, or in words not known here, the test depends on all code.
+
+/// What a playwright.config says.
+pub struct Browser {
+    pub dir: str
+    pub file: str
+    /// Where its tests lie.
+    pub places: Vec<str>
+    /// Whether it says so itself.
+    pub placed: bool
+    /// Patterns of their names, if they are not the usual ones.
+    pub names: Vec<str>
+    /// The commands that start the application, and the folder of each.
+    pub servers: Vec<(str, str)>
+    /// Whether all of them could be read.
+    pub clear: bool
+    /// Folders in a comment `bloodtest: uses api ../shared`, which settle the matter.
+    pub uses: Vec<str>
+    /// Whether a server that already runs may be used, and the ports to look at.
+    pub reuses: bool
+    pub ports: Vec<u64>
+    pub ports_clear: bool
+}
+
+pub fn is_browser_config(path: str) -> bool { base_name(path).starts_with("playwright.config.") && is_js(path) }
+
+/// The plain string that is the value of the key which ends at `to`: nothing when it is put together.
+fn plain_value(d: [u8], to: u64) -> Option<str> {
+    let i = skip_space(d, to)
+    if at(d, i) != ':' { return .None }
+    i = skip_space(d, i + 1)
+    let q = at(d, i)
+    if q != '"' && q != '\'' && q != 96 { return .None }
+    let e = std.bytes.find_byte(d, i + 1, d.len(), q)
+    if e >= d.len() { return .None }
+    let s = text(d[i + 1..e])
+    let after = at(d, skip_space(d, e + 1))
+    if s.contains(r"${") || s.contains("\\") || (after != ',' && after != '}' && after != ']') { return .None }
+    .Some(s)
+}
+
+/// The braces around `from`.
+fn braces_around(d: [u8], from: u64) -> (u64, u64) {
+    let a = from
+    let depth: u64 = 0
+    while a > 0 {
+        a -= 1
+        if d[a] == '}' { depth += 1 }
+        if d[a] == '{' {
+            if depth == 0 { break }
+            depth -= 1
+        }
+    }
+    let e = from
+    depth = 0
+    while e < d.len() {
+        if d[e] == '{' { depth += 1 }
+        if d[e] == '}' {
+            if depth == 0 { break }
+            depth -= 1
+        }
+        e += 1
+    }
+    (a, e)
+}
+
+/// A simple regular expression for the end of a name, `/.*\.e2e\.ts/`, as a pattern.
+fn ending_of(s: str) -> Option<str> {
+    let r = s.replace("\\.", ".")
+    if r.starts_with("^") { r = r[1..r.len()].clone() }
+    if r.starts_with(".*") { r = r[2..r.len()].clone() }
+    if r.ends_with("$") { r = r[0..r.len() - 1].clone() }
+    if r.is_empty() { return .None }
+    for c in std.bytes.of_str(r) { if !is_word(c) && c != '.' && c != '-' && c != '/' { return .None } }
+    .Some("**/*$r")
+}
+
+pub fn browser_config(path: str, raw: str) -> Browser {
+    let dir = dir_name(path)
+    let b = Browser { dir: dir.clone(), file: base_name(path), places: [], placed: false, names: [], servers: [], clear: true, uses: [], reuses: false, ports: [], ports_clear: true }
+    for l in raw.lines() {
+        let i = l.find("bloodtest: uses ") ?? continue
+        let named = l[i + 16..l.len()].clone().replace(",", " ")
+        for w in std.text.split_whitespace(named) {
+            if w == "*/" { break }
+            b.uses.push(w.clone())
+        }
+    }
+    let code = strip(path, .Ts, std.bytes.of_str(raw)).text
+    let d = code.view_of()
+    for t in cs_words(d) {
+        let next = at(d, skip_space(d, t.to))
+        if t.word == "testDir" {
+            let to = norm("$dir/${plain_value(d, t.to) ?? "."}") ?? dir
+            if plain_value(d, t.to).is_some() { b.placed = true }
+            b.places.push(to)
+        }
+        if t.word == "testMatch" && next == ':' {
+            let i = skip_space(d, skip_space(d, t.to) + 1)
+            if at(d, i) == '/' {
+                let e = i + 1
+                while e < d.len() && d[e] != '\n' && !(d[e] == '/' && d[e - 1] != '\\') { e += 1 }
+                if ending_of(text(d[i + 1..e])) is .Some(g) { b.names.push(g.clone()) }
+            }
+        }
+        if t.word == "command" {
+            let line = plain_value(d, t.to) ?? {
+                b.clear = false
+                continue
+            }
+            let (from, to) = braces_around(d, t.from)
+            let home = dir.clone()
+            for w in cs_words(d[from..to]) {
+                if w.word != "cwd" { continue }
+                if plain_value(d[from..std.num.min(to + 1, d.len())], w.to) is .Some(c) { if norm("$dir/$c") is .Some(n) { home = n.clone() } else { b.clear = false } } else { b.clear = false }
+            }
+            b.servers.push((line, home))
+        }
+        if t.word == "reuseExistingServer" { b.reuses = !text(d[t.to..std.num.min(t.to + 10, d.len())]).replace(" ", "").starts_with(":false") }
+        if t.word == "port" && next == ':' {
+            let i = skip_space(d, skip_space(d, t.to) + 1)
+            let e = i
+            while e < d.len() && d[e] >= '0' && d[e] <= '9' { e += 1 }
+            let n = std.num.parse_u64(text(d[i..e])) ?? 0
+            if n > 0 { b.ports.push(n) } else { b.ports_clear = false }
+        }
+        if t.word == "url" { if port_of(plain_value(d, t.to) ?? "") is .Some(n) { b.ports.push(n) } else { b.ports_clear = false } }
+    }
+    for g in test_patterns(code) { for q in plain_globs(g) { b.names.push(if q.starts_with("**/") || q.contains("/") { q.clone() } else { "**/$q" }) } }
+    if b.places.is_empty() { b.places.push(dir) }
+    if b.ports.is_empty() { b.ports_clear = false }
+    b
+}
+
+fn port_of(url: str) -> Option<u64> {
+    let i = url.find("://") ?? return .None
+    let past = url[i + 3..url.len()].clone()
+    let host = past.split("/")[0].clone()
+    let c = std.text.rfind(host, ":") ?? 0
+    if c > 0 {
+        let n = std.num.parse_u64(host[c + 1..host.len()]) ?? 0
+        return if n > 0 { .Some(n) } else { .None }
+    }
+    .Some(if url.starts_with("https") { 443 } else { 80 })
+}
+
+/// What commands start: folders of C# projects, of packages of JavaScript and of Go, and languages
+/// of which all counts. `lost` says which word was not understood.
+pub struct Started { pub dotnet: Vec<str>, pub js: Vec<str>, pub go: Vec<str>, pub langs: Vec<Lang>, pub lost: str }
+
+pub fn Started.new() -> Started { Started { dotnet: [], js: [], go: [], langs: [], lost: "" } }
+
+fn Started.lose(mut s: Started, what: str) { if s.lost.is_empty() { s.lost = what.clone() } }
+
+/// The folder with a manifest nearest above `dir`.
+fn package_above(dir: str, man: Map<str, str>) -> Option<str> {
+    for d in upward(dir) { if man.contains(in_dir(d, "package.json")) { return .Some(d.clone()) } }
+    .None
+}
+
+fn package_named(name: str, man: Map<str, str>) -> Option<str> {
+    let place = norm(name) ?? name.clone()
+    for m in man.keys_view() {
+        if base_name(m) != "package.json" { continue }
+        if dir_name(m) == place { return .Some(place.clone()) }
+        let v = std.json.Value.parse(man.get(m) ?? "") ?? continue
+        if v.get_view("name") is .Some(n) { if (n.as_str() ?? "") == name { return .Some(dir_name(m)) } }
+    }
+    .None
+}
+
+fn script_of(man: Map<str, str>, dir: str, name: str) -> Option<str> {
+    let v = std.json.Value.parse(man.get(in_dir(dir, "package.json")) ?? "") ?? return .None
+    let all = v.get_view("scripts") ?? return .None
+    let s = all.get_view(name) ?? return .None
+    s.as_str()
+}
+
+/// Works out what a line for the shell starts.
+pub fn starts(line: str, dir: str, man: Map<str, str>, deep: u64, mut s: Started) {
+    if deep > 6 || line.contains(r"$(") || line.contains("`") {
+        s.lose(line)
+        return
+    }
+    let here = dir.clone()
+    let all = shell_words(line)
+    all.push("&&")
+    let words: Vec<str> = []
+    for w in all {
+        if w != "&&" {
+            words.push(w.clone())
+            continue
+        }
+        let now = std.mem.take(mut words)
+        if now.is_empty() { continue }
+        if now[0] == "cd" {
+            if now.len() == 2 { if norm("$here/${now[1]}") is .Some(to) {
+                here = to.clone()
+                continue
+            } }
+            s.lose("cd")
+            return
+        }
+        starts_one(now, here, man, deep, mut s)
+    }
+}
+
+/// The value of an option, as `--name x` or `--name=x`.
+fn option_of(words: Vec<str>, names: Vec<str>) -> Option<str> {
+    for i in 0..words.len() {
+        for n in names {
+            if words[i] == n && i + 1 < words.len() { return .Some(words[i + 1].clone()) }
+            if words[i].starts_with("$n=") { return .Some(words[i][n.len() + 1..words[i].len()].clone()) }
+        }
+    }
+    .None
+}
+
+fn starts_one(words: Vec<str>, here: str, man: Map<str, str>, deep: u64, mut s: Started) {
+    let i: u64 = 0
+    let skips: Vec<str> = ["cross-env", "npx", "bunx", "env", "exec", "time"]
+    while i < words.len() && (sets_variable(words[i]) || skips.contains(words[i]) || (i > 0 && words[i].starts_with("-"))) { i += 1 }
+    if i >= words.len() { return }
+    let tool = base_name(words[i])
+    let rest = words.slice(i + 1, words.len())
+    let quiet: Vec<str> = ["echo", "sleep", "rm", "mkdir", "true", "wait-on", "kill-port", "rimraf", "shx", "tsc", "vue-tsc", "eslint"]
+    if quiet.contains(tool) { return }
+    let runners: Vec<str> = ["npm", "pnpm", "yarn", "bun"]
+    if runners.contains(tool) {
+        starts_script(tool, rest, here, man, deep, mut s)
+        return
+    }
+    if tool == "concurrently" {
+        let valued: Vec<str> = ["-n", "--names", "-c", "--prefix-colors", "-p", "--prefix", "-s", "--success", "--restart-tries", "--restart-after"]
+        for k in 0..rest.len() {
+            if rest[k].starts_with("-") || (k > 0 && valued.contains(rest[k - 1])) { continue }
+            starts(if rest[k].starts_with("npm:") { "npm run ${rest[k][4..rest[k].len()]}" } else { rest[k].clone() }, here, man, deep + 1, mut s)
+        }
+        return
+    }
+    if tool == "dotnet" {
+        let builds: Vec<str> = ["build", "publish", "restore", "tool", "dev-certs", "ef", "clean"]
+        if rest.len() > 0 && builds.contains(rest[0]) { return }
+        if !rest.contains("run") && !rest.contains("watch") {
+            s.lose("dotnet")
+            return
+        }
+        let to = norm("$here/${(option_of(rest, ["--project", "-p"]) ?? ".").replace("\\", "/")}") ?? ""
+        if to.ends_with(".csproj") && man.contains(to) {
+            s.dotnet.push(dir_name(to))
+            return
+        }
+        for m in man.keys_view() { if m.ends_with(".csproj") && dir_name(m) == to {
+            s.dotnet.push(to)
+            return
+        } }
+        s.lose("dotnet")
+        return
+    }
+    if tool == "go" && rest.len() > 1 && (rest[0] == "run" || rest[0] == "build") {
+        let valued: Vec<str> = ["-tags", "-ldflags", "-o", "-gcflags", "-exec", "-C"]
+        for k in 1..rest.len() {
+            if rest[k].starts_with("-") || valued.contains(rest[k - 1]) { continue }
+            let to = norm("$here/${rest[k]}") ?? break
+            s.go.push(if to.ends_with(".go") { dir_name(to) } else { to })
+            return
+        }
+        s.lose("go")
+        return
+    }
+    if tool == "cargo" && rest.contains("run") {
+        s.langs.push(.Rust)
+        return
+    }
+    if tool == "blood" && rest.contains("run") {
+        s.langs.push(.Blood)
+        return
+    }
+    let snakes: Vec<str> = ["python", "python3", "uvicorn", "gunicorn", "hypercorn", "flask", "fastapi", "uv", "poetry"]
+    if snakes.contains(tool) && !rest.contains("http.server") {
+        s.langs.push(.Py)
+        return
+    }
+    let js: Vec<str> = ["vite", "vp", "next", "nuxt", "nuxi", "astro", "remix", "remix-serve", "react-router", "react-router-serve", "webpack", "webpack-dev-server", "ng", "vue-cli-service", "react-scripts", "serve", "http-server", "sirv", "node", "nodemon", "tsx", "ts-node", "parcel", "rollup", "esbuild", "svelte-kit", "gatsby", "rsbuild", "rspack", "nest"]
+    if js.contains(tool) {
+        if package_above(here, man) is .Some(d) { s.js.push(d.clone()) } else { s.lose(tool) }
+        for a in rest {
+            if a.starts_with("-") || a.contains("://") || !(a.contains("/") || is_js(a)) { continue }
+            if norm("$here/$a") is .Some(to) { if package_above(to, man) is .Some(d) { s.js.push(d.clone()) } }
+        }
+        return
+    }
+    s.lose(tool)
+}
+
+/// npm and its like: a script, in this package or another.
+fn starts_script(tool: str, rest: Vec<str>, here: str, man: Map<str, str>, deep: u64, mut s: Started) {
+    let home = here.clone()
+    let words: Vec<str> = []
+    let k: u64 = 0
+    while k < rest.len() {
+        let a = rest[k].clone()
+        k += 1
+        if a == "--" { break }
+        if a == "-r" || a == "--recursive" || a == "--parallel" || a == "--workspaces" || a == "-ws" {
+            s.lose("$tool $a")
+            return
+        }
+        let cut = a.find("=") ?? a.len()
+        let name = a[0..cut].clone()
+        let folder = name == "--prefix" || name == "-C" || name == "--dir" || name == "--cwd"
+        let other = name == "--filter" || name == "-F" || name == "-w" || name == "--workspace" || (name == "workspace" && words.is_empty())
+        if folder || other {
+            let v = if cut < a.len() { a[cut + 1..a.len()].clone() } else if k < rest.len() {
+                k += 1
+                rest[k - 1].clone()
+            } else { "" }
+            let to = if folder { norm("$home/$v") } else { package_named(v, man) }
+            if to is .Some(t) { home = t.clone() } else {
+                s.lose("$tool $a")
+                return
+            }
+            continue
+        }
+        if a.starts_with("-") && words.is_empty() { continue }
+        words.push(a)
+    }
+    if words.is_empty() {
+        s.lose(tool)
+        return
+    }
+    let first = words[0].clone()
+    if first == "install" || first == "ci" || first == "i" { return }
+    if first == "exec" || first == "dlx" || first == "x" {
+        starts_one(words.slice(1, words.len()), home, man, deep, mut s)
+        return
+    }
+    let plain = first == "run" || first == "run-script"
+    let name = if plain && words.len() > 1 { words[1].clone() } else { first }
+    if script_of(man, home, name) is .Some(line) {
+        for n in ["pre$name", "post$name"] { if script_of(man, home, n) is .Some(l) { starts(l, home, man, deep + 1, mut s) } }
+        starts(line, home, man, deep + 1, mut s)
+        return
+    }
+    // A program of the package, or a file.
+    if tool == "bun" && is_js(name) {
+        if package_above(dir_name(norm("$home/$name") ?? home), man) is .Some(d) { s.js.push(d.clone()) }
+        return
+    }
+    if plain || tool == "npm" { s.lose("$tool $name") } else { starts_one(words, home, man, deep, mut s) }
+}
+
+/// The files of an application as they are, for who does not follow what each of them uses.
+fn Graph.code_of(mut g: Graph, file: u64) -> u64 {
+    let id = g.set("code of ${g.names[file].clone()}")
+    if g.hash[id].is_empty() {
+        g.hash[id] = g.hash[file].clone()
+        // Variables, queries and pictures that it names.
+        for t in g.out[file].clone() { if g.names[t].starts_with("environment ") || g.names[t] == SQL || g.names[t] == STYLES || (t < g.files && Lang.of(g.names[t]) == .Inert) { g.link(id, t) } }
+    }
+    id
+}
+
+/// Packages that answer to others.
+fn serves(k: JsPackage) -> bool {
+    let kinds: Vec<str> = ["express", "fastify", "koa", "hono", "@nestjs/core", "@hapi/hapi", "elysia", "@trpc/server", "apollo-server", "@apollo/server", "h3", "restify"]
+    kinds.any { d => k.deps.contains(d) }
+}
+
+/// The node that stands for the application behind the tests of a playwright.config. `tests`: files
+/// that are no part of it.
+fn behind(nodes: Vec<Node>, man: Map<str, str>, packages: Vec<JsPackage>, b: Browser, tests: Set<u64>, mut p: Plan) -> u64 {
+    let config = in_dir(b.dir, b.file)
+    let s = Started.new()
+    for c in b.servers { starts(c.0, c.1, man, 0, mut s) }
+    if b.servers.is_empty() { s.lose("no webServer") }
+    if !b.clear { s.lose("a command that is put together") }
+    let projects = cs_projects(man)
+    let dirs: Vec<str> = []
+    let next = s.dotnet.clone()
+    while next.len() > 0 {
+        let d = next.pop() ?? break
+        if dirs.contains(d) { continue }
+        for m in man.keys_view() {
+            if !m.ends_with(".csproj") || dir_name(m) != d { continue }
+            let text = man.get(m) ?? ""
+            // These start more than they refer to.
+            if text.contains("Aspire.AppHost") || text.contains("SpaRoot") || text.contains("SpaProxy") || text.contains(".esproj") { s.lose(m) }
+        }
+        next.append_cloned(projects.refers.get(d) ?? [])
+        dirs.push(d)
+    }
+    for g in s.go { if !p.graph.index.contains("go package $g") { s.lose("go run $g") } }
+    // A front end by itself asks someone for its data.
+    if s.dotnet.is_empty() && s.go.is_empty() && s.langs.is_empty() && s.lost.is_empty() {
+        for i in 0..nodes.len() {
+            let n = nodes[i].clone()
+            let l = n.lang
+            if tests.contains(i) || !(l == .Cs || l == .Go || l == .Rust || l == .Py || l == .Blood || (l == .Inert && ends_with_any(n.path, foreign_exts()))) { continue }
+            s.lose("only a front end, beside ${n.path}")
+            break
+        }
+        for k in packages { if serves(k) && !s.js.contains(k.dir) { s.lose("only a front end, beside ${in_dir(k.dir, "package.json")}") } }
+    }
+    let places: Vec<str> = []
+    for u in b.uses {
+        let to = norm("${b.dir}/$u") ?? {
+            s.lose("uses $u")
+            continue
+        }
+        if !nodes.any({ n => n.path == to || under(n.path, to) }) {
+            // Said, but not there: nothing to go by.
+            let all = whole(nodes, tests, config, "$u is not there", mut p)
+            return all
+        }
+        places.push(to)
+    }
+    if !s.lost.is_empty() && places.is_empty() { return whole(nodes, tests, config, s.lost, mut p) }
+    let set = p.graph.set("what $config starts")
+    let all_cs = !projects.known || dirs.any({ d => projects.unsure.contains(d) })
+    let langs: Set<str> = Set.new()
+    for i in 0..nodes.len() {
+        if tests.contains(i) { continue }
+        let n = nodes[i].clone()
+        let said = places.any { d => n.path == d || under(n.path, d) }
+        let cs = dirs.len() > 0 && (dirs.any({ d => under(n.path, d) }) || (n.lang == .Cs && (all_cs || shared_file(n.path, projects.shared))))
+        let js = s.js.len() > 0 && (n.lang == .Ts || n.lang == .Data || n.lang == .Inert) && s.js.contains(package_above(dir_name(n.path), man) ?? "/")
+        if !said && !cs && !js && !s.langs.contains(n.lang) { continue }
+        if (js || said) && n.lang == .Ts {
+            // With all that it imports from elsewhere.
+            p.graph.link(set, i)
+            continue
+        }
+        if part_of_app(nodes[i]) {
+            let _ = langs.insert(n.lang.tag())
+            let c = if n.lang == .Data || n.lang == .Inert { i } else { p.graph.code_of(i) }
+            p.graph.link(set, c)
+        }
+    }
+    for g in s.go {
+        let _ = langs.insert("go")
+        let c = p.graph.set("go package $g")
+        p.graph.link(set, c)
+    }
+    if dirs.len() > 0 { let _ = langs.insert("cs") }
+    for l in code_langs() { if langs.contains(l.tag()) {
+        let m = p.graph.set(data_of(l))
+        p.graph.link(set, m)
+    } }
+    set
+}
+
+/// Whether a file can take part in a running application: documents and proofs do not.
+fn part_of_app(n: Node) -> bool {
+    if n.lang == .Lean || n.lang == .Tla || n.path.ends_with(".snap") { return false }
+    if n.lang == .Inert { return ends_with_any(n.path, foreign_exts()) || ends_with_any(n.path, [".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".svg", ".woff", ".woff2", ".ttf", ".otf"]) }
+    !(n.lang == .Data && n.path.ends_with(".cfg"))
+}
+
+fn whole(nodes: Vec<Node>, tests: Set<u64>, config: str, why: str, mut p: Plan) -> u64 {
+    let set = p.graph.set("all code, as $config does not tell what it needs ($why)")
+    for i in 0..nodes.len() {
+        if tests.contains(i) || !part_of_app(nodes[i]) { continue }
+        let c = if nodes[i].lang == .Data || nodes[i].lang == .Inert { i } else { p.graph.code_of(i) }
+        p.graph.link(set, c)
+    }
+    set
+}
+
+/// Whether a file, or what it imports, uses Playwright's tests.
+fn plays(g: Graph, nodes: Vec<Node>, from: u64) -> bool {
+    let seen: Set<u64> = Set.new()
+    let next: Vec<u64> = [from]
+    while next.len() > 0 {
+        let i = next.pop() ?? break
+        if i >= g.files || !seen.insert(i) { continue }
+        if nodes[i].facts.refs.contains("@playwright/test") { return true }
+        if !is_browser_config(nodes[i].path) { next.append_copy(g.out[i]) }
+    }
+    false
+}
+
+/// Makes the units of Playwright. Answers the files that are its tests, which no other tool should get.
+fn browser_tests(nodes: Vec<Node>, man: Map<str, str>, packages: Vec<JsPackage>, mut p: Plan) -> Set<str> {
+    let taken: Set<str> = Set.new()
+    let configs: Vec<Browser> = []
+    for m in man.keys_view() { if is_browser_config(m) { configs.push(browser_config(m, man.get(m) ?? "")) } }
+    if configs.is_empty() { return taken }
+    // The nearest one first.
+    configs.sort_by { a, b => b.dir.len().cmp(a.dir.len()) }
+    let mine: Vec<(u64, u64)> = []
+    let others: Vec<str> = ["vitest", "@jest/globals", "bun:test", "node:test"]
+    for c in 0..configs.len() {
+        let b = configs[c].clone()
+        for i in 0..nodes.len() {
+            let n = nodes[i].clone()
+            if n.lang != .Ts || taken.contains(n.path) || n.path.ends_with(".d.ts") { continue }
+            if !b.places.any({ d => under(n.path, d) }) { continue }
+            let base = base_name(n.path)
+            if !(base.contains(".test.") || base.contains(".spec.") || b.names.any({ g => glob_hits(g, n.path) })) { continue }
+            if others.any({ o => n.facts.refs.contains(o) }) { continue }
+            if !b.placed && !plays(p.graph, nodes, i) { continue }
+            let _ = taken.insert(n.path.clone())
+            mine.push((c, i))
+        }
+    }
+    // What belongs to tests is no part of the application.
+    let tests: Set<u64> = Set.new()
+    for i in 0..nodes.len() {
+        let n = nodes[i].clone()
+        if test_name(n.path, n.lang) || p.graph.js_tests.contains(n.path) || taken.contains(n.path) || (n.lang == .Cs && n.facts.tests) || is_browser_config(n.path) || configs.any({ b => b.placed && b.places.any({ d => d != b.dir && under(n.path, d) }) }) { let _ = tests.insert(i) }
+    }
+    for c in 0..configs.len() {
+        if !mine.any({ m => m.0 == c }) { continue }
+        let b = configs[c].clone()
+        let app = behind(nodes, man, packages, b, tests, mut p)
+        for m in mine {
+            if m.0 != c { continue }
+            let path = nodes[m.1].path.clone()
+            let u = p.unit(.Playwright, b.dir, path, path, .Ts)
+            p.graph.link(u, m.1)
+            let _ = p.graph.link_file(u, in_dir(b.dir, b.file))
+            p.graph.link(u, app)
+            for j in 0..nodes.len() { if under(nodes[j].path, "$path-snapshots") { p.graph.link(u, j) } }
+        }
+    }
+    taken
+}
+
+/// How each file went, from Playwright's report: its path in full, and whether all in it passed.
+pub fn browser_results(report: str) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = []
+    let v = std.json.Value.parse(report) ?? return out
+    // Such as a server that did not start.
+    if v.get_view("errors") is .Some(e) { if e.len() > 0 { out.push(("", false)) } }
+    let root = ""
+    if v.get_view("config") is .Some(c) { if c.get_view("rootDir") is .Some(r) { root = r.as_str() ?? "" } }
+    if v.get_view("suites") is .Some(all) {
+        for i in 0..all.len() {
+            if all.at_view(i) is .Some(f) {
+                let name = if f.get_view("file") is .Some(n) { n.as_str() ?? "" } else { "" }
+                out.push(("/${norm("$root/$name") ?? name}", suite_ok(f.encode())))
+            }
+        }
+    }
+    out
+}
+
+/// A test that passed when it was tried again counts as passed, as it does for Playwright.
+fn suite_ok(json: str) -> bool {
+    let v = std.json.Value.parse(json) ?? return false
+    if v.get_view("specs") is .Some(all) { for i in 0..all.len() { if all.at_view(i) is .Some(s) { if s.get_view("ok") is .Some(ok) { if ok.encode() != "true" { return false } } } } }
+    if v.get_view("suites") is .Some(all) { for i in 0..all.len() { if all.at_view(i) is .Some(s) { if !suite_ok(s.encode()) { return false } } } }
+    true
+}
+
+/// A path as a regular expression that finds only it, as Playwright wants.
+pub fn exactly(path: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('/')
+    for c in std.bytes.of_str(path) {
+        if !is_word(c) && c != '/' && c != '-' && c != ' ' && c != '@' { out.push_byte('\\') }
+        out.push_byte(c)
+    }
+    out.push_byte('$')
+    out.to_str() ?? path.clone()
+}

@@ -1,0 +1,63 @@
+namespace bloodtest;
+
+/// How much of the application a test needs. One can be asked for by itself, as they take longer
+/// from one to the next.
+@derive(Copy, Eq)
+pub enum Kind { Unit, Integration, E2e, Proof }
+
+pub fn Kind.from_name(s: str) -> Option<Kind> {
+    if s == "unit" { return .Some(.Unit) }
+    if s == "integration" { return .Some(.Integration) }
+    if s == "e2e" { return .Some(.E2e) }
+    if s == "proof" { return .Some(.Proof) }
+    .None
+}
+
+/// Whether a variable is where a test's database is: TEST_DATABASE_URL, APP_TEST_DSN.
+fn test_store(name: str) -> bool {
+    name.contains("TEST") && ["DATABASE", "DB", "DSN", "POSTGRES", "PG_", "MYSQL", "SQL", "REDIS", "MONGO"].any { w => name.contains(w) }
+}
+
+/// Whether a test says so in its name, or a file uses what only a test uses which needs a server, a
+/// database or the application.
+fn starts_something(n: Node) -> bool {
+    if (test_name(n.path, n.lang) || (n.lang == .Cs && n.facts.tests)) && std.text.ascii_lower_str(n.path).contains("integration") { return true }
+    n.facts.refs.any { r =>
+        if r.starts_with(r"$") { test_store(r) } else if n.lang == .Cs { r == "WebApplicationFactory" || r == "TestServer" || r == "DistributedApplicationTestingBuilder" || r == "Testcontainers" } else if n.lang == .Ts { r == "testcontainers" || r.starts_with("@testcontainers/") || r == "supertest" } else if n.lang == .Py || n.lang == .Go { r.starts_with("testcontainers") || r.starts_with("github.com/testcontainers/") } else { false }
+    }
+}
+
+/// The kinds of each unit: a package of Go can have tests of both kinds, and is run for either. An integration test says so in its path, is one of Cargo's in `tests/`,
+/// or uses what starts a server or a container, itself or by way of its helpers.
+pub fn kinds_of(nodes: Vec<Node>, p: Plan) -> Vec<Vec<Kind>> {
+    let g = p.graph
+    let heavy: Vec<bool> = Vec.filled(g.names.len(), false)
+    let next: Vec<u64> = [i for i in 0..nodes.len() if starts_something(nodes[i])]
+    if next.len() > 0 {
+        let back = g.backwards()
+        while next.len() > 0 {
+            let i = next.pop() ?? break
+            if heavy[i] { continue }
+            heavy[i] = true
+            for b in back[i] { if b < g.files || g.names[b].starts_with("go package ") || g.names[b].starts_with("go test ") || g.names[b].starts_with("dotnet test ") || g.names[b].starts_with("pytest ") || p.units.any({ u => u.node == b }) { next.push(b) } }
+        }
+    }
+    let out: Vec<Vec<Kind>> = []
+    for u in p.units {
+        if u.runner == .Playwright {
+            out.push([Kind.E2e])
+            continue
+        }
+        if u.runner == .Lake || u.runner == .Tlc || u.runner == .Tlapm {
+            out.push([Kind.Proof])
+            continue
+        }
+        if !(heavy[u.node] || std.text.ascii_lower_str(u.name).contains("integration") || (u.runner == .Cargo && u.target.contains("|test|"))) {
+            out.push([Kind.Unit])
+            continue
+        }
+        let mixed = u.runner == .Go && g.out[u.node].any { i => i < g.files && test_name(g.names[i], .Go) && !heavy[i] }
+        out.push(if mixed { [Kind.Integration, Kind.Unit] } else { [Kind.Integration] })
+    }
+    out
+}

@@ -6,6 +6,8 @@ const HELP: str = "bloodtest: runs only the tests that a change can reach
   bloodtest run --all          run everything
   bloodtest watch [PATH...]    run again whenever files change
   bloodtest list [PATH...]     say what would run, and why
+  bloodtest --e2e              browser tests (Playwright) too, which are otherwise only listed
+  bloodtest --only KIND        only unit, integration, e2e or proof; several with commas
   bloodtest run --since REF    for CI: pass over what is as it was where this branch left REF
   bloodtest graph [FILE...]    say what depends on what
   bloodtest graph --check      fail if bloodtest.graph is not up to date
@@ -21,6 +23,10 @@ struct Failed { why: str }
 struct Place { root: str, prefix: str, common: str }
 
 struct World { place: Place, root: str, prefix: str, nodes: Vec<Node>, man: Map<str, str>, plan: Plan, local: Local, work: Work, fresh: bool, auto: bool, base: Option<Base> }
+
+/// What is asked for: `all`, also what has passed; `within` these paths; only of these `kinds`, or
+/// if there are none, of all but tests in a browser.
+struct Ask { all: bool, within: Vec<str>, kinds: Vec<Kind> }
 
 /// How things were at a commit: the fingerprints of the units, and what they were made of.
 struct Base { prints: Map<str, str>, hashes: Map<str, str> }
@@ -173,7 +179,7 @@ fn look(place: Place, move local: Local) -> World needs { std.sys.Env, std.sys.F
     let ours = listed(root, ["--cached"])?
     // What tools keep for themselves is no part of the code, also where no .gitignore says so.
     let others: Vec<str> = ["--others", "--exclude-standard"]
-    for d in [".blood", "node_modules", "__pycache__", ".pytest_cache", ".lake", ".vs", ".idea"] { others.push("--exclude=$d/") }
+    for d in [".blood", "node_modules", "__pycache__", ".pytest_cache", ".lake", ".vs", ".idea", "test-results", "playwright-report", "blob-report"] { others.push("--exclude=$d/") }
     let guess = graph_auto(old)
     let (known, scanned, others) = scope {
         let t = fork { listed(root, others)? }
@@ -230,12 +236,12 @@ fn busy(root: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
 
 /// One run in a checkout at a time: two would build into the same folders and mix up their reports.
 /// Who has waited looks afresh, and passes over what the other has just run.
-fn run_alone(place: Place, move base: Option<Base>, all: bool, within: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+fn run_alone(place: Place, move base: Option<Base>, ask: Ask) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     if busy(place.root)? { say("waiting for another bloodtest in this checkout") }
     std.sys.Fs.with_lock("${place.root}/$LOCAL_DIR/lock", .Exclusive) {
         let w = open_world(place)?
         w.base = base.clone()
-        run(move w, all, within)?
+        run(move w, ask)?
     }?
 }
 
@@ -360,33 +366,40 @@ fn Reasons.of(mut r: Reasons, w: World, u: Unit) -> str {
     "changed: ${std.text.join(steps, " > ")}"
 }
 
-fn choose(mut w: World, all: bool, within: Vec<str>) -> (Vec<Choice>, u64) needs { std.sys.Fs, std.tasks.Tasks } {
+/// What has to run, how many have passed already, and the browser tests that would have to run if
+/// they were asked for.
+fn choose(mut w: World, ask: Ask) -> (Vec<Choice>, u64, Vec<Choice>) needs { std.sys.Fs, std.tasks.Tasks } {
     let out: Vec<Choice> = []
     let kept: u64 = 0
     let prints = fingerprints(w.plan)
     adopt(mut w, prints)
     let why = reasons(w)
+    let kinds = kinds_of(w.nodes, w.plan)
+    let later: Vec<Choice> = []
     for i in 0..w.plan.units.len() {
         let u = w.plan.units[i].clone()
-        if within.len() > 0 {
+        if ask.kinds.len() > 0 && !kinds[i].any({ k => ask.kinds.contains(k) }) { continue }
+        if ask.within.len() > 0 {
             // A unit is a file, or a package that has the file or lies in the folder.
             let home = u.name.clone()
-            let named = within.any { p => p == home || home == "." || under(home, p) || (u.runner == .Go || u.runner == .Cargo || u.runner == .Blood) && under(p, if home == "." { "" } else { home }) }
+            let named = ask.within.any { p => p == home || home == "." || under(home, p) || (u.runner == .Go || u.runner == .Cargo || u.runner == .Blood) && under(p, if home == "." { "" } else { home }) }
             if !named { continue }
         }
         let print = prints[i].clone()
         let same = if w.base is .Some(b) { (b.prints.get(u.key) ?? "") == print } else { false }
         let passed = same || (if w.local.passes.get_view(u.key) is .Some(v) { v.contains(print) } else { false })
-        if passed && !all && !w.local.failed.contains(u.key) {
+        if passed && !ask.all && !w.local.failed.contains(u.key) {
             kept += 1
             continue
         }
-        out.push(Choice { unit: i, print, why: if passed { "asked for" } else { why.of(w, u) } })
+        let c = Choice { unit: i, print, why: if passed { "asked for" } else { why.of(w, u) } }
+        // They take long, so they wait until they are asked for: by their kind, or by their own name.
+        if kinds[i][0] == .E2e && ask.kinds.is_empty() && !ask.within.contains(u.name) { later.push(c) } else { out.push(c) }
     }
-    (move out, kept)
+    (move out, kept, move later)
 }
 
-fn show(w: World, chosen: Vec<Choice>, kept: u64) needs { std.sys.Stdio } {
+fn show(w: World, chosen: Vec<Choice>, kept: u64, later: Vec<Choice>) needs { std.sys.Stdio } {
     let last = ""
     for c in chosen {
         let u = w.plan.units[c.unit].clone()
@@ -396,6 +409,11 @@ fn show(w: World, chosen: Vec<Choice>, kept: u64) needs { std.sys.Stdio } {
         }
         say("  ${u.name}  (${c.why})")
     }
+    if later.len() > 0 {
+        say("not run without --e2e")
+        for c in later { say("  ${w.plan.units[c.unit].name}  (${c.why})") }
+    }
+    if w.plan.left > 0 { say("${w.plan.left} tests of Cypress or Detox are not run by bloodtest") }
     for o in w.plan.orphans { say("no test tool found for $o") }
     if w.plan.units.is_empty() { say("no tests found: they go by the names and settings that the README lists") }
     say("${chosen.len()} to run, $kept unchanged; ${w.work.files} files, ${w.work.read} read, ${w.work.parsed} parsed")
@@ -404,10 +422,10 @@ fn show(w: World, chosen: Vec<Choice>, kept: u64) needs { std.sys.Stdio } {
 /// How many states of a unit are remembered, so that going back to a branch runs nothing.
 const MEMORY: u64 = 16
 
-fn run(move w: World, all: bool, within: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { Failed, std.sys.IoError } {
-    let (chosen, kept) = choose(mut w, all, within)
+fn run(move w: World, ask: Ask) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let (chosen, kept, later) = choose(mut w, ask)
     save(w)?
-    show(w, chosen, kept)
+    show(w, chosen, kept, later)
     if chosen.len() == 0 { return 0 }
     let units = w.plan.units.clone()
     let man = w.man.clone()
@@ -421,18 +439,21 @@ fn run(move w: World, all: bool, within: Vec<str>) -> u8 needs { std.sys.Env, st
     let bad: Vec<u64> = []
     let silent: Vec<u64> = []
     let moved: u64 = 0
+    // Passed against a server that may be another checkout's.
+    let loose: u64 = 0
     let waiting = Verdict { passed: [], failed: [] }
     let all_batches = batches(units, [c.unit for c in chosen])
     let since = std.sys.Clock.now()
     for n in 0..all_batches.len() {
         let b = all_batches[n].clone()
         say("")
-        let v = try { run_apart(root, units, b, man, "$root/$LOCAL_DIR/report")? } catch { std.sys.IoError { .. } => {
+        let ours = b.runner != .Playwright || serves_itself(root, units, b, man)
+        let v = try { if b.runner == .Playwright { run_browser(w.place, units, b, man)? } else { run_apart(root, units, b, man, "$root/$LOCAL_DIR/report")? } } catch { std.sys.IoError { .. } => {
             say("cannot start ${b.runner.tag()} in ${start_dir(root, b)}: is it installed?")
             Verdict { passed: [], failed: [] }
         } }
         for i in b.units { if !v.passed.contains(i) && !v.failed.contains(i) { silent.push(i) } }
-        waiting.passed.append_copy(v.passed)
+        if ours { waiting.passed.append_copy(v.passed) } else { loose += v.passed.len() }
         waiting.failed.append_copy(v.failed)
         // What is known is kept as it comes, so that stopping loses little.
         let now = std.sys.Clock.now()
@@ -448,8 +469,47 @@ fn run(move w: World, all: bool, within: Vec<str>) -> u8 needs { std.sys.Env, st
     for i in silent { say("no result: ${units[i].key}") }
     if moved > 0 { say("$moved passed, but files they use changed meanwhile, so they will run again") }
     if silent.len() > 0 { say("${silent.len()} gave no result, so they will run again") }
-    say("$passed passed, ${bad.len()} failed, $kept unchanged")
+    if loose > 0 { say("$loose passed against a server that Playwright did not start itself. It can be another checkout's, so that is not kept") }
+    if later.len() > 0 { say("${later.len()} browser tests are affected too: bloodtest --e2e") }
+    say("${passed + loose} passed, ${bad.len()} failed, $kept unchanged")
     if bad.len() > 0 || silent.len() > 0 { 1 } else { 0 }
+}
+
+/// Browser tests of all worktrees go one after the other: their servers want the same ports, and
+/// one could answer the tests of another.
+fn run_browser(place: Place, units: Vec<Unit>, b: Batch, man: Map<str, str>) -> Verdict needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("${place.common}/bloodtest")?
+    std.sys.Fs.with_lock("${place.common}/bloodtest/browser", .Exclusive) { run_apart(place.root, units, b, man, "${place.root}/$LOCAL_DIR/report")? }?
+}
+
+/// Exits with 3 if something listens at one of the ports.
+const PORTS_TAKEN: str = r"const net = require('net')
+let left = 0
+for (const p of process.argv.slice(1)) for (const host of ['127.0.0.1', '::1']) {
+  left++
+  const s = net.connect({ port: +p, host })
+  s.setTimeout(1000, () => s.destroy())
+  s.on('connect', () => process.exit(3)).on('error', () => {}).on('close', () => { if (!--left) process.exit(0) })
+}
+"
+
+/// Whether Playwright starts the application from this checkout for sure.
+fn serves_itself(root: str, units: Vec<Unit>, b: Batch, man: Map<str, str>) -> bool needs { std.sys.Env, std.sys.Process } {
+    for m in man.keys_view() {
+        if !is_browser_config(m) || dir_name(m) != b.dir { continue }
+        let text = man.get(m) ?? ""
+        let c = browser_config(m, text)
+        if c.servers.is_empty() { return false }
+        if !c.reuses || (std.sys.Env.var("CI").is_some() && text.contains("process.env.CI")) { return true }
+        if !c.ports_clear { return false }
+        let line: Vec<str> = ["node", "-e", PORTS_TAKEN, "--"]
+        for p in c.ports { line.push("$p") }
+        let cmd = std.sys.argv_command(line)
+        std.sys.in_dir(mut cmd, root)
+        let done = std.sys.Process.run_status(cmd) ?? return false
+        return done.status == (std.sys.Exit.Code { code: 0 })
+    }
+    false
 }
 
 /// Writes down how units went. A pass is one of the files as they were before and after: what was
@@ -480,7 +540,7 @@ fn settle(move w: World, units: Vec<Unit>, prints: Map<u64, str>, v: Verdict, mu
 
 /// Runs what changes reach, each time that files change, until it is stopped. The system says when
 /// something changed; where it cannot, all files are looked at again and again.
-fn keep_watch(place: Place, all: bool, within: Vec<str>) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+fn keep_watch(place: Place, ask: Ask) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let cfg = watch.Config.new()
     cfg.ignore = ["node_modules", ".git", ".bloodtest", ".blood", ".venv", "__pycache__", ".pytest_cache", ".lake"]
     match try watch.Watch.open(move cfg) {
@@ -488,7 +548,7 @@ fn keep_watch(place: Place, all: bool, within: Vec<str>) needs { std.os.Libc, st
             defer watch.Watch.close(move eyes)
             let _ = eyes.attach(place.root)
             let told = eyes.count() > 0 && eyes.watch_errors() == 0
-            rounds(place, all, within) { took =>
+            rounds(place, ask) { took =>
                 // Tests and builds write files too; a look rests in proportion to what it costs.
                 std.sys.Clock.sleep(std.time.millis((std.num.max(if told { 50 } else { 200 }, took / 250000)).to_i64()))
                 let news: Vec<watch.Event> = []
@@ -496,17 +556,17 @@ fn keep_watch(place: Place, all: bool, within: Vec<str>) needs { std.os.Libc, st
                 if told { let _ = eyes.next_batch(mut news, 30000) ?? 0 }
             }?
         }
-        .Err(_) => rounds(place, all, within) { took => std.sys.Clock.sleep(std.time.millis((std.num.max(200, took / 250000)).to_i64())) }?,
+        .Err(_) => rounds(place, ask) { took => std.sys.Clock.sleep(std.time.millis((std.num.max(200, took / 250000)).to_i64())) }?,
     }
 }
 
-fn rounds(place: Place, all: bool, within: Vec<str>, rest: u64 -> ()) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { Failed, std.sys.IoError } {
-    let first = all
+fn rounds(place: Place, ask: Ask, rest: u64 -> ()) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let now = ask.clone()
     let on = true
     while on {
         let before = state_of(open_world(place)?)
-        let _ = run_alone(place, .None, first, within)?
-        first = false
+        let _ = run_alone(place, .None, now)?
+        now.all = false
         say("\nwatching for changes")
         loop {
             let from = std.sys.Clock.now()
@@ -543,6 +603,8 @@ fn act() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, st
     let check = false
     let since = ""
     let skip = false
+    let kinds: Vec<Kind> = []
+    let only = ""
     for i in 0..args.len() {
         if skip {
             skip = false
@@ -556,9 +618,17 @@ fn act() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, st
         if i == 0 && (a == "run" || a == "list" || a == "graph" || a == "watch") { verb = a } else if a == "--all" { all = true } else if a == "--check" { check = true } else if a == "--since" {
             since = if i + 1 < args.len() { args[i + 1].clone() } else { fail Failed { why: "--since needs a branch or a commit" } }
             skip = true
-        } else if a.starts_with("--since=") { since = a[8..a.len()].clone() } else if a.starts_with("-") { fail Failed { why: "no such option: $a (see bloodtest --help)" } } else { paths.push(a) }
+        } else if a == "--e2e" { kinds.append_copy([Kind.Unit, Kind.Integration, Kind.E2e, Kind.Proof]) } else if a == "--only" {
+            only = if i + 1 < args.len() { args[i + 1].clone() } else { fail Failed { why: "--only needs unit, integration, e2e or proof" } }
+            skip = true
+        } else if a.starts_with("--only=") { only = a[7..a.len()].clone() } else if a.starts_with("--since=") { since = a[8..a.len()].clone() } else if a.starts_with("-") { fail Failed { why: "no such option: $a (see bloodtest --help)" } } else { paths.push(a) }
     }
     if (all && verb == "graph") || (check && verb != "graph") || (!since.is_empty() && (verb == "graph" || verb == "watch")) { fail Failed { why: "that option does not go with $verb (see bloodtest --help)" } }
+    if !only.is_empty() || kinds.len() > 0 {
+        if verb == "graph" { fail Failed { why: "that option does not go with graph (see bloodtest --help)" } }
+        if !only.is_empty() { kinds.clear() }
+        for k in only.split(",") { if !only.is_empty() { kinds.push(Kind.from_name(k) ?? fail Failed { why: "no such kind of test: $k (there are unit, integration, e2e and proof)" }) } }
+    }
     let place = find_place()?
     let within: Vec<str> = []
     for p in paths {
@@ -571,12 +641,13 @@ fn act() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, st
         }
         within.push(q)
     }
+    let ask = Ask { all, within: within.clone(), kinds }
     if verb == "watch" {
-        keep_watch(place, all, within)?
+        keep_watch(place, ask)?
         return 0
     }
     let base: Option<Base> = if since.is_empty() { .None } else { .Some(base_at(open_world(place)?, since)?) }
-    if verb == "run" { return run_alone(place, move base, all, within)? }
+    if verb == "run" { return run_alone(place, move base, ask)? }
     // While another one runs tests here, what is known is its to write.
     let theirs = busy(place.root)?
     let w = open_world(place)?
@@ -586,8 +657,8 @@ fn act() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, st
         return if w.fresh { 0 } else { 1 }
     }
     if verb == "graph" { graph(w, within) } else {
-        let (chosen, kept) = choose(mut w, all, within)
-        show(w, chosen, kept)
+        let (chosen, kept, later) = choose(mut w, ask)
+        show(w, chosen, kept, later)
     }
     if !theirs { save(w)? }
     0

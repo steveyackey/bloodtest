@@ -242,6 +242,13 @@ pub fn command_line(root: str, units: Vec<Unit>, b: Batch, report: str, man: Map
             cmd.append_cloned(["-workers", "auto", "-cleanup", "-metadir", "$report.states", "-config", t[0].clone(), t[1].clone()])
         }
         .Tlapm => { cmd = ["tlapm", targets[0].clone()] }
+        .Playwright => {
+            // Older versions know the first name only.
+            cmd = ["env", "PLAYWRIGHT_JSON_OUTPUT_NAME=$report", "PLAYWRIGHT_JSON_OUTPUT_FILE=$report"]
+            cmd.append_cloned(js_tool(root, b.dir, "playwright"))
+            cmd.append_cloned(["test", "--reporter=list,json"])
+            for t in targets { cmd.push(exactly(t)) }
+        }
     }
     cmd
 }
@@ -478,8 +485,14 @@ pub fn read_verdict(units: Vec<Unit>, b: Batch, code: u8, report: str, out: str,
         if code != 0 { v.passed = [] }
         return v
     }
+    if b.runner == .Playwright && code == 0 {
+        // Its settings can leave out a file that it is given, which has no result then.
+        let ran = browser_results(report)
+        return Verdict { passed: [i for i in b.units if ran.any({ r => same_file(units[i], r.0) })], failed: [] }
+    }
     if code == 0 { return Verdict { passed: b.units.clone(), failed: [] } }
     match b.runner {
+        .Playwright => judge(units, b, browser_results(report)) { u, name => same_file(u, name) },
         .Vitest | .VitePlus | .Jest | .Mocha => judge(units, b, js_results(report)) { u, name => same_file(u, name) },
         .Bun => judge(units, b, pytest_results(report)) { u, name => same_file(u, name) },
         // 5: there was no test in the files.

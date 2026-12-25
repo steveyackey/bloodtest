@@ -11,6 +11,8 @@ bloodtest list               # what would run, and why
 bloodtest run --all          # everything
 bloodtest web/ api/          # only below these
 bloodtest run --since main   # for CI: pass over what is as it was where the branch left main
+bloodtest --e2e              # browser tests too, which are otherwise only listed
+bloodtest --only unit        # or integration, e2e, proof; several with commas
 bloodtest graph [FILE]       # what depends on what
 bloodtest graph --check      # is the graph in Git up to date?
 ```
@@ -48,6 +50,35 @@ A TLA+ model that shows what goes wrong without a safeguard is meant to fail. Sa
 ### Which JavaScript files are tests
 
 Those with the usual names, and those that the package names itself: in its `test` scripts (`mocha test/ test/acceptance/`, `node --test 'src/**/*.check.ts'`), in `.mocharc`, or in `testMatch` of Jest and `include` of Vitest. The script also gives the environment and options (`TZ=UTC`, `--require`, `--import`, `--config`).
+
+### Unit, integration, end to end
+
+`--only` takes one kind of test, or several: `bloodtest web/ --only unit,integration`. Paths and kinds go together.
+
+| Kind | Which |
+|---|---|
+| `e2e` | Playwright's |
+| `integration` | those with "integration" in their path; those that read a variable for a test's database, such as `TEST_DATABASE_URL`; Cargo's in `tests/`; those that use `WebApplicationFactory`, `TestServer`, Aspire's test host, Testcontainers or supertest, also by way of a helper |
+| `proof` | Lean and TLA+ |
+| `unit` | all others |
+
+A package of Go with tests of both kinds is run for either, as a whole.
+
+### Browser tests
+
+Playwright's tests take long, so `bloodtest` and `watch` only list the ones that a change affects. `--e2e` runs them, also in CI: `bloodtest run --e2e --since origin/main`.
+
+Such a test imports nothing of the application. What it depends on comes from `webServer` in `playwright.config`: `dotnet run`, `go run`, `cargo run`, Python servers, Vite, Next, Node and their like, also by way of scripts in `package.json`. For C#, that is the project and all it refers to. For Rust and Python it is all of the language.
+
+It depends on **all code** if the settings do not tell: no `webServer`, `docker compose`, a command that is put together, or only a front end beside code that could be its back end. A comment in `playwright.config` settles it, with paths from there:
+
+    // bloodtest: uses ../api ../shared
+
+All tests of one application are affected together. [What it would take to pick single ones](docs/picking-browser-tests.md).
+
+A pass counts only if Playwright started the servers itself. With `reuseExistingServer`, one that already runs may be another worktree's. Browser tests of several worktrees go one after the other, as they want the same ports.
+
+They are started as `playwright test` with the settings alone: options in a script of `package.json`, such as `--project`, are not taken over. A back end that calls a further service which `webServer` does not start needs the comment too.
 
 ### Front end and back end
 
@@ -89,7 +120,7 @@ Commit `bloodtest.graph`: a line for each source file, with its hashes and the n
 - Versions of tools, databases and the network. Use `run --all` after changing those.
 - C# is matched by name, without Roslyn: equal names in different namespaces of the same projects count as one, which runs too much. Dependency injection that is only wired up in a file no test reaches is missed, unless an interface or base class connects the two.
 - Python tests are found by the usual names (`test_*.py`); other patterns in pytest's settings are not read. `testRegex` of Jest is not read either.
-- Tests in a browser or on a phone (Playwright, Cypress, Detox) are not run.
+- Tests of Cypress and Detox are not run; their number is said.
 - TUnit runs a whole project. tlapm is written but has not been tried.
 
 ## Tests
@@ -101,6 +132,7 @@ Commit `bloodtest.graph`: a line for each source file, with its hashes and the n
 | `test/e2e.sh` | every language with its real tools |
 | `test/dotnet.sh` | EF Core, MediatR, NUnit, xunit v3 |
 | `test/vue_dotnet.sh` | Vue with automatic imports and ASP.NET in one repository |
+| `test/browser.sh` | Playwright in front of a back end in C#, without a browser |
 | `test/ci.sh` | `--since`, `watch`, interrupted runs |
 | `test/worktrees.sh` | ten worktrees that watch at once, two runs in one |
 | `nix flake check` | the package, `grow.sh`, `ci.sh` and `worktrees.sh`, on Linux too |

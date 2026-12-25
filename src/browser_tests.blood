@@ -1,0 +1,128 @@
+namespace bloodtest;
+
+fn started(line: str, dir: str, man: Map<str, str>) -> str {
+    let s = Started.new()
+    starts(line, dir, man, 0, mut s)
+    let langs: Vec<str> = [l.tag() for l in s.langs]
+    "cs ${std.text.join(s.dotnet, ",")} js ${std.text.join(s.js, ",")} go ${std.text.join(s.go, ",")} all ${std.text.join(langs, ",")} lost ${s.lost}"
+}
+
+test "what a command starts" {
+    let man: Map<str, str> = Map.new()
+    man.insert("web/package.json", "{\"name\":\"@x/web\",\"scripts\":{\"dev\":\"vite --port 3000\",\"both\":\"concurrently -n a,b \\\"npm:dev\\\" \\\"dotnet run --project ../api/Api\\\"\",\"up\":\"docker compose up\"}}")
+    man.insert("api/Api/Api.csproj", "")
+    assert started("npm run dev", "web", man) == "cs  js web go  all  lost "
+    assert started("npm run both", "web", man) == "cs api/Api js web go  all  lost "
+    assert started("pnpm --filter @x/web dev", "", man) == "cs  js web go  all  lost "
+    assert started("cd ../api/Api && ASPNETCORE_URLS=http://localhost:5 dotnet watch run", "web", man) == "cs api/Api js  go  all  lost "
+    assert started("dotnet run --project ../api/Api/Api.csproj", "web", man) == "cs api/Api js  go  all  lost "
+    assert started("go run ./cmd/api", "", man) == "cs  js  go cmd/api all  lost "
+    assert started("uvicorn app:app", "", man) == "cs  js  go  all py lost "
+    assert started("npm run up", "web", man) == "cs  js web go  all  lost docker" || started("npm run up", "web", man) == "cs  js  go  all  lost docker"
+    assert started("npm run gone", "web", man).ends_with("lost npm gone")
+    assert started("./run.sh", "", man).ends_with("lost run.sh")
+}
+
+test "a playwright.config" {
+    let c = browser_config("web/playwright.config.ts", "// bloodtest: uses ../api, src\nexport default defineConfig({ testDir: './e2e', testMatch: /.*\\.e2e\\.ts/, webServer: [{ command: 'npm run dev', url: 'http://localhost:3000/x', reuseExistingServer: !process.env.CI }, { command: 'dotnet run', cwd: '../api', port: 5000 }] })")
+    assert c.places == ["web/e2e"] && c.placed && c.names == ["**/*.e2e.ts"] && c.clear
+    assert c.servers.len() == 2 && c.servers[0] == ("npm run dev", "web") && c.servers[1] == ("dotnet run", "api")
+    assert c.uses == ["../api", "src"] && c.reuses && c.ports == [3000, 5000] && c.ports_clear
+    assert !browser_config("playwright.config.ts", "export default { webServer: { command: 'x ' + y, port: PORT, reuseExistingServer: false } }").clear
+    assert !browser_config("playwright.config.ts", "export default { webServer: { command: 'x', port: PORT, reuseExistingServer: false } }").reuses
+}
+
+fn shop(config: str, more: Vec<Src>) -> Plan {
+    let files: Vec<Src> = [
+        Src { path: "api/Api/Api.csproj", text: "<ProjectReference Include=\"../Core/Core.csproj\" />" },
+        Src { path: "api/Api/TodosController.cs", text: "class TodosController(ITodoService s) {}" },
+        Src { path: "api/Core/Core.csproj", text: "" },
+        Src { path: "api/Core/TodoRepository.cs", text: "class TodoRepository : ITodoRepository {}" },
+        Src { path: "mail/Mail.csproj", text: "" },
+        Src { path: "mail/Send.cs", text: "class Send {}" },
+        Src { path: "web/package.json", text: "{\"name\":\"web\",\"scripts\":{\"dev\":\"vite\"},\"devDependencies\":{\"vitest\":\"1\",\"@playwright/test\":\"1\"}}" },
+        Src { path: "web/playwright.config.ts", text: config.clone() },
+        Src { path: "web/src/main.ts", text: "import '../../shared/text'" },
+        Src { path: "web/src/main.test.ts", text: "import './main'" },
+        Src { path: "web/e2e/fixtures.ts", text: "export { test } from '@playwright/test'" },
+        Src { path: "web/e2e/todos.spec.ts", text: "import { test } from './fixtures'" },
+        Src { path: "shared/text.ts", text: "" },
+        Src { path: "shared/other.ts", text: "" },
+        Src { path: "notes.md", text: "" },
+    ]
+    for m in more { files.push(m.clone()) }
+    plan_of(files)
+}
+
+/// The files of the application behind the test.
+fn behind_it(p: Plan) -> str {
+    let out: Vec<str> = []
+    for u in p.units {
+        if u.runner != .Playwright { continue }
+        let via = reach(p.graph, u.node)
+        for i in 0..p.graph.names.len() {
+            let n = p.graph.names[i].replace("code of ", "")
+            if via[i].is_some() && !p.graph.hash[i].is_empty() && !n.ends_with(".json") && !n.ends_with(".csproj") { out.push(n) }
+        }
+    }
+    out.sort()
+    out.dedup()
+    std.text.join(out, " ")
+}
+
+const OWN: str = "web/e2e/fixtures.ts web/e2e/todos.spec.ts web/playwright.config.ts"
+
+test "a browser test depends on what its settings start" {
+    let both = shop("export default { testDir: './e2e', webServer: [{ command: 'npm run dev' }, { command: 'dotnet run --project ../api/Api' }] }", [])
+    assert behind_it(both) == "api/Api/TodosController.cs api/Core/TodoRepository.cs shared/text.ts $OWN web/src/main.ts"
+    // The unit test stays with vitest, and does not get the browser's.
+    assert [u.key.clone() for u in both.units] == ["playwright test web/e2e/todos.spec.ts", "vitest web/src/main.test.ts"]
+    assert kinds_of([], both) == [[Kind.E2e], [Kind.Unit]]
+    // Without a folder of their own, it is what they import that tells.
+    assert shop("export default { webServer: { command: 'npm run dev' } }", []).units[0].key == "playwright test web/e2e/todos.spec.ts"
+}
+
+test "a browser test depends on all code when its settings do not tell" {
+    let all = "api/Api/TodosController.cs api/Core/TodoRepository.cs mail/Send.cs shared/other.ts shared/text.ts $OWN web/src/main.ts"
+    assert behind_it(shop("export default { testDir: './e2e' }", [])) == all
+    assert behind_it(shop("export default { testDir: './e2e', webServer: { command: 'docker compose up' } }", [])) == all
+    // Someone answers this front end, and it is not said who.
+    assert behind_it(shop("export default { testDir: './e2e', webServer: { command: 'npm run dev' } }", [])) == all
+    assert behind_it(shop("// bloodtest: uses ../api\nexport default { testDir: './e2e', webServer: { command: 'npm run dev' } }", [])) == "api/Api/TodosController.cs api/Core/TodoRepository.cs shared/text.ts $OWN web/src/main.ts"
+    assert behind_it(shop("// bloodtest: uses ../gone\nexport default { testDir: './e2e', webServer: { command: 'npm run dev' } }", [])) == all
+}
+
+test "playwright's report" {
+    let r = browser_results("{\"config\":{\"rootDir\":\"/r/web/e2e\"},\"suites\":[{\"file\":\"a.spec.ts\",\"specs\":[{\"ok\":true}],\"suites\":[{\"specs\":[{\"ok\":false}]}]},{\"file\":\"b.spec.ts\",\"specs\":[{\"ok\":true}]}],\"errors\":[]}")
+    assert r == [("/r/web/e2e/a.spec.ts", false), ("/r/web/e2e/b.spec.ts", true)]
+    assert browser_results("{\"suites\":[],\"errors\":[{\"message\":\"no server\"}]}") == [("", false)]
+    assert exactly("web/[id].spec.ts") == "/web/\\[id\\]\\.spec\\.ts$$"
+}
+
+test "kinds of tests" {
+    let files: Vec<Src> = [
+        Src { path: "T/T.csproj", text: "<PackageReference Include=\"xunit\" />" },
+        Src { path: "T/Fixture.cs", text: "class ApiFixture : WebApplicationFactory<Program> {}" },
+        Src { path: "T/HttpTests.cs", text: "class HttpTests : IClassFixture<ApiFixture> { [Fact] void A() {} }" },
+        Src { path: "T/PlainTests.cs", text: "class PlainTests { [Fact] void A() {} }" },
+        Src { path: "py/tests/integration/test_a.py", text: "" },
+        Src { path: "py/tests/test_b.py", text: "" },
+        Src { path: "p/A.lean", text: "" },
+        Src { path: "go.mod", text: "module m" },
+        Src { path: "s/s.go", text: "package s" },
+        Src { path: "s/a_test.go", text: "package s" },
+        Src { path: "s/b_test.go", text: "package s\nvar u = os.Getenv(\"APP_TEST_DATABASE_URL\")" },
+        Src { path: "q/c_integration_test.go", text: "package q" },
+    ]
+    let nodes: Vec<Node> = []
+    for f in files { nodes.push(node_of(f.path, std.bytes.of_str(f.text), false)) }
+    nodes.sort_by { a, b => a.path.cmp(b.path) }
+    let man: Map<str, str> = Map.new()
+    man.insert("T/T.csproj", files[0].text.clone())
+    man.insert("go.mod", "module m")
+    let p = build(nodes, man, Map.new())
+    let k = kinds_of(nodes, p)
+    let found: Vec<str> = []
+    for i in 0..p.units.len() { found.push("${p.units[i].name} ${if k[i].len() == 2 { "both" } else if k[i][0] == .Integration { "integration" } else if k[i][0] == .Unit { "unit" } else { "other" }}") }
+    assert found == ["T/HttpTests.cs integration", "T/PlainTests.cs unit", "q integration", "s both", "p/A.lean other", "py/tests/integration/test_a.py integration", "py/tests/test_b.py unit"]
+}
