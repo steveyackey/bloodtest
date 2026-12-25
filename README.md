@@ -3,8 +3,7 @@
 Runs only the tests that a change can reach, in Blood, Rust, Go, C#, Python and TypeScript, and the proofs in Lean and TLA+. For one repository of one language or a monorepo of all. Written in Blood.
 
 ```sh
-nix develop
-blood build bloodtest.main --release -o build/bloodtest
+nix profile install .        # or: nix run . -- list
 
 bloodtest                    # run what has not passed as it now is
 bloodtest watch              # and again whenever files change
@@ -16,6 +15,8 @@ bloodtest graph [FILE]       # what depends on what
 bloodtest graph --check      # is the graph in Git up to date?
 ```
 
+In another repository's flake, add this one as an input and put `inputs.bloodtest.packages.${system}.default` into the dev shell. To work on bloodtest itself: `nix develop`, then `blood build bloodtest.main --release -o build/bloodtest`.
+
 It exits with 0 if all is well, 1 if a test failed or gave no result, and 2 if it could not work.
 
 ## How it decides
@@ -23,7 +24,7 @@ It exits with 0 if all is well, 1 if a test failed or gave no result, and 2 if i
 1. Git lists the files. One whose size and times are as before is not read; one whose content the graph knows is not parsed.
 2. Each file is reduced to its code hash, without comments and layout, and to the names it uses (`src/strip.blood`, `src/facts.blood`).
 3. The names are resolved to files, afresh each time, as that depends on which files there are (`src/resolve.blood`).
-4. A test's fingerprint covers all files it can reach. If it has passed with this fingerprint, it is not run. So no base commit is needed, and going back to a branch runs nothing.
+4. A test's fingerprint covers all files it can reach. If it has passed with this fingerprint, in this worktree or another of the same clone, it is not run. So no base commit is needed, and going back to a branch runs nothing.
 
 | Language | What is run or passed over | How it is resolved |
 |---|---|---|
@@ -36,15 +37,34 @@ It exits with 0 if all is well, 1 if a test failed or gave no result, and 2 if i
 | Lean | a module | `import`; a proof with `sorry` fails |
 | TLA+ | a `.cfg` beside its module, with TLC; proofs with tlapm | `EXTENDS`, `INSTANCE` |
 
+Comments and layout count in no language, also not between the tags of JSX or in the `<script>` of a Vue component. In a Vue `<template>` they do, and so they do in the rare file where it is not certain what is a comment. `import type` is not followed, as compiled code has none, but for `.d.ts` files, in `.vue` files and with ts-jest.
+
 When it cannot tell, it runs more. Code that computes an import or uses reflection depends on all files of its language. A manifest or lock file reruns its language, and a file of unknown kind reruns everything. Markdown, pictures, styles and SQL count only where code names them or speaks of a database. A test that opens a file or lists a folder depends on that, and one that reads an environment variable depends on its value.
 
 A TLA+ model that shows what goes wrong without a safeguard is meant to fail. Say so in its `.cfg`:
 
     \* bloodtest: must fail
 
+### Which JavaScript files are tests
+
+Those with the usual names, and those that the package names itself: in its `test` scripts (`mocha test/ test/acceptance/`, `node --test 'src/**/*.check.ts'`), in `.mocharc`, or in `testMatch` of Jest and `include` of Vitest. The script also gives the environment and options (`TZ=UTC`, `--require`, `--import`, `--config`).
+
 ### Front end and back end
 
 A change to the API's code runs the API's tests. The front end runs when the client it imports changes. If that client is generated, generate it before `bloodtest`: a client that Git ignores counts as it is on disk. A client that is out of date looks unchanged.
+
+## Several worktrees and agents
+
+Any number of worktrees can run or watch at the same time.
+
+- Each worktree has its own `.bloodtest/`.
+- What passes in one is passed over in all others where the code is the same, so a new worktree starts with nothing to run. This is kept in `bloodtest/` inside the Git folder that they share, never in a commit. A failure is not shared.
+- In one worktree, one run goes at a time. A second waits, then passes over what the first has just run.
+- A waiting `watch` uses no measurable CPU, as the system tells it of changes.
+
+An agent does best with plain `bloodtest` after its edits: it ends, with an exit status. `watch` is for a person's second terminal.
+
+Ports, databases and containers that the tests themselves use are shared as ever: give each worktree its own.
 
 ## What goes into Git
 
@@ -68,7 +88,7 @@ Commit `bloodtest.graph`: a line for each source file, with its hashes and the n
 
 - Versions of tools, databases and the network. Use `run --all` after changing those.
 - C# is matched by name, without Roslyn: equal names in different namespaces of the same projects count as one, which runs too much. Dependency injection that is only wired up in a file no test reaches is missed, unless an interface or base class connects the two.
-- Test files are found by the usual names (`*.test.ts`, `test_*.py`); other patterns in a tool's settings are not read.
+- Python tests are found by the usual names (`test_*.py`); other patterns in pytest's settings are not read. `testRegex` of Jest is not read either.
 - Tests in a browser or on a phone (Playwright, Cypress, Detox) are not run.
 - TUnit runs a whole project. tlapm is written but has not been tried.
 
@@ -82,5 +102,7 @@ Commit `bloodtest.graph`: a line for each source file, with its hashes and the n
 | `test/dotnet.sh` | EF Core, MediatR, NUnit, xunit v3 |
 | `test/vue_dotnet.sh` | Vue with automatic imports and ASP.NET in one repository |
 | `test/ci.sh` | `--since`, `watch`, interrupted runs |
+| `test/worktrees.sh` | ten worktrees that watch at once, two runs in one |
+| `nix flake check` | the package, `grow.sh`, `ci.sh` and `worktrees.sh`, on Linux too |
 
 Those with real tools need `nix develop` and the network.

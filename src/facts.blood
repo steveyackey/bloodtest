@@ -6,7 +6,7 @@ namespace bloodtest;
 pub struct Facts {
     /// What it names: import paths, modules, or in C# every capitalized identifier. In JavaScript
     /// `~` marks a path that no import names, `<` a component or directive of a template, `=` a name
-    /// that an automatic import may bring. In all languages `%a/b.md` is a string that may be a path,
+    /// that an automatic import may bring, `&` one from which only types come (`&&` if some compilers load it all the same). In all languages `%a/b.md` is a string that may be a path,
     /// `$NAME` one that may be an environment variable, and in C#
     /// `^IHandler` asks for all classes of a kind, `!setup` is for each test of the project, `!loads` may load other projects, and `@x.md` is a file named in a string.
     pub refs: Vec<str>
@@ -279,6 +279,49 @@ pub fn alias_pairs(d: [u8]) -> Vec<(str, str)> {
     out
 }
 
+/// Whether all names of the import that ends in the string at `i` say that they are types:
+/// `import { type A, type B } from`. Some compilers still load the file then.
+fn each_a_type(d: [u8], i: u64) -> bool {
+    let e = i
+    while e > 0 && d[e - 1] != '}' { e -= 1 }
+    if e == 0 || i - e > 20 { return false }
+    let s = e - 1
+    while s > 0 && d[s] != '{' { s -= 1 }
+    // Nothing else in front of the braces.
+    let w = s
+    while w > 0 && (d[w - 1] == ' ' || d[w - 1] == '\n') { w -= 1 }
+    if w < 6 || !(d[w - 6..w].starts_with("import") || d[w - 6..w].starts_with("export")) { return false }
+    let some = false
+    for part in text(d[s + 1..e - 1]).split(",") {
+        let words = std.text.split_whitespace(part)
+        if words.is_empty() { continue }
+        // `type` itself can be a name: `{ type }`, `{ type as x }`.
+        if words[0] != "type" || words.len() < 2 || words[1] == "as" { return false }
+        some = true
+    }
+    some
+}
+
+/// Whether the import that ends in the string at `i` is one of types, which no compiled code has:
+/// `import type { A } from`, but neither `import type from` nor `import { type A } from`.
+fn types_only(d: [u8], i: u64) -> bool {
+    let s = i
+    while s > 0 && i - s < 4000 {
+        s -= 1
+        if d[s] == ';' || d[s] == '"' || d[s] == '\'' || d[s] == 96 { return false }
+        if s > 0 && (is_word(d[s - 1]) || d[s - 1] == '.') { continue }
+        let rest = d[s..i]
+        if !rest.starts_with("import") && !rest.starts_with("export") { continue }
+        if is_word(at(rest, 6)) { continue }
+        let t = skip_space(rest, 6)
+        if !rest[t..rest.len()].starts_with("type") || is_word(at(rest, t + 4)) { return false }
+        let n = skip_space(rest, t + 4)
+        if at(rest, n) == ',' || n >= rest.len() { return false }
+        return !(rest[n..rest.len()].starts_with("from") && !is_word(at(rest, n + 4)) && skip_space(rest, n + 4) >= rest.len())
+    }
+    false
+}
+
 fn js_facts(path: str, d: [u8], auto: bool, mut f: Facts) {
     let bound = imported(d)
     template_facts(path, d, bound, mut f)
@@ -297,7 +340,7 @@ fn js_facts(path: str, d: [u8], auto: bool, mut f: Facts) {
         // resolve("dist") of node:path is no import, resolve("./x") is one.
         let imports = (before == "from" && q != 96 && binds(d, i)) || (calls.contains(before) && (before != "resolve" || s.starts_with("."))) || before == "mock" || before.ends_with("Mock")
         if imports && q == 96 && s.contains(r"${") { f.opaque = true }
-        if imports {
+        if imports && before == "from" && !path.ends_with(".vue") && types_only(d, i) { f.refs.push("&$s") } else if imports && before == "from" && !path.ends_with(".vue") && each_a_type(d, i) { f.refs.push("&&$s") } else if imports {
             f.refs.push(s)
         } else if s.starts_with("./") || s.starts_with("../") {
             f.refs.push("~$s")
@@ -314,8 +357,19 @@ fn js_facts(path: str, d: [u8], auto: bool, mut f: Facts) {
             if !word_at(d, p, call) { continue }
             let i = skip_space(d, p + call.len())
             if at(d, i) != '(' { continue }
-            let a = at(d, skip_space(d, i + 1))
-            if a != '"' && a != '\'' && a != 96 { f.opaque = true }
+            let s = skip_space(d, i + 1)
+            // A comment for some tool, which was kept, can stand in front of the name.
+            let noted = false
+            while at(d, s) == '/' && (at(d, s + 1) == '/' || at(d, s + 1) == '*') {
+                s = if at(d, s + 1) == '/' { std.bytes.find_byte(d, s, d.len(), '\n') } else { std.bytes.find(d, s, d.len(), "*/") + 2 }
+                s = skip_space(d, s)
+                noted = true
+            }
+            let a = at(d, s)
+            if a != '"' && a != '\'' && a != 96 { f.opaque = true } else if noted {
+                let e = std.bytes.find_byte(d, s + 1, d.len(), a)
+                if e >= d.len() || has(d[s..e], r"${") { f.opaque = true } else { f.refs.push(text(d[s + 1..e])) }
+            }
         }
     }
     if has(d, "require.context") { f.opaque = true }
@@ -827,7 +881,37 @@ fn without_lists(d: [u8]) -> Vec<u8> {
 }
 
 pub fn facts_of(path: str, lang: Lang, code: [u8], auto: bool) -> Facts {
-    if lang == .Ts && js_config_name(path) { facts_in(path, lang, without_lists(code), auto) } else { facts_in(path, lang, code, auto) }
+    if lang != .Ts || !js_config_name(path) { return facts_in(path, lang, code, auto) }
+    let f = facts_in(path, lang, without_lists(code), auto)
+    for g in test_patterns(code) { f.refs.push("!test:$g") }
+    f
+}
+
+/// The patterns for tests in the settings of Jest (`testMatch`), Vitest (`include`) and Mocha
+/// (`spec`). `include` can also say what to measure or to build, so there the pattern has to speak of tests.
+fn test_patterns(d: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in cs_words(d) {
+        if t.word != "testMatch" && t.word != "include" && t.word != "spec" { continue }
+        let i = t.to
+        if at(d, i) == '"' || at(d, i) == '\'' { i += 1 }
+        i = skip_space(d, i)
+        if at(d, i) != ':' { continue }
+        i = skip_space(d, i + 1)
+        let one = at(d, i) != '['
+        while i < d.len() && d[i] != ']' {
+            if d[i] == '"' || d[i] == '\'' || d[i] == 96 {
+                let e = std.bytes.find_byte(d, i + 1, d.len(), d[i])
+                if e >= d.len() { break }
+                let s = text(d[i + 1..e]).replace("<rootDir>/", "")
+                if !s.starts_with("!") && !s.contains(r"${") && (t.word != "include" || s.contains("test") || s.contains("spec")) { out.push(s) }
+                i = e
+                if one { break }
+            } else if one { break }
+            i += 1
+        }
+    }
+    out
 }
 
 /// Rust without its documentation, which names files and shows code that is not used.

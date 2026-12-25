@@ -1,0 +1,364 @@
+namespace bloodtest;
+
+// Which files a JavaScript test tool takes for tests, and how it is started, where a package says so.
+
+/// Where the bracket that opens at "from" closes.
+fn pair_end(d: [u8], from: u64, open: u8, close: u8) -> Option<u64> {
+    let depth: u64 = 0
+    for i in from..d.len() {
+        if d[i] == open { depth += 1 }
+        if d[i] == close {
+            depth -= 1
+            if depth == 0 { return .Some(i) }
+        }
+    }
+    .None
+}
+
+/// The parts between marks that stand in no inner bracket.
+fn parts_at(s: str, mark: u8) -> Vec<str> {
+    let out: Vec<str> = []
+    let d = std.bytes.of_str(s)
+    let depth: u64 = 0
+    let from: u64 = 0
+    for i in 0..d.len() {
+        if d[i] == '{' || d[i] == '(' { depth += 1 }
+        if (d[i] == '}' || d[i] == ')') && depth > 0 { depth -= 1 }
+        if d[i] == mark && depth == 0 {
+            out.push(s[from..i].clone())
+            from = i + 1
+        }
+    }
+    out.push(s[from..s.len()].clone())
+    out
+}
+
+/// A pattern as the patterns without alternatives that it stands for: "{a,b}", "?(a|b)", "+(a|b)".
+/// What repeats counts once, and "!(a)" as anything.
+pub fn plain_globs(p: str) -> Vec<str> {
+    let d = std.bytes.of_str(p)
+    for i in 0..d.len() {
+        let brace = d[i] == '{'
+        let sign = i + 1 < d.len() && d[i + 1] == '(' && (d[i] == '?' || d[i] == '@' || d[i] == '+' || d[i] == '*' || d[i] == '!')
+        if !brace && !sign && d[i] != '(' { continue }
+        let from = if sign { i + 1 } else { i }
+        let to = if brace { pair_end(d, from, '{', '}') ?? return [] } else { pair_end(d, from, '(', ')') ?? return [] }
+        let any: Vec<str> = parts_at(p[from + 1..to].clone(), if brace { ',' } else { '|' })
+        if sign && d[i] == '!' { any = ["*"] }
+        if sign && (d[i] == '?' || d[i] == '*') { any.push("") }
+        let head = p[0..i].clone()
+        let rest = p[to + 1..p.len()].clone()
+        let out: Vec<str> = []
+        for a in any {
+            for r in plain_globs("${a}$rest") { if out.len() < 256 { out.push("$head$r") } }
+        }
+        return out
+    }
+    [p.clone()]
+}
+
+fn fits_glob(p: [u8], from: u64, s: [u8], at_: u64) -> bool {
+    let i = from
+    let j = at_
+    while i < p.len() {
+        if p[i] == '*' && i + 1 < p.len() && p[i + 1] == '*' {
+            if i + 2 == p.len() { return true }
+            let next = if p[i + 2] == '/' { i + 3 } else { i + 2 }
+            if fits_glob(p, next, s, j) { return true }
+            for k in j..s.len() { if s[k] == '/' && fits_glob(p, next, s, k + 1) { return true } }
+            return false
+        }
+        if p[i] == '*' {
+            let k = j
+            loop {
+                if fits_glob(p, i + 1, s, k) { return true }
+                if k >= s.len() || s[k] == '/' { return false }
+                k += 1
+            }
+        }
+        if j >= s.len() { return false }
+        if p[i] == '[' {
+            let e = i + 1
+            let hit = false
+            while e < p.len() && p[e] != ']' {
+                if e + 2 < p.len() && p[e + 1] == '-' && p[e + 2] != ']' {
+                    if s[j] >= p[e] && s[j] <= p[e + 2] { hit = true }
+                    e += 3
+                    continue
+                }
+                if p[e] == s[j] { hit = true }
+                e += 1
+            }
+            if !hit { return false }
+            i = e + 1
+            j += 1
+            continue
+        }
+        if p[i] == '?' && s[j] == '/' { return false }
+        if p[i] != '?' && p[i] != s[j] { return false }
+        i += 1
+        j += 1
+    }
+    j == s.len()
+}
+
+/// Whether a path is one of those that a pattern without alternatives means.
+pub fn glob_hits(p: str, path: str) -> bool { fits_glob(std.bytes.of_str(p), 0, std.bytes.of_str(path), 0) }
+
+/// The words of a line for the shell, with "&&" and its like as words.
+pub fn shell_words(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = std.bytes.Bytes.new()
+    let on = false
+    let q: u8 = 0
+    let d = std.bytes.of_str(line)
+    let i: u64 = 0
+    while i < d.len() {
+        let c = d[i]
+        i += 1
+        if q != 0 {
+            if c == q { q = 0 } else { word.push_byte(c) }
+            continue
+        }
+        if c == '"' || c == '\'' {
+            q = c
+            on = true
+            continue
+        }
+        if c == '\\' && i < d.len() {
+            word.push_byte(d[i])
+            i += 1
+            on = true
+            continue
+        }
+        let mark = c == ';' || c == '&' || c == '|'
+        if c == ' ' || c == '\t' || c == '\n' || mark {
+            if on { out.push(word.to_str() ?? "") }
+            word.clear()
+            on = false
+            if mark {
+                while i < d.len() && d[i] == c { i += 1 }
+                out.push("&&")
+            }
+            continue
+        }
+        word.push_byte(c)
+        on = true
+    }
+    if on { out.push(word.to_str() ?? "") }
+    out
+}
+
+/// A call of a test tool in a script of package.json.
+pub struct Call {
+    pub runner: Runner
+    /// "NAME=value", as set in front of it.
+    pub env: Vec<str>
+    pub flags: Vec<str>
+    /// What it is told to run.
+    pub files: Vec<str>
+    /// Files that its options name.
+    pub uses: Vec<str>
+}
+
+fn sets_variable(w: str) -> bool {
+    let at_ = w.find("=") ?? return false
+    if at_ == 0 { return false }
+    for c in std.bytes.of_str(w[0..at_]) { if !(c == '_' || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) { return false } }
+    true
+}
+
+/// Which tool a word starts, given the words of its call.
+fn tool_of(words: Vec<str>, i: u64) -> Option<Runner> {
+    let base = base_name(words[i])
+    let next = if i + 1 < words.len() { words[i + 1].clone() } else { "" }
+    if base == "mocha" || base == "_mocha" || base == "mocha.js" { return .Some(.Mocha) }
+    if base == "jest" || base == "jest.js" { return .Some(.Jest) }
+    if base == "vitest" || base == "vitest.mjs" { return .Some(.Vitest) }
+    if base == "vp" && next == "test" { return .Some(.VitePlus) }
+    if base == "bun" && next == "test" { return .Some(.Bun) }
+    if base == "node" && words.contains("--test") { return .Some(.Node) }
+    if base == "tsx" && words.contains("--test") { return .Some(.Tsx) }
+    .None
+}
+
+/// Takes the words after a tool apart, and leaves out what says how to report or to keep watching.
+fn call_of(runner: Runner, move env: Vec<str>, words: Vec<str>) -> Call {
+    let c = Call { runner, env, flags: [], files: [], uses: [] }
+    let valued: Vec<str> = ["-r", "--require", "--import", "--loader", "--experimental-loader", "--config", "-c", "--package", "--file", "--timeout", "-t", "--ui", "-u", "--extension", "--ignore", "--exclude", "--grep", "-g", "--fgrep", "-f", "--retries", "--slow", "-s", "--jobs", "-j", "--preload", "--conditions", "-C", "--env-file", "--test-name-pattern", "--test-concurrency", "--test-timeout"]
+    let named: Vec<str> = ["-r", "--require", "--import", "--config", "-c", "--file", "--preload", "--loader", "--experimental-loader"]
+    let quiet: Vec<str> = ["--reporter", "-R", "--reporter-option", "--reporter-options", "-O", "--test-reporter", "--test-reporter-destination"]
+    let gone: Vec<str> = ["--test", "--watch", "-w", "--watchAll", "--coverage", "--bail", "-b", "--"]
+    // These have a settings file for all else.
+    let settled = runner == .Jest || runner == .Vitest || runner == .VitePlus
+    let i: u64 = 0
+    while i < words.len() {
+        let a = words[i].clone()
+        i += 1
+        if !a.starts_with("-") {
+            if !settled && runner != .Bun { c.files.push(a) }
+            continue
+        }
+        let cut = a.find("=") ?? a.len()
+        let name = a[0..cut].clone()
+        if gone.contains(name) { continue }
+        let value = if cut < a.len() { a[cut + 1..a.len()].clone() } else if (valued.contains(name) || quiet.contains(name) || name == "--spec") && i < words.len() {
+            i += 1
+            words[i - 1].clone()
+        } else { "" }
+        if quiet.contains(name) { continue }
+        if name == "--spec" {
+            c.files.push(value)
+            continue
+        }
+        if settled && name != "--config" && name != "-c" { continue }
+        if named.contains(name) { c.uses.push(value.clone()) }
+        if cut < a.len() { c.flags.push(a) } else {
+            c.flags.push(name)
+            if !value.is_empty() { c.flags.push(value) }
+        }
+    }
+    c
+}
+
+fn script_calls(scripts: Vec<(str, str)>, name: str, deep: u64) -> Vec<Call> {
+    let out: Vec<Call> = []
+    let line = ""
+    for s in scripts { if s.0 == name { line = s.1.clone() } }
+    let all = shell_words(line)
+    all.push("&&")
+    let words: Vec<str> = []
+    for w in all {
+        if w != "&&" {
+            words.push(w.clone())
+            continue
+        }
+        let now = std.mem.take(mut words)
+        // What follows runs somewhere else.
+        if now.len() > 0 && now[0] == "cd" { break }
+        let env: Vec<str> = []
+        let node: Vec<str> = []
+        let in_node = false
+        for i in 0..now.len() {
+            if sets_variable(now[i]) {
+                if !now[i].contains(r"$") { env.push(now[i].clone()) }
+                continue
+            }
+            if tool_of(now, i) is .Some(r) {
+                if node.len() > 0 && !env.any({ e => e.starts_with("NODE_OPTIONS=") }) { env.push("NODE_OPTIONS=${std.text.join(node, " ")}") }
+                out.push(call_of(r, move env, now.slice(if r == .VitePlus || r == .Bun { i + 2 } else { i + 1 }, now.len())))
+                break
+            }
+            if in_node && now[i].starts_with("--") { node.push(now[i].clone()) }
+            if base_name(now[i]) == "node" { in_node = true }
+            // npm run x, yarn x
+            let runs: Vec<str> = ["run", "yarn", "pnpm", "npm", "bun"]
+            if deep < 4 && runs.contains(now[i]) && i + 1 < now.len() && now[i + 1] != name && scripts.any({ s => s.0 == now[i + 1] }) {
+                for c in script_calls(scripts, now[i + 1], deep + 1) { out.push(c.clone()) }
+                break
+            }
+        }
+    }
+    out
+}
+
+/// The calls of test tools in the scripts of a package.json, those of "test" first.
+pub fn package_calls(v: std.json.Value) -> Vec<Call> {
+    let scripts: Vec<(str, str)> = []
+    if v.get_view("scripts") is .Some(all) {
+        if all is .Object { keys, .. } {
+            for i in 0..keys.len() { if all.get_view(keys[i]) is .Some(t) { scripts.push((keys[i].clone(), t.as_str() ?? "")) } }
+        }
+    }
+    let out = script_calls(scripts, "test", 0)
+    for s in scripts { if s.0 != "test" && (s.0.starts_with("test") || s.0.starts_with("unit")) { for c in script_calls(scripts, s.0, 0) { out.push(c.clone()) } } }
+    out
+}
+
+/// How the package in "dir" starts the tool, if a script says it.
+pub fn call_for(man: Map<str, str>, dir: str, runner: Runner) -> Call {
+    let none = Call { runner, env: [], flags: [], files: [], uses: [] }
+    let v = std.json.Value.parse(man.get(in_dir(dir, "package.json")) ?? "") ?? return none
+    for c in package_calls(v) { if c.runner == runner { return c.clone() } }
+    none
+}
+
+/// The strings of a value, or of all the values in it.
+fn strings_in(v: std.json.Value) -> Vec<str> {
+    if v.as_str() is .Some(s) { return [s.clone()] }
+    let out: Vec<str> = []
+    if v is .List { .. } { for i in 0..v.len() { if v.at_view(i) is .Some(x) { if x.as_str() is .Some(s) { out.push(s.clone()) } } } }
+    out
+}
+
+/// What Mocha's settings give for a name, from YAML or JSON.
+pub fn mocharc(text: str, name: str) -> Vec<str> {
+    if text.trim().starts_with("{") {
+        let plain = std.text.from_utf8_lossy(strip("x.ts", .Ts, std.bytes.of_str(text)).text)
+        let v = std.json.Value.parse(plain) ?? return []
+        return if v.get_view(name) is .Some(x) { strings_in(x) } else { [] }
+    }
+    let out: Vec<str> = []
+    let on = false
+    for l in text.lines() {
+        let t = l.split(" #")[0].trim().clone()
+        if t.is_empty() || t.starts_with("#") { continue }
+        if on && t.starts_with("- ") {
+            out.push(unquoted(t[2..t.len()].clone()))
+            continue
+        }
+        on = t.starts_with("$name:")
+        if !on { continue }
+        let rest = t[name.len() + 1..t.len()].trim().clone()
+        if rest.starts_with("[") { rest = rest.replace("[", "").replace("]", "") }
+        if !rest.is_empty() { for x in parts_at(rest, ',') { out.push(unquoted(x)) } }
+    }
+    out
+}
+
+fn unquoted(s: str) -> str {
+    let t = s.trim().clone()
+    if t.len() >= 2 && (t.starts_with("\"") || t.starts_with("'")) { t[1..t.len() - 1].clone() } else { t }
+}
+
+/// The settings of Mocha that count for a folder, by their path, if they are no code.
+pub fn mocharc_of(man: Map<str, str>, dir: str) -> Option<str> {
+    for d in upward(dir) { for end in ["yaml", "yml", "jsonc", "json"] { if man.contains(in_dir(d, ".mocharc.$end")) { return .Some(in_dir(d, ".mocharc.$end")) } } }
+    .None
+}
+
+/// The settings of Mocha for a folder, as text, from their own file or from package.json.
+pub fn mocha_settings(man: Map<str, str>, dir: str) -> str {
+    if mocharc_of(man, dir) is .Some(path) { return man.get(path) ?? "" }
+    let v = std.json.Value.parse(man.get(in_dir(dir, "package.json")) ?? "") ?? return ""
+    if v.get_view("mocha") is .Some(m) { m.encode() } else { "" }
+}
+
+/// The files that a tool takes for tests beside those with the usual names, as patterns from the
+/// package's folder.
+pub fn own_patterns(runner: Runner, calls: Vec<Call>, rc: str) -> Vec<str> {
+    let given: Vec<str> = []
+    let deep = false
+    for c in calls {
+        if c.runner != runner { continue }
+        for f in c.files { given.push(f.clone()) }
+        if c.flags.contains("--recursive") { deep = true }
+    }
+    if runner == .Mocha {
+        given.append_cloned(mocharc(rc, "spec"))
+        if rc.contains("recursive: true") || rc.contains("\"recursive\": true") { deep = true }
+        if given.is_empty() { given.push("test") }
+    } else if runner == .Jest { given = ["**/{test,spec}.{js,jsx,ts,tsx,mjs,cjs,mts,cts}"] } else if runner == .Bun { given = ["**/*_{test,spec}.{js,jsx,ts,tsx}"] } else if (runner == .Node || runner == .Tsx) && given.is_empty() {
+        given = ["**/{test-*,*-test,*_test,test}.{js,cjs,mjs,ts,mts,cts}", "**/test/**/*.{js,cjs,mjs}"]
+    }
+    let out: Vec<str> = []
+    for g in given {
+        for p in plain_globs(g) {
+            let clean = if p.starts_with("!") { continue } else { norm(p) ?? continue }
+            // A folder stands for what lies in it.
+            if !clean.contains("*") && !is_js(clean) { clean = in_dir(clean, if deep { "**/*" } else { "*" }) }
+            out.push(clean)
+        }
+    }
+    out
+}

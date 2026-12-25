@@ -94,7 +94,7 @@ pub fn Lang.of(path: str) -> Lang {
 /// The one language a data file can matter to, or `.None` when it may matter to all.
 pub fn data_scope(path: str) -> Option<Lang> {
     let base = base_name(path)
-    let ts: Vec<str> = ["package.json", "package-lock.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "yarn.lock", "bun.lock", "bun.lockb", ".npmrc", ".babelrc", "nx.json", "turbo.json"]
+    let ts: Vec<str> = ["package.json", "package-lock.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "yarn.lock", "bun.lock", "bun.lockb", ".npmrc", ".babelrc", "nx.json", "turbo.json", ".mocharc.json", ".mocharc.jsonc", ".mocharc.yml", ".mocharc.yaml"]
     if ts.contains(base) || (base.starts_with("tsconfig") && base.ends_with(".json")) || base.ends_with(".snap") || base.starts_with(".eslintrc") || base.starts_with(".prettierrc") { return .Some(.Ts) }
     if ends_with_any(base, [".esproj"]) { return .Some(.Ts) }
     if ends_with_any(base, [".csproj", ".sln", ".slnx", ".props", ".targets", ".cshtml", ".razor", ".resx", ".runsettings"]) { return .Some(.Cs) }
@@ -130,5 +130,5 @@ pub fn test_name(path: str, lang: Lang) -> bool {
 pub fn js_config_name(path: str) -> bool {
     let base = base_name(path)
     let tools: Vec<str> = ["vite", "vitest", "jest", "babel", "nuxt", "svelte", "astro", "postcss", "tailwind", "uno", "unocss", "swc", "vue", "metro"]
-    (base.contains(".config.") && tools.contains(base.split(".")[0])) || base.contains(".setup.") || base.starts_with(".mocharc.") || base.starts_with(".babelrc.") || base.contains(".workspace.") || base.starts_with("setupTests.") || base.starts_with("vitest.") || base.starts_with("jest.")
+    (base.contains(".config.") && tools.contains(base.split(".")[0])) || base.contains(".setup.") || base == ".mocharc.js" || base == ".mocharc.cjs" || base.starts_with(".babelrc.") || base.contains(".workspace.") || base.starts_with("setupTests.") || base.starts_with("vitest.") || base.starts_with("jest.")
 }

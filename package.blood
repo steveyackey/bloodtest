@@ -1,5 +1,10 @@
 Package {
     name: "bloodtest"
     entry: "bloodtest.main"
-    deps: [Dep { name: "xml", source: .Blood }]
+    ffi: Ffi { symbols: [] }
+    deps: [
+        Dep { name: "xml", source: .Blood }
+        Dep { name: "watch", source: .Blood, caps: [.Clock, .Env, .Fs], allow_ffi: true }
+    ]
+    grants: [Grant { via: ["watch", "walk"], caps: [.Env, .Fs], allow_ffi: true }]
 }

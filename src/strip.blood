@@ -194,17 +194,160 @@ fn regex_end(d: [u8], from: u64) -> Option<u64> {
 @derive(Copy, Eq)
 enum Slash { Divides, Regex, Unsure }
 
-fn slash_after(done: [u8]) -> Slash {
+/// `heads`: the bracket that ends here is that of an `if` or a loop, so a statement follows.
+fn slash_after(done: [u8], heads: bool) -> Slash {
     let n = done.len()
     if n == 0 { return .Regex }
     let b = done[n - 1]
-    if b == ')' || b == '}' || b == '+' || b == '-' || b == '>' { return .Unsure }
+    if b == '}' || ((b == '+' || b == '-') && n > 1 && done[n - 2] == b) { return .Unsure }
+    if b == ')' { return if heads { .Regex } else { .Divides } }
     if b == ']' || b == '"' || b == '\'' || b == 96 { return .Divides }
     if !is_word(b) && b != '$' { return .Regex }
+    if ends_in_word(done, ["return", "typeof", "case", "in", "of", "delete", "void", "throw", "new", "else", "do", "yield", "await", "instanceof"]) { .Regex } else { .Divides }
+}
+
+/// Whether the last word is one of these, and not the name of a property.
+fn ends_in_word(done: [u8], words: Vec<str>) -> bool {
+    let n = done.len()
     let s = n
     while s > 0 && (is_word(done[s - 1]) || done[s - 1] == '$') { s -= 1 }
-    let words: Vec<str> = ["return", "typeof", "case", "in", "of", "delete", "void", "throw", "new", "else", "do", "yield", "await", "instanceof"]
-    if words.any({ w => std.bytes.eq(done[s..n], std.bytes.of_str(w)) }) { .Regex } else { .Divides }
+    if s > 0 && done[s - 1] == '.' && !(s > 1 && done[s - 2] == '.') { return false }
+    words.any { w => std.bytes.eq(done[s..n], std.bytes.of_str(w)) }
+}
+
+/// What a `<` in JavaScript with markup is.
+@derive(Copy, Eq)
+enum Angle { Compares, Markup, Unsure }
+
+fn angle_at(d: [u8], i: u64, done: [u8]) -> Angle {
+    let c = at(d, i + 1)
+    if !(is_word(c) || c == '$' || c == '>') || (c >= '0' && c <= '9') { return .Compares }
+    let n = done.len()
+    let b: u8 = if n == 0 { ';' } else { done[n - 1] }
+    if b == ')' || b == ']' || b == '"' || b == '\'' || b == 96 { return .Compares }
+    if b == '}' { return .Unsure }
+    if (is_word(b) || b == '$') && !ends_in_word(done, ["return", "default", "case", "yield", "await", "else", "do", "of", "in", "typeof", "void"]) { return .Compares }
+    // `<T,>(x: T) => x` and `<T extends U>(..` are functions.
+    let e = i + 1
+    while is_word(at(d, e)) || at(d, e) == '$' { e += 1 }
+    let g = e
+    while at(d, g) == ' ' || at(d, g) == '\n' { g += 1 }
+    if at(d, g) == ',' { return .Compares }
+    if g > e && d[g..d.len()].starts_with("extends") && (at(d, g + 7) == ' ' || at(d, g + 7) == '\n') { return .Compares }
+    .Markup
+}
+
+fn is_blank(b: u8) -> bool { b == ' ' || b == '\t' || b == '\r' }
+
+/// Text between tags as React takes it: a line break and the spaces around it are one space, and
+/// at the ends nothing.
+fn push_text(mut out: std.bytes.Bytes, t: [u8]) {
+    let from: u64 = 0
+    let some = false
+    while from <= t.len() {
+        let to = std.num.min(std.bytes.find_byte(t, from, t.len(), '\n'), t.len())
+        let a = from
+        let z = to
+        if from > 0 { while a < z && is_blank(t[a]) { a += 1 } }
+        if to < t.len() { while z > a && is_blank(t[z - 1]) { z -= 1 } }
+        if z > a {
+            if some { out.push_byte(' ') }
+            out.push_bytes(t[a..z])
+            some = true
+        }
+        from = to + 1
+    }
+}
+
+/// Code in braces within markup, from behind the first one; answers where the last one stands.
+fn hole_into(d: [u8], from: u64, mut out: std.bytes.Bytes, child: bool) -> Option<u64> {
+    let o = Out { buf: std.bytes.Bytes.new(), gap: .None, hard: false }
+    let end = strip_into(.Ts, d, from, mut o, true, true)?
+    // A comment alone is no child.
+    if child && o.buf.len() == 0 { return .Some(end) }
+    out.push_byte('{')
+    out.push_bytes(o.buf.view_of())
+    if o.hard { out.push_byte('\n') }
+    out.push_byte('}')
+    .Some(end)
+}
+
+/// An element, from its `<` to behind its last `>`.
+fn markup_into(d: [u8], from: u64, mut out: std.bytes.Bytes) -> Option<u64> {
+    let i = from + 1
+    let gap = false
+    out.push_byte('<')
+    let e = i
+    while is_word(at(d, e)) || at(d, e) == '$' || at(d, e) == '.' || at(d, e) == '-' || at(d, e) == ':' { e += 1 }
+    let name_from = i
+    let name_to = e
+    out.push_bytes(d[i..e])
+    i = e
+    // Types for a component are left to who is certain of them.
+    if at(d, i) == '<' { return .None }
+    loop {
+        if i >= d.len() { return .None }
+        let c = d[i]
+        let next = at(d, i + 1)
+        if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+            gap = true
+            i += 1
+            continue
+        }
+        if c == '/' && (next == '*' || next == '/') {
+            let end = if next == '*' { block_end(d, i, false)? } else { std.bytes.find_byte(d, i, d.len(), '\n') }
+            if keeps(.Ts, d[i..end]) { return .None }
+            gap = true
+            i = end
+            continue
+        }
+        if c == '/' && next == '>' {
+            out.push_str("/>")
+            return .Some(i + 2)
+        }
+        if c == '>' {
+            out.push_byte('>')
+            i += 1
+            break
+        }
+        if gap { out.push_byte(' ') }
+        gap = false
+        if c == '"' || c == '\'' {
+            let end = std.bytes.find_byte(d, i + 1, d.len(), c)
+            if end >= d.len() { return .None }
+            out.push_bytes(d[i..end + 1])
+            i = end + 1
+            continue
+        }
+        if c == '{' {
+            i = hole_into(d, i + 1, mut out, false)? + 1
+            continue
+        }
+        if !(is_word(c) || c == '$' || c == '-' || c == ':' || c == '.' || c == '=') { return .None }
+        out.push_byte(c)
+        i += 1
+    }
+    loop {
+        let s = i
+        while i < d.len() && d[i] != '<' && d[i] != '{' { i += 1 }
+        if i >= d.len() { return .None }
+        push_text(mut out, d[s..i])
+        if d[i] == '{' {
+            i = hole_into(d, i + 1, mut out, true)? + 1
+            continue
+        }
+        if at(d, i + 1) == '/' {
+            let end = std.bytes.find_byte(d, i, d.len(), '>')
+            if end >= d.len() { return .None }
+            // Another name: what began here was no element.
+            if !std.bytes.eq(std.bytes.trim_ascii(d[i + 2..end]), d[name_from..name_to]) { return .None }
+            out.push_bytes("</")
+            out.push_bytes(d[name_from..name_to])
+            out.push_byte('>')
+            return .Some(end + 1)
+        }
+        i = markup_into(d, i, mut out)?
+    }
 }
 
 /// `'x'` of Rust, Blood and Go, or `from + 1` for a lifetime.
@@ -295,13 +438,31 @@ fn string_end(lang: Lang, d: [u8], i: u64) -> Option<u64> {
 
 fn is_quote(lang: Lang, b: u8) -> bool { b == '"' || b == '\'' || (b == 96 && (lang == .Ts || lang == .Go)) }
 
-fn try_strip(lang: Lang, d: [u8]) -> Option<Vec<u8>> {
+fn try_strip(lang: Lang, d: [u8], markup: bool) -> Option<Vec<u8>> {
     let o = Out { buf: std.bytes.Bytes.with_capacity(d.len()), gap: .None, hard: false }
-    let i: u64 = 0
-    let line: u64 = 0
+    let _ = strip_into(lang, d, 0, mut o, markup, false)?
+    .Some(std.bytes.Bytes.into_vec(move o.buf))
+}
+
+/// Strips from `from` to the end, or with `inner` to the brace that closes what is around it, and
+/// answers where that is.
+fn strip_into(lang: Lang, d: [u8], from: u64, mut o: Out, markup: bool, inner: bool) -> Option<u64> {
+    let i = from
+    let line = from
     let directive = false
+    let depth: u64 = 0
+    // For each open bracket whether it is that of an `if` or a loop, and the same for the last closed.
+    let heads: Vec<bool> = []
+    let headed = false
     while i < d.len() {
         let c = d[i]
+        if inner {
+            if c == '{' { depth += 1 }
+            if c == '}' {
+                if depth == 0 { return .Some(i) }
+                depth -= 1
+            }
+        }
         if c == '\n' {
             o.gap = .Line
             if directive { o.hard = true }
@@ -344,24 +505,72 @@ fn try_strip(lang: Lang, d: [u8]) -> Option<Vec<u8>> {
         if is_quote(lang, c) {
             end = string_end(lang, d, i)?
         } else if lang == .Ts && c == '/' {
-            match slash_after(o.buf.view_of()) {
+            match slash_after(o.buf.view_of(), headed) {
                 .Unsure => return .None,
                 .Regex => { end = regex_end(d, i)? }
                 .Divides => {}
             }
-        }
+        } else if markup && c == '<' {
+            match angle_at(d, i, o.buf.view_of()) {
+                .Unsure => return .None,
+                .Markup => {
+                    o.open(lang, c, indent)
+                    i = markup_into(d, i, mut o.buf)?
+                    continue
+                }
+                .Compares => {}
+            }
+        } else if lang == .Ts && c == '(' { heads.push(ends_in_word(o.buf.view_of(), ["if", "while", "for", "with"])) } else if lang == .Ts && c == ')' { headed = heads.pop() ?? false }
         if end > d.len() { return .None }
         o.open(lang, c, indent)
         o.buf.push_bytes(d[i..end])
         i = end
     }
-    .Some(std.bytes.Bytes.into_vec(move o.buf))
+    if inner { .None } else { .Some(i) }
 }
 
-/// Markup in JavaScript has text that looks like comments (`http://..`), and cgo reads comments.
+/// Whether JavaScript has markup in it, whose text can look like comments (`http://..`).
+fn has_markup(path: str, d: [u8]) -> bool { ends_with_any(path, [".tsx", ".jsx"]) || (!path.ends_with("ts") && (has(d, "</") || has(d, "/>"))) }
+
+/// A component of Vue: its scripts without comments, and all else as it is, as a template can show
+/// its comments and spaces.
+fn strip_vue(d: [u8]) -> Option<Vec<u8>> {
+    let out = std.bytes.Bytes.with_capacity(d.len())
+    let i: u64 = 0
+    while i < d.len() {
+        let line = std.num.min(std.bytes.find_byte(d, i, d.len(), '\n'), d.len())
+        if !d[i..d.len()].starts_with("<script") {
+            // Blocks that hold other text are passed over whole.
+            for name in ["template", "style"] {
+                if !d[i..d.len()].starts_with("<$name") { continue }
+                let stop = std.bytes.find(d, i, d.len(), "\n</$name>")
+                if stop < d.len() { line = stop }
+            }
+            out.push_bytes(d[i..line])
+            if line < d.len() { out.push_byte('\n') }
+            i = line + 1
+            continue
+        }
+        let open = std.bytes.find_byte(d, i, d.len(), '>')
+        let end = std.bytes.find(d, i, d.len(), "</script")
+        if open >= end || end >= d.len() { return .None }
+        out.push_bytes(d[i..open + 1])
+        out.push_byte('\n')
+        out.push_bytes(try_strip(.Ts, d[open + 1..end], has(d[i..open], "sx"))?)
+        out.push_byte('\n')
+        i = end
+        let rest = std.num.min(std.bytes.find_byte(d, i, d.len(), '\n'), d.len())
+        out.push_bytes(d[i..rest])
+        if rest < d.len() { out.push_byte('\n') }
+        i = rest + 1
+    }
+    .Some(std.bytes.Bytes.into_vec(move out))
+}
+
+/// Languages of markup that are not taken apart here, and cgo, which reads comments.
 fn too_hard(path: str, lang: Lang, d: [u8]) -> bool {
     match lang {
-        .Ts => ends_with_any(path, [".tsx", ".jsx", ".vue", ".svelte", ".astro"]) || (!path.ends_with("ts") && (has(d, "</") || has(d, "/>"))),
+        .Ts => ends_with_any(path, [".svelte", ".astro"]),
         .Go => has(d, "import \"C\""),
         .Py | .Cs | .Rust | .Blood | .Lean | .Tla => false,
         .Data | .Inert => true,
@@ -461,7 +670,8 @@ pub fn strip(path: str, lang: Lang, d: [u8]) -> Code {
         return Code { text: d.to_vec(), exact: false }
     }
     if !too_hard(path, lang, d) {
-        if try_strip(lang, d) is .Some(text) { return Code { text: text.clone(), exact: true } }
+        let done = if path.ends_with(".vue") { strip_vue(d) } else { try_strip(lang, d, lang == .Ts && has_markup(path, d)) }
+        if done is .Some(text) { return Code { text: text.clone(), exact: true } }
     }
     Code { text: d.to_vec(), exact: false }
 }

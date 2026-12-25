@@ -28,7 +28,7 @@ pub fn Local.new() -> Local { Local { seen: Map.new(), ran: Map.new(), passes: M
 
 /// To be raised with every change to what strip.blood or facts.blood write: an older graph is then
 /// read anew instead of believed.
-pub const GRAPH_HEAD: str = "bloodtest graph 25"
+pub const GRAPH_HEAD: str = "bloodtest graph 29"
 pub const GRAPH_FILE: str = "bloodtest.graph"
 const LOCAL_HEAD: str = "bloodtest local 1"
 
@@ -142,6 +142,20 @@ pub fn parse_local(text: str) -> Local {
         } else if p[0] == "f" { l.failed.insert(key) }
     }
     l
+}
+
+/// Fingerprints with which targets passed in any worktree of this repository, by their keys.
+pub fn passes_text(all: Map<str, Vec<str>>) -> str {
+    let out = "$LOCAL_HEAD\n"
+    for k in all.keys_view() { if all.get_view(k) is .Some(v) { out.push("p\t${enc(k)}\t${list(v)}\n") } }
+    out
+}
+
+/// A list of fingerprints with one more at its end, of at most `most`.
+pub fn remember(held: Vec<str>, print: str, most: u64) -> Vec<str> {
+    let out = [h.clone() for h in held if h != print]
+    out.push(print.clone())
+    if out.len() > most { out.slice(out.len() - most, out.len()) } else { out }
 }
 
 /// How many bytes were read and how many files were taken apart, to show what the cache saves.

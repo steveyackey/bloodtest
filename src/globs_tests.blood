@@ -1,0 +1,95 @@
+namespace bloodtest;
+
+fn any_hits(p: str, path: str) -> bool { plain_globs(p).any { g => glob_hits(g, path) } }
+
+test "globs: folders, alternatives and classes" {
+    assert any_hits("**/?(*.)+(spec|test).?([mc])[jt]s?(x)", "a/b/x.test.tsx")
+    assert any_hits("**/?(*.)+(spec|test).?([mc])[jt]s?(x)", "test.mjs")
+    assert !any_hits("**/?(*.)+(spec|test).?([mc])[jt]s?(x)", "a/latest.ts")
+    assert any_hits("test/**/*.{js,cjs}", "test/a.cjs") && any_hits("test/**/*.{js,cjs}", "test/x/y/a.js")
+    assert !any_hits("test/*.js", "test/x/a.js") && !any_hits("test/*.js", "test/a.jsx")
+    assert any_hits("**/__tests__/**/*.[jt]s?(x)", "src/__tests__/deep/a.jsx")
+}
+
+test "scripts: how a package starts its tool" {
+    let v = std.json.Value.parse("{\"scripts\":{\"test\":\"npm run lint && npm run unit\",\"lint\":\"eslint .\",\"unit\":\"cross-env TZ=UTC NODE_ENV=test mocha --require test/env --reporter spec --check-leaks test/ 'test/deep/**/*.js'\"}}") ?? .Null
+    let c = package_calls(v)
+    assert c[0].runner == .Mocha
+    assert c[0].env == ["TZ=UTC", "NODE_ENV=test"]
+    assert c[0].flags == ["--require", "test/env", "--check-leaks"]
+    assert c[0].files == ["test/", "test/deep/**/*.js"]
+    assert c[0].uses == ["test/env"]
+}
+
+test "scripts: options for Node in front of a tool, and settings of Jest" {
+    let v = std.json.Value.parse("{\"scripts\":{\"test\":\"node --experimental-vm-modules node_modules/jest/bin/jest.js -c conf/jest.js --coverage\",\"test:x\":\"node --import tsx --test 'src/**/*.check.ts'\"}}") ?? .Null
+    let c = package_calls(v)
+    assert c[0].runner == .Jest && c[0].env == ["NODE_OPTIONS=--experimental-vm-modules"] && c[0].flags == ["-c", "conf/jest.js"]
+    assert c[1].runner == .Node && c[1].flags == ["--import", "tsx"] && c[1].files == ["src/**/*.check.ts"]
+}
+
+test "mocha's settings in YAML and JSON" {
+    assert mocharc("require: './a.js'\nspec:\n  - test/one.js # why\n  - \"test/two/**\"\nui: bdd\n", "spec") == ["test/one.js", "test/two/**"]
+    assert mocharc("require: './a.js'\n", "require") == ["./a.js"]
+    assert mocharc("{ // why\n \"spec\": [\"a/*.js\"] }", "spec") == ["a/*.js"]
+}
+
+test "tests with names of their own" {
+    let p = plan_of([
+        Src { path: "a/package.json", text: "{\"scripts\":{\"test\":\"mocha --require test/support/env test/ test/more/\"},\"devDependencies\":{\"mocha\":\"1\"}}" },
+        Src { path: "a/lib/x.js", text: "" },
+        Src { path: "a/test/x.js", text: "require('../lib/x')" },
+        Src { path: "a/test/more/y.js", text: "" },
+        Src { path: "a/test/support/env.js", text: "" },
+        Src { path: "b/package.json", text: "{\"devDependencies\":{\"vitest\":\"1\"}}" },
+        Src { path: "b/vitest.config.ts", text: "export default { test: { include: ['checks/**/*.spec-*.ts'], coverage: { include: ['src/**'] } } }" },
+        Src { path: "b/checks/z.spec-unit.ts", text: "" },
+        Src { path: "b/src/z.ts", text: "" },
+    ])
+    assert [u.name.clone() for u in p.units] == ["a/test/more/y.js", "a/test/x.js", "b/checks/z.spec-unit.ts"]
+    assert uses(p, "a/test/x.js") == "a/lib/x.js a/test/support/env.js a/test/x.js"
+}
+
+test "names that are each a type: Babel leaves the import out, others may not" {
+    let files: Vec<Src> = [
+        Src { path: "package.json", text: "{\"dependencies\":{\"react-native\":\"1\"},\"devDependencies\":{\"jest\":\"1\"}}" },
+        Src { path: "a.test.ts", text: "import { type B, type C as D } from './b'\nimport { type C, c } from './c'\nimport { type as d } from './d'\nimport e, { type E } from './e'" },
+        Src { path: "b.ts", text: "" },
+        Src { path: "c.ts", text: "" },
+        Src { path: "d.ts", text: "" },
+        Src { path: "e.ts", text: "" },
+    ]
+    assert uses(plan_of(files), "a.test.ts") == "a.test.ts c.ts d.ts e.ts"
+    files[0] = Src { path: "package.json", text: "{\"devDependencies\":{\"vitest\":\"1\"}}" }
+    assert uses(plan_of(files), "a.test.ts") == "a.test.ts b.ts c.ts d.ts e.ts"
+}
+
+test "a comment in front of the name of an import" {
+    let p = plan_of([
+        Src { path: "package.json", text: "{\"devDependencies\":{\"vitest\":\"1\",\"hls.js\":\"1\"}}" },
+        Src { path: "a.test.ts", text: "import(\n  // @ts-expect-error none\n  '@/deep/b'\n)\nimport(\n  // @ts-expect-error none\n  'hls.js/dist/x'\n)" },
+        Src { path: "src/deep/b.ts", text: "" },
+        Src { path: "src/c.ts", text: "" },
+    ])
+    assert uses(p, "a.test.ts") == "a.test.ts src/deep/b.ts"
+}
+
+test "imports of types alone do not count, but for .d.ts, .vue and ts-jest" {
+    let files: Vec<Src> = [
+        Src { path: "package.json", text: "{\"devDependencies\":{\"vitest\":\"1\"}}" },
+        Src { path: "a.ts", text: "import type { B } from './b'\nimport type C from './c'\nexport type { D } from './d'\nimport { type E } from './e'\nimport type from './f'\nimport type { G } from './g'" },
+        Src { path: "b.ts", text: "" },
+        Src { path: "c.ts", text: "" },
+        Src { path: "d.ts", text: "" },
+        Src { path: "e.ts", text: "" },
+        Src { path: "f.ts", text: "" },
+        Src { path: "g.d.ts", text: "" },
+        Src { path: "v.vue", text: "<script setup lang=\"ts\">\nimport type { B } from './b'\n</script>" },
+        Src { path: "a.test.ts", text: "import './a'" },
+        Src { path: "v.test.ts", text: "import './v.vue'" },
+    ]
+    assert uses(plan_of(files), "a.test.ts") == "a.test.ts a.ts e.ts f.ts g.d.ts"
+    assert uses(plan_of(files), "v.test.ts") == "b.ts v.test.ts v.vue"
+    files[0] = Src { path: "package.json", text: "{\"devDependencies\":{\"jest\":\"1\",\"ts-jest\":\"1\"}}" }
+    assert uses(plan_of(files), "a.test.ts") == "a.test.ts a.ts b.ts c.ts d.ts e.ts f.ts g.d.ts"
+}

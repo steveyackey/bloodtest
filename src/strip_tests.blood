@@ -31,10 +31,14 @@ test "regular expressions are told from division" {
     assert plain(.Ts, "a = b / c // d") == "a = b / c"
     assert plain(.Ts, "a = /[/*]\\/\"/.test(b) // d") == "a = /[/*]\\/\"/.test(b)"
     assert plain(.Ts, "return /'/") == "return /'/"
+    assert plain(.Ts, "(a) / b // c") == "(a)/ b"
+    assert plain(.Ts, "if (a) /'/.test(b) // c") == "if(a)/'/.test(b)"
+    assert plain(.Ts, "f(() => /'/) // c") == "f(()=> /'/)"
 }
 
 test "what is not certain is said" {
-    assert plain(.Ts, "(a) / b") == "UNSURE"
+    assert plain(.Ts, "a = {} / b") == "UNSURE"
+    assert plain(.Ts, "i++ / b") == "UNSURE"
     assert plain(.Py, "f\"{d[\"#\"]}\"") == "UNSURE"
     assert plain(.Ts, "a = 'x\n") == "UNSURE"
 }
@@ -52,4 +56,34 @@ test "lean and tla+ keep their columns" {
     assert plain(.Lean, "/-- 1 -/\n#guard_msgs in\n") != plain(.Lean, "/-- 2 -/\n#guard_msgs in\n")
     assert plain(.Tla, "A == /\\ x \\* one\n     /\\ y (* two\n *)\n") == "A == /\\ x\n     /\\ y\n"
     assert plain(.Tla, "\\* bloodtest: must fail\n") == "\\* bloodtest: must fail\n"
+}
+
+fn tsx(s: str) -> str {
+    let c = strip("x.tsx", .Ts, std.bytes.of_str(s))
+    if !c.exact { return "UNSURE" }
+    std.text.from_utf8_lossy(c.text)
+}
+
+test "markup: comments go, text stays" {
+    assert tsx("a = <b>http://x // y</b> // z") == "a = <b>http://x // y</b>"
+    assert tsx("a = <b c='//' /* d */ e={1 /* f */}>it's {/* g */}{h /* i */}</b>") == "a = <b c='//' e={1}>it's {h}</b>"
+    assert tsx("return <><A.B x={() => { /* y */ z() }}/></>") == "return <><A.B x={()=>{z()}}/></>"
+    assert tsx("return (\n  <a>\n    one\n    two {b}\n  </a>\n)") == tsx("return (<a>one two {b}</a>)")
+    assert tsx("return <a>one {b}</a>") != tsx("return <a>one{b}</a>")
+    assert tsx("return <a>'{\"}\"}</a> // b") == "return <a>'{\"}\"}</a>"
+}
+
+test "markup is told from less-than and from types" {
+    assert tsx("if (a < b && c > d) {} // e") == "if(a < b && c > d){}"
+    assert tsx("const f = <T,>(x: T) => x // e") == "const f = <T,>(x: T)=> x"
+    assert tsx("const f = <T extends U>(x: T) => <a>{x}</a> // e") == "const f = <T extends U>(x: T)=> <a>{x}</a>"
+    assert tsx("useState<string>('//') // e") == "useState<string>('//')"
+    assert tsx("type F = <T>(x: T) => void // e") == "UNSURE"
+}
+
+fn vue(s: str) -> str { std.text.from_utf8_lossy(strip("x.vue", .Ts, std.bytes.of_str(s)).text) }
+
+test "vue: only the scripts are stripped" {
+    assert vue("<script setup lang=\"ts\">\n// a\nlet x = 1 // b\n</script>\n\n<template>\n  <a>// c</a>\n<!-- d -->\n</template>\n") == "<script setup lang=\"ts\">\nlet x = 1\n</script>\n\n<template>\n  <a>// c</a>\n<!-- d -->\n</template>\n"
+    assert vue("<template>\n<script>\n</template>\n") == "<template>\n<script>\n</template>\n"
 }

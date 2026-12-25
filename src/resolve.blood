@@ -55,6 +55,8 @@ pub struct Graph {
     pub platforms: Vec<str>
     /// The path of each file up to the first dot of its name.
     pub stems: Set<str>
+    /// The JavaScript files that a tool takes for tests.
+    pub js_tests: Set<str>
 }
 
 pub struct Plan {
@@ -154,11 +156,11 @@ const SHARED_DATA: str = "files that may matter to every language"
 // JavaScript and TypeScript
 
 /// `ways`: what a name below the package (`.`, `./x`) leads to, as its manifest has it.
-struct JsPackage { dir: str, name: str, deps: Vec<str>, runner: Option<Runner>, files: Vec<str>, ways: Vec<(str, str)> }
+struct JsPackage { dir: str, name: str, deps: Vec<str>, runner: Option<Runner>, files: Vec<str>, ways: Vec<(str, str)>, calls: Vec<Call> }
 struct Alias { head: str, star: bool, to: str }
 
 fn js_package(path: str, text: str) -> JsPackage {
-    let p = JsPackage { dir: dir_name(path), name: "", deps: [], runner: .None, files: [], ways: [] }
+    let p = JsPackage { dir: dir_name(path), name: "", deps: [], runner: .None, files: [], ways: [], calls: [] }
     let v = std.json.Value.parse(text) ?? return p
     if v.get_view("name") is .Some(n) { p.name = n.as_str() ?? "" }
     let kinds: Vec<str> = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]
@@ -167,10 +169,18 @@ fn js_package(path: str, text: str) -> JsPackage {
             if d is .Object { keys, .. } { for i in 0..keys.len() { p.deps.push(keys[i].clone()) } }
         }
     }
-    let script = if v.get_view("scripts") is .Some(all) { if all.get_view("test") is .Some(t) { t.as_str() ?? "" } else { "" } } else { "" }
-    if p.deps.contains("bun-types") || p.deps.contains("@types/bun") || script.starts_with("bun test") { p.runner = .Some(.Bun) } else if p.deps.contains("vitest") { p.runner = .Some(.Vitest) } else if p.deps.contains("vite-plus") { p.runner = .Some(.VitePlus) } else if p.deps.contains("jest") || p.deps.contains("jest-expo") { p.runner = .Some(.Jest) } else if script.contains("--test") {
-        p.runner = .Some(if script.contains("tsx") { Runner.Tsx } else { Runner.Node })
-    } else if p.deps.contains("mocha") { p.runner = .Some(.Mocha) }
+    p.calls = package_calls(v)
+    for c in p.calls { p.files.append_cloned(c.uses) }
+    // What the scripts start is what the package means; else its dependencies tell.
+    if p.calls.len() > 0 {
+        p.runner = .Some(p.calls[0].runner)
+        // Beside a test framework, what is built into Node runs some check of its own.
+        for c in p.calls {
+            if c.runner == .Node || c.runner == .Tsx { continue }
+            p.runner = .Some(c.runner)
+            break
+        }
+    } else if p.deps.contains("bun-types") || p.deps.contains("@types/bun") { p.runner = .Some(.Bun) } else if p.deps.contains("vitest") { p.runner = .Some(.Vitest) } else if p.deps.contains("vite-plus") { p.runner = .Some(.VitePlus) } else if p.deps.contains("jest") || p.deps.contains("jest-expo") { p.runner = .Some(.Jest) } else if p.deps.contains("mocha") { p.runner = .Some(.Mocha) }
     let mains: Vec<str> = ["main", "module", "browser", "source", "react-native", "types"]
     for m in mains { if v.get_view(m) is .Some(s) { if s.as_str() is .Some(t) { p.ways.push((".", t.clone())) } } }
     if v.get_view("exports") is .Some(x) {
@@ -322,10 +332,11 @@ fn component_names(path: str) -> Vec<str> {
 
 /// Links what templates and automatic imports use to the files that have it, by name.
 fn js_names(nodes: Vec<Node>, mut p: Plan) {
+    let tests = p.graph.js_tests.clone()
     let has: Map<str, Vec<u64>> = Map.new()
     for i in 0..nodes.len() {
         let path = nodes[i].path.clone()
-        if nodes[i].lang != .Ts || test_name(path, .Ts) { continue }
+        if nodes[i].lang != .Ts || tests.contains(path) { continue }
         for d in nodes[i].facts.defs { hold(mut has, d, i) }
         if ends_with_any(path, [".vue", ".tsx", ".jsx"]) { for n in component_names(path) { hold(mut has, "<$n", i) } }
     }
@@ -372,18 +383,98 @@ fn alias(dir: str, name: str, to: str, mut paths: Vec<Alias>) {
     paths.push(Alias { head: name.clone(), star: false, to: place })
 }
 
-fn js(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
+/// The package whose tool runs a file: the nearest one above that has a tool.
+fn js_home(packages: Vec<JsPackage>, path: str) -> Option<u64> {
+    let best: Option<u64> = .None
+    let len: u64 = 0
+    for i in 0..packages.len() {
+        if packages[i].runner.is_none() || !under(path, packages[i].dir) { continue }
+        if best.is_none() || packages[i].dir.len() > len {
+            best = .Some(i)
+            len = packages[i].dir.len()
+        }
+    }
+    best
+}
+
+/// All files that a tool takes for tests, by the usual names or as the settings of their package say.
+fn js_tests(nodes: Vec<Node>, man: Map<str, str>, packages: Vec<JsPackage>) -> Set<str> {
+    let out: Set<str> = Set.new()
+    let patterns: Vec<Vec<str>> = []
+    for k in packages {
+        let rc = if k.runner is .Some(r) { if r == .Mocha { mocha_settings(man, k.dir) } else { "" } } else { "" }
+        patterns.push(if k.runner is .Some(r) { own_patterns(r, k.calls, rc) } else { [] })
+    }
+    let spoken: Set<u64> = Set.new()
+    for n in nodes {
+        if n.lang != .Ts || !js_config_name(n.path) { continue }
+        for r in n.facts.refs {
+            if !r.starts_with("!test:") { continue }
+            let i = js_home(packages, n.path) ?? break
+            // Mocha's own folder counts only while nothing else is said.
+            if spoken.insert(i) && patterns[i] == ["test/*"] { patterns[i] = [] }
+            let from = below(dir_name(n.path), if dir_name(n.path) == packages[i].dir { "" } else { packages[i].dir })
+            if dir_name(n.path) == packages[i].dir { from = "" }
+            for g in plain_globs(r[6..r.len()].clone()) { if norm(in_dir(from, g)) is .Some(p) { patterns[i].push(p) } }
+        }
+    }
+    for n in nodes {
+        if n.lang != .Ts { continue }
+        if test_name(n.path, .Ts) {
+            out.insert(n.path.clone())
+            continue
+        }
+        if n.path.ends_with(".d.ts") || js_config_name(n.path) { continue }
+        let i = js_home(packages, n.path) ?? continue
+        let path = below(n.path, packages[i].dir)
+        if patterns[i].any({ g => glob_hits(g, path) }) { out.insert(n.path.clone()) }
+    }
+    out
+}
+
+/// Where a name may lead by its path or an alias, without an ending.
+fn typed_places(dir: str, spec: str, paths: Vec<Alias>) -> Vec<str> {
+    if spec.starts_with(".") { return if norm("$dir/$spec") is .Some(t) { [t.clone()] } else { [] } }
+    let out: Vec<str> = []
+    for a in paths {
+        if a.star && spec.starts_with(a.head) { if norm("${a.to}${spec[a.head.len()..spec.len()]}") is .Some(t) { out.push(t.clone()) } }
+        if !a.star && spec == a.head { out.push(a.to.clone()) }
+    }
+    out
+}
+
+/// How the names begin that Jest's `moduleNameMapper` in a package.json sends elsewhere: the plain
+/// text of each pattern up to its first sign, and nothing for one that can begin anywhere.
+fn mapper_heads(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if !text.contains("moduleNameMapper") { return out }
+    let v = std.json.Value.parse(text) ?? return [""]
+    let j = v.get_view("jest") ?? return out
+    let m = j.get_view("moduleNameMapper") ?? return out
+    if m is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            let k = keys[i].clone()
+            let e: u64 = 1
+            while k.starts_with("^") && e < k.len() && (is_word(k.byte(e)) || k.byte(e) == '/' || k.byte(e) == '-' || k.byte(e) == '@' || k.byte(e) == '~') { e += 1 }
+            // What a sign for "none or more" follows need not be there.
+            if e < k.len() && e > 1 && (k.byte(e) == '?' || k.byte(e) == '*' || k.byte(e) == '{') { e -= 1 }
+            // One of several patterns begins as it likes.
+            out.push(if k.starts_with("^") && !k.contains("|^") { k[1..e].clone() } else { "" })
+        }
+    }
+    out
+}
+
+fn js(nodes: Vec<Node>, man: Map<str, str>, packages: Vec<JsPackage>, mut p: Plan) {
     js_names(nodes, mut p)
+    let tests = p.graph.js_tests.clone()
     let ends = js_ends(nodes)
-    let packages: Vec<JsPackage> = []
     let paths: Vec<Alias> = []
     let deps: Set<str> = Set.new()
     for m in man.keys_view() {
         let text = man.get(m) ?? continue
         if base_name(m) == "package.json" {
-            let k = js_package(m, text)
-            for d in k.deps { deps.insert(d.clone()) }
-            packages.push(k)
+            for k in packages { if k.dir == dir_name(m) { for d in k.deps { deps.insert(d.clone()) } } }
             // Jest's settings can stand there.
             if text.contains("moduleNameMapper") { for a in alias_pairs(std.bytes.of_str(text)) { alias(dir_name(m), a.0, a.1, mut paths) } }
         } else if m.ends_with(".json") { for a in aliases(m, text) { paths.push(a.clone()) } }
@@ -403,17 +494,33 @@ fn js(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
     for k in packages {
         if k.name.is_empty() { continue }
         let set = p.graph.set("package ${k.name}")
-        for i in 0..nodes.len() { if nodes[i].lang == .Ts && under(nodes[i].path, k.dir) && !test_name(nodes[i].path, .Ts) { p.graph.link(set, i) } }
+        for i in 0..nodes.len() { if nodes[i].lang == .Ts && under(nodes[i].path, k.dir) && !tests.contains(nodes[i].path) { p.graph.link(set, i) } }
     }
     let any = p.graph.set(any_of(.Ts))
     let configured: Set<str> = Set.new()
+    let checks = deps.contains("ts-jest")
+    // Babel, as React Native has it, leaves out an import of which no name is left.
+    let babel = deps.contains("react-native") && !deps.contains("vitest") && !deps.contains("vite-plus") && !nodes.any({ n => n.lang == .Ts && n.facts.refs.contains("?onlyRemoveTypeImports") })
     // Aliases by pattern, in a manifest.
-    let mapped = man.keys_view().any { m => base_name(m) == "package.json" && (man.get(m) ?? "").contains("moduleNameMapper") }
+    let mapped: Vec<str> = []
+    for m in man.keys_view() { if base_name(m) == "package.json" { for k in mapper_heads(man.get(m) ?? "") { mapped.push(k.clone()) } } }
     for n in nodes { if n.lang == .Ts { for r in n.facts.refs { if r.starts_with("?") { let _ = configured.insert(r[1..r.len()].clone()) } } } }
     for i in 0..nodes.len() {
         if nodes[i].lang != .Ts { continue }
         let dir = dir_name(nodes[i].path)
-        for r in nodes[i].facts.refs {
+        for ref_ in nodes[i].facts.refs {
+            let r = ref_.clone()
+            if r.starts_with("&") {
+                r = r[1..r.len()].clone()
+                let loaded = r.starts_with("&")
+                if loaded { r = r[1..r.len()].clone() }
+                // Compiled code has no types; only ts-jest looks at them. Those that are written
+                // down by themselves (.d.ts) can describe what another program answers, so they count.
+                if !checks && (!loaded || babel) {
+                    for t in typed_places(dir, r, paths) { let _ = p.graph.link_file(i, "$t.d.ts") || p.graph.link_file(i, if t.ends_with(".d.ts") { t.clone() } else { "" }) }
+                    continue
+                }
+            }
             if r == "@styles" || r == "@database" || r.starts_with("%") || r.starts_with("?") || r.starts_with("!") || r.starts_with(r"$") || r.starts_with("<") || r.starts_with("=") || (r.starts_with("@") && r.contains(".") && !r.contains("/")) { continue }
             if r.starts_with("*") {
                 // All files below the folder where the pattern begins to be one.
@@ -427,7 +534,7 @@ fn js(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
                 if to is .Some(t) {
                     let known = p.graph.names.len()
                     let set = p.graph.set("modules below $t")
-                    if set == known { for j in 0..nodes.len() { if under(nodes[j].path, t) && !test_name(nodes[j].path, .Ts) { if nodes[j].lang == .Ts { p.graph.link(set, j) } else { p.graph.link_text(set, nodes[j].path) } } } }
+                    if set == known { for j in 0..nodes.len() { if under(nodes[j].path, t) && !tests.contains(nodes[j].path) { if nodes[j].lang == .Ts { p.graph.link(set, j) } else { p.graph.link_text(set, nodes[j].path) } } } }
                     p.graph.link(i, set)
                 } else { p.graph.link(i, any) }
                 continue
@@ -467,7 +574,7 @@ fn js(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
             for a in paths {
                 if a.star && spec.starts_with(a.head) && a.head.len() > 1 { meant = norm("${a.to}${spec[a.head.len()..spec.len()]}") ?? "" }
                 if a.star && spec.starts_with(a.head) {
-                    if js_link(mut p.graph, i, "${a.to}${spec[a.head.len()..spec.len()]}") { hit = true }
+                    if js_link(mut p.graph, i, norm("${a.to}${spec[a.head.len()..spec.len()]}") ?? "") { hit = true }
                 } else if spec == a.head && js_link(mut p.graph, i, a.to) { hit = true }
             }
             // The alias can stand in vite.config alone, which is not read: any file whose path ends
@@ -497,7 +604,9 @@ fn js(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
             // An alias that only a configuration knows, or a package that comes with another one.
             if ends.get_view(spec) is .Some(held) { for j in held.view_of() { p.graph.link(i, j) } }
             let word = name.replace("@", "").replace("~", "").replace("#", "").replace(r"$", "").split("/")[0].clone()
-            if word.is_empty() || spec.starts_with("#") || mapped || configured.contains(word) { p.graph.link(i, any) }
+            // The settings do not hold yet while they are loaded themselves.
+            if js_config_name(nodes[i].path) { continue }
+            if word.is_empty() || spec.starts_with("#") || mapped.any({ k => spec.starts_with(k) }) || configured.contains(word) { p.graph.link(i, any) }
         }
     }
     let configs: Vec<u64> = [i for i in 0..nodes.len() if nodes[i].lang == .Ts && js_config_name(nodes[i].path)]
@@ -513,19 +622,16 @@ fn js(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
     }
     for i in 0..nodes.len() {
         let path = nodes[i].path.clone()
-        if nodes[i].lang != .Ts || !test_name(path, .Ts) { continue }
+        if nodes[i].lang != .Ts || !tests.contains(path) { continue }
         // Playwright's tests have the same names.
         if nodes[i].facts.refs.contains("@playwright/test") || nodes[i].facts.refs.contains("detox") || (deps.contains("detox") && has_part(path, "e2e")) { continue }
-        let found: Option<(str, Runner)> = .None
-        for d in upward(dir_name(path)) {
-            for k in packages { if found.is_none() && k.dir == d { if k.runner is .Some(r) { found = .Some((d.clone(), r)) } } }
-        }
-        let .Some(home) = found else {
+        let .Some(at_home) = js_home(packages, path) else {
             p.orphans.push(path)
             continue
         }
-        let runner = home.1
-        let u = p.unit(runner, home.0, below(path, home.0), path, .Ts)
+        let home = (packages[at_home].dir.clone(), packages[at_home].runner ?? Runner.Node)
+        let u = p.unit(home.1, home.0, below(path, home.0), path, .Ts)
+        if home.1 == .Mocha { for f in mocharc(mocha_settings(man, home.0), "require") { if norm("${home.0}/$f") is .Some(t) { let _ = js_link(mut p.graph, u, t) } } }
         p.graph.link(u, i)
         // Stand-ins that Jest takes without being told.
         for j in mocks { if under(nodes[j].path, in_dir(home.0, "__mocks__")) { p.graph.link(u, j) } }
@@ -1287,7 +1393,7 @@ fn js_climbers(nodes: Vec<Node>, mut p: Plan) {
     for i in 0..nodes.len() { if nodes[i].lang == .Ts && nodes[i].facts.refs.contains("!everything") { climbs.insert(i) } }
     for i in 0..nodes.len() {
         let n = nodes[i].clone()
-        if n.lang != .Ts || !n.facts.walks || climbs.contains(i) || !test_name(n.path, .Ts) { continue }
+        if n.lang != .Ts || !n.facts.walks || climbs.contains(i) || !p.graph.js_tests.contains(n.path) { continue }
         let seen: Set<u64> = Set.new()
         let next: Vec<u64> = [i]
         while next.len() > 0 {
@@ -1337,7 +1443,7 @@ fn readers(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
             for r in n.facts.refs { if r.starts_with("#") { p.graph.hash[i] = r[1..r.len()].clone() } }
         }
         let dir = dir_name(n.path)
-        let is_test = test_name(n.path, n.lang) || (n.lang == .Cs && n.facts.tests) || (n.lang == .Rust && has_part(n.path, "tests"))
+        let is_test = test_name(n.path, n.lang) || p.graph.js_tests.contains(n.path) || (n.lang == .Cs && n.facts.tests) || (n.lang == .Rust && has_part(n.path, "tests"))
         if n.lang == .Rust && n.facts.walks {
             let callers = calls.get(nearest(dir, crates) ?? "") ?? []
             if n.facts.refs.contains("!everything") || n.facts.refs.any({ r => r.starts_with("=") && callers.any({ c => roots.contains("$c ${r[1..r.len()]}") }) }) {
@@ -1398,7 +1504,7 @@ fn readers(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
 /// Works out who depends on whom. `man` has the text of the manifests by path.
 /// `env` has the variables that are set, by name.
 pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
-    let g = Graph { names: [], hash: [], out: [], index: Map.new(), raw: [n.raw.clone() for n in nodes], home: Vec.filled(nodes.len(), 0), fences: [[]], fence: Map.new(), files: nodes.len(), platforms: [], stems: Set.new() }
+    let g = Graph { names: [], hash: [], out: [], index: Map.new(), raw: [n.raw.clone() for n in nodes], home: Vec.filled(nodes.len(), 0), fences: [[]], fence: Map.new(), files: nodes.len(), platforms: [], stems: Set.new(), js_tests: Set.new() }
     for i in 0..nodes.len() {
         g.names.push(nodes[i].path.clone())
         g.hash.push(nodes[i].code.clone())
@@ -1407,6 +1513,9 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
         g.stems.insert(stem(nodes[i].path))
     }
     for s in [".ios", ".android", ".native", ".web", ".windows", ".macos"] { if nodes.any({ n => n.lang == .Ts && n.path.contains("$s.") }) { g.platforms.push(s.clone()) } }
+    let packages: Vec<JsPackage> = []
+    for m in man.keys_view() { if base_name(m) == "package.json" { packages.push(js_package(m, man.get(m) ?? "")) } }
+    g.js_tests = js_tests(nodes, man, packages)
     let p = Plan { graph: g, units: [], orphans: [] }
     let inert: Map<str, Vec<u64>> = Map.new()
     let shared = p.graph.set(SHARED_DATA)
@@ -1418,7 +1527,7 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
     for n in nodes { if n.lang == .Tla { models.insert(dir_name(n.path)) } }
     for l in code_langs() {
         let any = p.graph.set(any_of(l))
-        for i in 0..nodes.len() { if (nodes[i].lang == l && !test_name(nodes[i].path, l)) || nodes[i].lang == .Inert { p.graph.link(any, i) } }
+        for i in 0..nodes.len() { if (nodes[i].lang == l && !test_name(nodes[i].path, l) && !p.graph.js_tests.contains(nodes[i].path)) || nodes[i].lang == .Inert { p.graph.link(any, i) } }
     }
     for i in 0..nodes.len() {
         if nodes[i].lang == .Inert {
@@ -1481,7 +1590,7 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
         }
     }
     readers(nodes, man, mut p)
-    js(nodes, man, mut p)
+    js(nodes, man, packages, mut p)
     js_climbers(nodes, mut p)
     py(nodes, mut p)
     cs(nodes, man, mut p)
@@ -1497,7 +1606,7 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
 /// The manifests that `build` wants the text of.
 pub fn is_manifest(path: str) -> bool {
     let b = base_name(path)
-    b == "package.json" || (b.starts_with("tsconfig") && b.ends_with(".json")) || b == "jsconfig.json" || b.ends_with(".csproj") || b.ends_with(".props") || b.ends_with(".targets") || b == "global.json" || b == "go.mod" || b == "Cargo.toml" || b == "package.blood" || b == "lakefile.toml" || b == "lakefile.lean" || (b.ends_with(".cfg") && b != "setup.cfg")
+    b == "package.json" || b.starts_with(".mocharc.") || (b.starts_with("tsconfig") && b.ends_with(".json")) || b == "jsconfig.json" || b.ends_with(".csproj") || b.ends_with(".props") || b.ends_with(".targets") || b == "global.json" || b == "go.mod" || b == "Cargo.toml" || b == "package.blood" || b == "lakefile.toml" || b == "lakefile.lean" || (b.ends_with(".cfg") && b != "setup.cfg")
 }
 
 /// Whether a process behind the fence can load the file. Sets of files are open to all.

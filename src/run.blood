@@ -37,7 +37,7 @@ pub fn batches(units: Vec<Unit>, chosen: Vec<u64>) -> Vec<Batch> {
     for i in chosen {
         let u = units[i].clone()
         // These tell how it went by their exit status alone.
-        let alone = u.runner == .Node || u.runner == .Tsx || u.runner == .Mocha || u.runner == .Bun || u.runner == .Tlc || u.runner == .Tlapm || (u.runner == .Lake && !u.target.starts_with("+"))
+        let alone = u.runner == .Tlc || u.runner == .Tlapm || (u.runner == .Lake && !u.target.starts_with("+"))
         let n = out.len()
         let joins = n > 0 && !alone && fits(units, chosen, out[n - 1], u) && out[n - 1].runner == u.runner && out[n - 1].dir == u.dir && out[n - 1].units.len() < MOST
         if joins { out[n - 1].units.push(i) } else { out.push(Batch { runner: u.runner, dir: u.dir.clone(), units: [i], whole: false }) }
@@ -92,36 +92,114 @@ pub fn platform_line(project: str, classes: Vec<str>, whole: bool, report: str, 
     cmd
 }
 
+/// Mocha's usual report, and beside it how each file went, for the file that BLOODTEST_REPORT names.
+const MOCHA_REPORTER: str = r"'use strict'
+const fs = require('fs')
+let Spec
+for (const from of [process.cwd(), process.argv[1]]) {
+  try { Spec = require(require.resolve('mocha', { paths: [from] })).reporters.Spec; break } catch {}
+}
+module.exports = class extends Spec {
+  constructor(runner, options) {
+    super(runner, options)
+    const files = new Map()
+    const note = (test, ok) => {
+      let file = test.file
+      for (let s = test.parent; !file && s; s = s.parent) file = s.file
+      files.set(file || '', (files.has(file || '') ? files.get(file || '') : true) && ok)
+    }
+    runner.on('pass', t => note(t, true))
+    runner.on('pending', t => note(t, true))
+    runner.on('fail', t => note(t, false))
+    runner.once('end', () => fs.writeFileSync(process.env.BLOODTEST_REPORT, JSON.stringify({
+      testResults: [...files].map(([name, ok]) => ({ name, status: ok ? 'passed' : 'failed' })),
+    })))
+  }
+}
+"
+
+/// Mocha's own settings without their list of tests, which would run beside those it is given.
+const MOCHA_SETTINGS: str = r"'use strict'
+const path = require('path')
+const from = process.env.BLOODTEST_MOCHARC
+let all
+if (path.basename(from) === 'package.json') all = require(from).mocha
+else if (/\.c?js$/.test(from)) all = require(from)
+else all = require(path.join(path.dirname(require.resolve('mocha', { paths: [process.cwd()] })), 'lib/cli/config.js')).loadConfig(from)
+const { spec, reporter, ...rest } = all
+module.exports = rest
+"
+
+/// How a script starts the tool, as words before and after it.
+fn as_script(call: Call, move tool: Vec<str>) -> Vec<str> {
+    if call.env.len() == 0 { return tool }
+    let cmd: Vec<str> = ["env"]
+    cmd.append_cloned(call.env)
+    cmd.append_cloned(tool)
+    cmd
+}
+
 /// What to run, without the shell.
 pub fn command_line(root: str, units: Vec<Unit>, b: Batch, report: str, man: Map<str, str>) -> Vec<str> needs { std.sys.Fs } {
     let targets = [units[i].target.clone() for i in b.units]
+    let call = call_for(man, b.dir, b.runner)
     let cmd: Vec<str> = []
     match b.runner {
         .Vitest => {
-            cmd = js_tool(root, b.dir, "vitest")
-            cmd.append_cloned(["run", "--reporter=default", "--reporter=json", "--outputFile.json=$report"])
+            cmd = as_script(call, js_tool(root, b.dir, "vitest"))
+            cmd.push("run")
+            cmd.append_cloned(call.flags)
+            cmd.append_cloned([ "--reporter=default", "--reporter=json", "--outputFile.json=$report"])
             cmd.append_cloned(targets)
         }
         .VitePlus => {
-            cmd = js_tool(root, b.dir, "vp")
-            cmd.append_cloned(["test", "run", "--reporter=default", "--reporter=json", "--outputFile.json=$report"])
+            cmd = as_script(call, js_tool(root, b.dir, "vp"))
+            cmd.append_cloned(["test", "run"])
+            cmd.append_cloned(call.flags)
+            cmd.append_cloned([ "--reporter=default", "--reporter=json", "--outputFile.json=$report"])
             cmd.append_cloned(targets)
         }
-        .Node => { cmd = ["node", "--test", targets[0].clone()] }
+        .Node => {
+            cmd = as_script(call, ["node"])
+            cmd.append_cloned(call.flags)
+            cmd.push("--test")
+            cmd.append_cloned(targets)
+        }
         .Tsx => {
-            cmd = js_tool(root, b.dir, "tsx")
-            cmd.append_cloned(["--test", targets[0].clone()])
+            cmd = as_script(call, js_tool(root, b.dir, "tsx"))
+            cmd.append_cloned(call.flags)
+            cmd.push("--test")
+            cmd.append_cloned(targets)
         }
         .Jest => {
-            cmd = js_tool(root, b.dir, "jest")
+            cmd = as_script(call, js_tool(root, b.dir, "jest"))
+            cmd.append_cloned(call.flags)
             cmd.append_cloned(["--json", "--outputFile=$report", "--runTestsByPath"])
             cmd.append_cloned(targets)
         }
         .Mocha => {
-            cmd = js_tool(root, b.dir, "mocha")
-            cmd.push(targets[0].clone())
+            let rc = ""
+            for d in upward(b.dir) {
+                for end in [".mocharc.cjs", ".mocharc.js", ".mocharc.yaml", ".mocharc.yml", ".mocharc.jsonc", ".mocharc.json"] { if rc.is_empty() && man.contains(in_dir(d, end)) { rc = in_dir(d, end) } }
+            }
+            let own = !rc.is_empty()
+            if !own && !mocha_settings(man, b.dir).is_empty() { rc = in_dir(b.dir, "package.json") }
+            // Unless it lists tests, Mocha finds them by itself.
+            let lists = !rc.is_empty() && !call.flags.contains("--config") && (if own { (man.get(rc) ?? "").contains("spec") } else { mocha_settings(man, b.dir).contains("spec") })
+            call.env.push("BLOODTEST_REPORT=$report")
+            if lists { call.env.push("BLOODTEST_MOCHARC=$root/$rc") }
+            cmd = as_script(call, js_tool(root, b.dir, "mocha"))
+            cmd.append_cloned(call.flags)
+            if lists { cmd.append_cloned(["--no-package", "--config", "$report.rc.cjs"]) }
+            cmd.append_cloned(["--reporter", "$report.reporter.cjs"])
+            cmd.append_cloned(targets)
         }
-        .Bun => { cmd = ["bun", "test", "./${targets[0]}"] }
+        .Bun => {
+            cmd = as_script(call, ["bun", "test"])
+            cmd.append_cloned(call.flags)
+            cmd.append_cloned(["--reporter=junit", "--reporter-outfile=$report"])
+            for t in targets { cmd.push("./$t") }
+        }
         .Pytest => {
             if std.sys.Fs.exists("$root/${in_dir(b.dir, "uv.lock")}") ?? false {
                 cmd = ["uv", "run", "python", "-m", "pytest"]
@@ -402,7 +480,8 @@ pub fn read_verdict(units: Vec<Unit>, b: Batch, code: u8, report: str, out: str,
     }
     if code == 0 { return Verdict { passed: b.units.clone(), failed: [] } }
     match b.runner {
-        .Vitest | .VitePlus | .Jest => judge(units, b, js_results(report)) { u, name => same_file(u, name) },
+        .Vitest | .VitePlus | .Jest | .Mocha => judge(units, b, js_results(report)) { u, name => same_file(u, name) },
+        .Bun => judge(units, b, pytest_results(report)) { u, name => same_file(u, name) },
         // 5: there was no test in the files.
         .Pytest => if code == 5 { Verdict { passed: b.units.clone(), failed: [] } } else { judge(units, b, pytest_results(report)) { u, name => same_file(u, name) } },
         .Dotnet => {
@@ -415,7 +494,7 @@ pub fn read_verdict(units: Vec<Unit>, b: Batch, code: u8, report: str, out: str,
             judge(units, b, go_results(out)) { u, name => name == module && u.target == "." || name == "$module/${u.target.replace("./", "")}" }
         }
         .Cargo => if code == 101 { all_but(units, b, cargo_failures(report)) { u, name => is_target(u, name) } } else if code == 100 { all_but(units, b, nextest_results(report)) { u, name => is_target(u, name) } } else { Verdict { passed: [], failed: b.units.clone() } },
-        .Blood | .Node | .Tsx | .Mocha | .Bun | .Lake | .Tlc | .Tlapm => Verdict { passed: [], failed: b.units.clone() },
+        .Blood | .Node | .Tsx | .Lake | .Tlc | .Tlapm => Verdict { passed: [], failed: b.units.clone() },
     }
 }
 
@@ -424,6 +503,10 @@ pub fn run_batch(root: str, units: Vec<Unit>, b: Batch, man: Map<str, str>, name
     let report = if b.runner == .Dotnet { "$name.trx" } else { name.clone() }
     if std.sys.Fs.exists(report)? { std.sys.Fs.remove(report)? }
     let line = command_line(root, units, b, report, man)
+    if b.runner == .Mocha {
+        std.sys.write_text("$report.reporter.cjs", MOCHA_REPORTER)?
+        std.sys.write_text("$report.rc.cjs", MOCHA_SETTINGS)?
+    }
     let docs: Vec<str> = []
     if b.runner == .Cargo {
         // A repository that has settings for nextest wants its tests run by it.
@@ -537,6 +620,20 @@ fn blood_verdict(root: str, units: Vec<Unit>, b: Batch, said: str) -> Option<Ver
 
 pub fn run_apart(root: str, units: Vec<Unit>, b: Batch, man: Map<str, str>, name: str) -> Verdict needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let v = run_batch(root, units, b, man, name)?
+    if b.runner == .Mocha || b.runner == .Bun || b.runner == .Node || b.runner == .Tsx {
+        // A file that cannot be loaded takes the others with it, and Node says only that one failed.
+        let rest = if v.failed.len() == b.units.len() { b.units.clone() } else { [i for i in b.units if !v.passed.contains(i) && !v.failed.contains(i)] }
+        if rest.is_empty() || b.units.len() == 1 { return v }
+        if rest.len() == b.units.len() { v = Verdict { passed: [], failed: [] } }
+        let half = (rest.len() + 1) / 2
+        for part in [rest.slice(0, half), rest.slice(half, rest.len())] {
+            if part.is_empty() { continue }
+            let more = run_apart(root, units, Batch { runner: b.runner, dir: b.dir.clone(), units: part.clone(), whole: false }, man, name)?
+            v.passed.append_copy(more.passed)
+            v.failed.append_copy(more.failed)
+        }
+        return v
+    }
     if (b.runner != .Cargo && b.runner != .Blood) || v.failed.len() < b.units.len() { return v }
     // The whole workspace has to load, so each alone would fail in the same way.
     if b.runner == .Blood && v.said.contains("\nrefused request: ") { return v }

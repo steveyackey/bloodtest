@@ -6,7 +6,7 @@
 #     test/grow.sh [path of bloodtest]
 set -euo pipefail
 
-bin=$(realpath "${1:-build/bloodtest}")
+bin=$(realpath "${1:-${BLOODTEST:-$(dirname "$0")/../build/bloodtest}}")
 work=$(mktemp -d)
 work=$(cd "$work" && pwd -P)
 trap 'rm -rf "$work"' EXIT
