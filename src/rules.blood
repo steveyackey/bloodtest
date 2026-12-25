@@ -1,0 +1,124 @@
+namespace bloodtest;
+
+// bloodtest.rules: what a repository knows of itself and no text here can tell. A line each:
+//
+//     call   web/**/*.{ts,vue}   useApi('{path}')       -> GET /api/{path}
+//     route  api/**/*.cs         [ApiRoute("{path}")]   -> * /api/{path}
+//     link   web/src/orders/**   -> api/Orders/**
+//
+// A rule adds what is depended on and takes nothing away.
+
+pub const RULES_FILE: str = "bloodtest.rules"
+
+@derive(Copy, Eq)
+pub enum Act { Link, Call, Route }
+
+pub struct Rule {
+    pub act: Act
+    /// Which files it is about.
+    pub files: str
+    /// What stands in them, with holes such as {path}.
+    pub find: str
+    pub method: str
+    /// The path of a request, or for a link the files that are meant.
+    pub to: str
+    /// The line itself, by which it is called.
+    pub text: str
+}
+
+fn one_space(s: str) -> str { std.text.join([w.clone() for w in std.text.split_whitespace(s)], " ") }
+
+fn bad_rule(n: u64, why: str) -> Failed { Failed { why: "$RULES_FILE:$n: $why" } }
+
+pub fn parse_rules(text: str) -> Vec<Rule> fails { Failed } {
+    let out: Vec<Rule> = []
+    let n: u64 = 0
+    for l in text.lines() {
+        n += 1
+        let line = l.trim().clone()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let words = std.text.split_whitespace(line)
+        let act: Act = if words[0] == "link" { .Link } else if words[0] == "call" { .Call } else if words[0] == "route" { .Route } else { fail bad_rule(n, "a rule starts with link, call or route") }
+        let arrow = std.text.rfind(line, " -> ") ?? fail bad_rule(n, "there is no -> in it")
+        let to = line[arrow + 4..line.len()].trim().clone()
+        if words.len() < 4 || to.is_empty() || words[1] == "->" { fail bad_rule(n, "it needs files, and something after ->") }
+        let files = words[1].clone()
+        let head = line[words[0].len()..arrow].trim().clone()
+        let find = head[files.len()..head.len()].trim().clone()
+        if act == .Link {
+            if !find.is_empty() || to.contains(" ") { fail bad_rule(n, "link takes files -> files") }
+            out.push(Rule { act, files, find, method: "", to, text: one_space(line) })
+            continue
+        }
+        if find.is_empty() { fail bad_rule(n, "it does not say what to look for") }
+        if find.starts_with("{") && find.contains("}") { fail bad_rule(n, "what to look for cannot start with a hole") }
+        let parts = std.text.split_whitespace(to)
+        if parts.len() > 2 || !parts[parts.len() - 1].starts_with("/") { fail bad_rule(n, "after -> comes a method and a path, as in GET /todos/{id}") }
+        for h in holes_of(to) { if h == "method" && !holes_of(find).contains(h) { fail bad_rule(n, "{method} is not in what to look for") } }
+        out.push(Rule { act, files, find, method: if parts.len() == 2 { parts[0].clone() } else { "*" }, to: parts[parts.len() - 1].clone(), text: one_space(line) })
+    }
+    out
+}
+
+/// The names in braces.
+fn holes_of(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let d = std.bytes.of_str(s)
+    let i: u64 = 0
+    while i < d.len() {
+        if d[i] == '{' {
+            let e = std.bytes.find_byte(d, i, d.len(), '}')
+            if e < d.len() { out.push(text(d[i + 1..e])) }
+            i = e
+        }
+        i += 1
+    }
+    out
+}
+
+/// Whether a rule's files have this one: by a pattern, by its path, or as a folder.
+pub fn in_files(pattern: str, path: str) -> bool {
+    let p = if pattern.ends_with("/") { pattern[0..pattern.len() - 1].clone() } else { pattern.clone() }
+    plain_globs(p).any { g => glob_hits(g, path) || under(path, g) }
+}
+
+/// Rules that read code: with other ones, all code is read anew.
+pub fn reading(rules: Vec<Rule>) -> str {
+    let all: Vec<str> = [r.text.clone() for r in rules if r.act != .Link]
+    if all.is_empty() { "" } else { hash_of(std.bytes.of_str(std.text.join(all, "\n")))[0..16].clone() }
+}
+
+/// Links files as the rules say. Answers those rules that find nothing.
+fn apply_links(nodes: Vec<Node>, rules: Vec<Rule>, mut p: Plan) {
+    for r in rules {
+        if r.act != .Link {
+            if !nodes.any({ n => n.facts.web.any({ w => w.ends_with("\t${r.text}") }) }) { p.idle.push(r.text.clone()) }
+            continue
+        }
+        let from: Vec<u64> = [i for i in 0..nodes.len() if in_files(r.files, nodes[i].path)]
+        let to: Vec<u64> = [i for i in 0..nodes.len() if in_files(r.to, nodes[i].path)]
+        if from.is_empty() || to.is_empty() {
+            p.idle.push(r.text.clone())
+            continue
+        }
+        let set = p.graph.set("rule: ${r.text}")
+        for i in to {
+            p.graph.link(set, i)
+            // What is compiled as one is used as one.
+            for d in upward(dir_name(nodes[i].path)) {
+                let name = "${nodes[i].lang.tag()} package $d"
+                if nodes[i].lang == .Go { if p.graph.index.get_cloned(name) is .Some(k) { p.graph.link(set, k) } }
+                break
+            }
+        }
+        for i in from {
+            p.graph.link(i, set)
+            if p.graph.index.get_cloned("code of ${nodes[i].path}") is .Some(c) { p.graph.link(c, set) }
+        }
+        // The tests of a C# project load others only as its manifest says, and the rule says more.
+        if !to.any({ i => nodes[i].lang == .Cs }) { continue }
+        for f in 1..p.graph.fences.len() {
+            if from.any({ i => nodes[i].lang == .Cs && p.graph.open_to(f, i) }) { p.graph.fences[f] = Vec.filled(p.graph.fences[f].len(), true) }
+        }
+    }
+}

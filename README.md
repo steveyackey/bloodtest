@@ -80,6 +80,15 @@ A pass counts only if Playwright started the servers itself. With `reuseExisting
 
 They are started as `playwright test` with the settings alone: options in a script of `package.json`, such as `--project`, are not taken over. A back end that calls a further service which `webServer` does not start needs the comment too.
 
+### Rules of your own
+
+What no text shows, a `bloodtest.rules` at the root can say, one rule a line:
+
+    # who changes what is behind the queue runs the pages of orders too
+    link  web/src/orders/**  -> api/Orders/**
+
+`link` takes files, folders or patterns (`*`, `**`, `{a,b}`) of any language: whoever uses the first depends on the second. A rule only adds, so a wrong one costs time and misses nothing. One that fits no file is reported, and `bloodtest graph` shows it where it applies.
+
 ### Front end and back end
 
 A change to the API's code runs the API's tests. The front end runs when the client it imports changes. If that client is generated, generate it before `bloodtest`: a client that Git ignores counts as it is on disk. A client that is out of date looks unchanged.

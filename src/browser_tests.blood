@@ -115,7 +115,7 @@ test "kinds of tests" {
         Src { path: "q/c_integration_test.go", text: "package q" },
     ]
     let nodes: Vec<Node> = []
-    for f in files { nodes.push(node_of(f.path, std.bytes.of_str(f.text), false)) }
+    for f in files { nodes.push(node_of(f.path, std.bytes.of_str(f.text), Mode.plain())) }
     nodes.sort_by { a, b => a.path.cmp(b.path) }
     let man: Map<str, str> = Map.new()
     man.insert("T/T.csproj", files[0].text.clone())

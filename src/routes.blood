@@ -1,0 +1,3 @@
+namespace bloodtest;
+
+pub fn web_facts(path: str, lang: Lang, d: [u8], raw: [u8], rules: Vec<Rule>) -> Vec<str> { [] }

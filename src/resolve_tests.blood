@@ -5,14 +5,12 @@ struct Src { path: str, text: str }
 fn plan_of(files: Vec<Src>) -> Plan { plan_in(files, Map.new()) }
 
 fn plan_in(files: Vec<Src>, env: Map<str, str>) -> Plan {
+    let rules = ""
+    for f in files { if f.path == RULES_FILE { rules = f.text.clone() } }
     let nodes: Vec<Node> = []
     let man: Map<str, str> = Map.new()
     for f in files {
-        let lang = Lang.of(f.path)
-        let bytes = std.bytes.of_str(f.text)
-        let code = if lang == .Data || lang == .Inert { bytes.clone() } else { strip(f.path, lang, bytes).text }
-        let seen = seen_code(lang, code)
-        nodes.push(Node { path: f.path.clone(), lang, raw: hash_of(bytes), code: hash_of(seen), facts: facts_of(f.path, lang, code, true) })
+        nodes.push(node_of(f.path, std.bytes.of_str(f.text), Mode { auto: true, rules: parse_rules(rules) ?? [] }))
         if is_manifest(f.path) { man.insert(f.path.clone(), f.text.clone()) }
     }
     nodes.sort_by { a, b => a.path.cmp(b.path) }
@@ -179,15 +177,15 @@ fn prints(used: str, other: str) -> str needs { std.tasks.Tasks } {
 }
 
 test "the graph file holds what was read, and not what belongs to another content" {
-    let facts = Facts { refs: ["a b", "c%"], defs: ["D"], bases: [], opaque: true, ambient: false, embeds: false, reads: true, walks: false, opens: true, tests: true }
+    let facts = Facts { refs: ["a b", "c%"], defs: ["D"], bases: [], web: ["C\tGET\t/a b"], opaque: true, ambient: false, embeds: false, reads: true, walks: false, opens: true, tests: true }
     let n = Node { path: "x y.ts", lang: .Ts, raw: hash_of("r"), code: hash_of("c"), facts }
-    let text = graph_text([n.clone()], false)
-    let back = parse_graph(text, false)
+    let text = graph_text([n.clone()], Mode.plain())
+    let back = parse_graph(text, Mode.plain())
     let m = back.get("x y.ts\t${n.raw}")?
-    assert m.facts.refs == n.facts.refs && m.facts.opaque && m.facts.tests && !m.facts.ambient && m.code == n.code
-    assert parse_graph("${text}bloodtest graph 0\n", false).len() == 0
-    assert parse_graph(text, true).len() == 0
-    assert parse_graph("$text$text", false).len() == 1
+    assert m.facts.refs == n.facts.refs && m.facts.web == n.facts.web && m.facts.opaque && m.facts.tests && !m.facts.ambient && m.code == n.code
+    assert parse_graph("${text}bloodtest graph 0\n", Mode.plain()).len() == 0
+    assert parse_graph(text, Mode { auto: true, rules: [] }).len() == 0
+    assert parse_graph("$text$text", Mode.plain()).len() == 1
 }
 
 test "reports say how each file went" {

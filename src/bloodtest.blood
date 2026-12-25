@@ -22,7 +22,7 @@ struct Failed { why: str }
 /// Where the repository is, what of it we stand in, and the folder of Git that all its worktrees share.
 struct Place { root: str, prefix: str, common: str }
 
-struct World { place: Place, root: str, prefix: str, nodes: Vec<Node>, man: Map<str, str>, plan: Plan, local: Local, work: Work, fresh: bool, auto: bool, base: Option<Base> }
+struct World { place: Place, root: str, prefix: str, nodes: Vec<Node>, man: Map<str, str>, plan: Plan, local: Local, work: Work, fresh: bool, mode: Mode, base: Option<Base> }
 
 /// What is asked for: `all`, also what has passed; `within` these paths; only of these `kinds`, or
 /// if there are none, of all but tests in a browser.
@@ -180,31 +180,32 @@ fn look(place: Place, move local: Local) -> World needs { std.sys.Env, std.sys.F
     // What tools keep for themselves is no part of the code, also where no .gitignore says so.
     let others: Vec<str> = ["--others", "--exclude-standard"]
     for d in [".blood", "node_modules", "__pycache__", ".pytest_cache", ".lake", ".vs", ".idea", "test-results", "playwright-report", "blob-report"] { others.push("--exclude=$d/") }
-    let guess = graph_auto(old)
+    let mode = Mode { auto: graph_auto(old), rules: parse_rules(read_or_empty("$root/$RULES_FILE"))? }
     let (known, scanned, others) = scope {
         let t = fork { listed(root, others)? }
-        let known = parse_graph(old, guess)
-        let first = try scan(root, ours, known, guess, before, mut local, mut work)
+        let known = parse_graph(old, mode)
+        let first = try scan(root, ours, known, mode, before, mut local, mut work)
         let more = t.join()
         (move known, move first, move more)
     }
     let nodes = scanned?
     let more = others?
     let auto = ours.any({ p => asks(root, p) }) || more.any({ p => asks(root, p) })
-    if auto != guess {
+    if auto != mode.auto {
+        mode.auto = auto
         // Another kind of graph: none of that holds.
         work = Work { files: 0, read: 0, parsed: 0 }
         known = Map.new()
-        nodes = scan(root, ours, known, auto, before, mut local, mut work)?
+        nodes = scan(root, ours, known, mode, before, mut local, mut work)?
     }
-    for n in move scan(root, more, known, auto, before, mut local, mut work)? { nodes.push(n) }
+    for n in move scan(root, more, known, mode, before, mut local, mut work)? { nodes.push(n) }
     nodes.sort_by { a, b => a.path.cmp(b.path) }
     let man: Map<str, str> = Map.new()
     for n in nodes { if is_manifest(n.path) { man.insert(n.path.clone(), read_or_empty("$root/${n.path}")) } }
     let plan = plan_here(root, nodes, man)
     // Nothing taken apart, and as many lines as there are files of code: all of them came from there.
     let fresh = work.parsed == 0 && ordered(old) == [n.path.clone() for n in nodes if n.lang != .Data && n.lang != .Inert]
-    World { place: place.clone(), root, prefix: place.prefix.clone(), fresh, auto, nodes, man, plan, local, work, base: .None }
+    World { place: place.clone(), root, prefix: place.prefix.clone(), fresh, mode, nodes, man, plan, local, work, base: .None }
 }
 
 fn find_place() -> Place needs { std.sys.Process } fails { Failed } {
@@ -314,7 +315,7 @@ fn base_at(w: World, ref_: str) -> Base needs { std.sys.Env, std.sys.Fs, std.sys
     for p in differ.items_view() {
         if !there.contains(p) { continue }
         let data = git_bytes(["show", "$commit:$p"], w.root) ?? continue
-        nodes.push(node_of(p, data, w.auto))
+        nodes.push(node_of(p, data, w.mode))
         if is_manifest(p) { man.insert(p.clone(), std.text.from_utf8_lossy(data)) }
     }
     nodes.sort_by { a, b => a.path.cmp(b.path) }
@@ -339,7 +340,7 @@ fn hashes_of(nodes: Vec<Node>, plan: Plan) -> Map<str, str> {
 fn save(w: World) needs { std.sys.Fs } fails { std.sys.IoError } {
     let dir = own_dir(w.root)?
     std.sys.Fs.write_atomic("$dir/local", local_text(w.local))?
-    if !w.fresh { std.sys.Fs.write_atomic("${w.root}/$GRAPH_FILE", graph_text(w.nodes, w.auto))? }
+    if !w.fresh { std.sys.Fs.write_atomic("${w.root}/$GRAPH_FILE", graph_text(w.nodes, w.mode))? }
 }
 
 struct Choice { unit: u64, print: str, why: str }
@@ -414,6 +415,7 @@ fn show(w: World, chosen: Vec<Choice>, kept: u64, later: Vec<Choice>) needs { st
         for c in later { say("  ${w.plan.units[c.unit].name}  (${c.why})") }
     }
     if w.plan.left > 0 { say("${w.plan.left} tests of Cypress or Detox are not run by bloodtest") }
+    for r in w.plan.idle { say("$RULES_FILE: nothing fits this rule: $r") }
     for o in w.plan.orphans { say("no test tool found for $o") }
     if w.plan.units.is_empty() { say("no tests found: they go by the names and settings that the README lists") }
     say("${chosen.len()} to run, $kept unchanged; ${w.work.files} files, ${w.work.read} read, ${w.work.parsed} parsed")

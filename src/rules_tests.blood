@@ -1,0 +1,40 @@
+namespace bloodtest;
+
+fn why(text: str) -> str { try { "${parse_rules(text)?.len()}" } catch { Failed { why } => why } }
+
+test "rules are read, or say what is wrong with them" {
+    let r = parse_rules("# ours\n\ncall web/** useApi('{path}')  -> GET /api/{path}\nroute api/**  [ApiRoute(\"{path}\")] -> /api/{path}\nlink web/a/** -> api/A/**") ?? []
+    assert r.len() == 3 && r[0].find == "useApi('{path}')" && r[0].method == "GET" && r[1].method == "*" && r[2].to == "api/A/**"
+    assert why("lnk a -> b") == "bloodtest.rules:1: a rule starts with link, call or route"
+    assert why("\nlink a b") == "bloodtest.rules:2: there is no -> in it"
+    assert why("link a -> b c").contains("link takes") && why("call a -> /x").contains("look for") && why("call a f(x) -> x").contains("GET /todos")
+    assert why("call a {x}() -> /x").contains("cannot start") && why("call a f() -> {method} /x").contains("{method}")
+}
+
+test "files of a rule" {
+    assert in_files("web/**/*.{ts,vue}", "web/a/b.vue") && in_files("web/**/*.ts", "web/a.ts") && in_files("web/src/", "web/src/a/b.ts")
+    assert in_files("web/a.ts", "web/a.ts") && !in_files("web/a.ts", "web/a.tsx") && !in_files("web/*.ts", "web/a/b.ts")
+}
+
+test "a link counts for all who use the file" {
+    let files: Vec<Src> = [
+        Src { path: "web/package.json", text: "{\"devDependencies\":{\"vitest\":\"1\"}}" },
+        Src { path: "web/orders/a.ts", text: "" },
+        Src { path: "web/orders/a.test.ts", text: "import './a'" },
+        Src { path: "web/b.test.ts", text: "" },
+        Src { path: "go.mod", text: "module m" },
+        Src { path: "orders/o.go", text: "package orders\nimport \"m/db\"" },
+        Src { path: "db/d.go", text: "package db" },
+        Src { path: "A/A.csproj", text: "" },
+        Src { path: "A/Jobs.cs", text: "class Jobs {}" },
+        Src { path: "T/T.csproj", text: "xunit" },
+        Src { path: "T/JobTests.cs", text: "class JobTests { [Fact] void A() {} }" },
+    ]
+    let all = plan_of(files)
+    assert uses(all, "web/orders/a.test.ts") == "web/orders/a.test.ts web/orders/a.ts" && uses(all, "T/JobTests.cs") == "T/JobTests.cs"
+    files.push(Src { path: "bloodtest.rules", text: "link web/orders/a.ts -> orders/**\nlink T/** -> A/Jobs.cs\nlink gone/** -> A/**" })
+    let p = plan_of(files)
+    assert uses(p, "web/orders/a.test.ts") == "db/d.go orders/o.go web/orders/a.test.ts web/orders/a.ts"
+    assert uses(p, "web/b.test.ts") == "web/b.test.ts" && uses(p, "T/JobTests.cs") == "A/Jobs.cs T/JobTests.cs"
+    assert p.idle == ["link gone/** -> A/**"]
+}

@@ -67,6 +67,8 @@ pub struct Plan {
     pub orphans: Vec<str>
     /// How many tests of Cypress and Detox there are, which nothing here runs.
     pub left: u64
+    /// Rules that fit nothing.
+    pub idle: Vec<str>
 }
 
 fn Graph.set(mut g: Graph, name: str) -> u64 {
@@ -1541,7 +1543,7 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
     let packages: Vec<JsPackage> = []
     for m in man.keys_view() { if base_name(m) == "package.json" { packages.push(js_package(m, man.get(m) ?? "")) } }
     g.js_tests = js_tests(nodes, man, packages)
-    let p = Plan { graph: g, units: [], orphans: [], left: 0 }
+    let p = Plan { graph: g, units: [], orphans: [], left: 0, idle: [] }
     let inert: Map<str, Vec<u64>> = Map.new()
     let shared = p.graph.set(SHARED_DATA)
     let phones: Vec<str> = []
@@ -1560,6 +1562,8 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
             held.push(i)
             inert.insert(base_name(nodes[i].path), move held)
         }
+        // It counts by what it says of files.
+        if nodes[i].path == RULES_FILE { continue }
         if nodes[i].lang == .Data {
             // A snapshot belongs to the test beside it, if that is there.
             if nodes[i].path.ends_with(".snap") {
@@ -1624,6 +1628,8 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
     packs(nodes, man, .Blood, "package.blood", .Blood, mut p)
     lean(nodes, man, mut p)
     tla(nodes, mut p)
+    let rules = parse_rules(man.get(RULES_FILE) ?? "") ?? []
+    apply_links(nodes, rules, mut p)
     p.units.sort_by { a, b => a.key.cmp(b.key) }
     p
 }
@@ -1631,7 +1637,7 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
 /// The manifests that `build` wants the text of.
 pub fn is_manifest(path: str) -> bool {
     let b = base_name(path)
-    b == "package.json" || is_browser_config(path) || b.starts_with(".mocharc.") || (b.starts_with("tsconfig") && b.ends_with(".json")) || b == "jsconfig.json" || b.ends_with(".csproj") || b.ends_with(".props") || b.ends_with(".targets") || b == "global.json" || b == "go.mod" || b == "Cargo.toml" || b == "package.blood" || b == "lakefile.toml" || b == "lakefile.lean" || (b.ends_with(".cfg") && b != "setup.cfg")
+    b == "package.json" || path == RULES_FILE || is_browser_config(path) || b.starts_with(".mocharc.") || (b.starts_with("tsconfig") && b.ends_with(".json")) || b == "jsconfig.json" || b.ends_with(".csproj") || b.ends_with(".props") || b.ends_with(".targets") || b == "global.json" || b == "go.mod" || b == "Cargo.toml" || b == "package.blood" || b == "lakefile.toml" || b == "lakefile.lean" || (b.ends_with(".cfg") && b != "setup.cfg")
 }
 
 /// Whether a process behind the fence can load the file. Sets of files are open to all.

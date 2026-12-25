@@ -15,6 +15,8 @@ pub struct Facts {
     pub defs: Vec<str>
     /// C#: the types that its own types extend or implement.
     pub bases: Vec<str>
+    /// Requests it makes and routes it answers, and what of C# says who is behind them (routes.blood).
+    pub web: Vec<str>
     /// It finds code in a way that cannot be read from its text, so it may use all of its language.
     pub opaque: bool
     /// C#: it acts on its whole project without being named.
@@ -32,7 +34,7 @@ pub struct Facts {
 }
 
 pub fn Facts.none() -> Facts {
-    Facts { refs: [], defs: [], bases: [], opaque: false, ambient: false, embeds: false, reads: false, walks: false, opens: false, tests: false }
+    Facts { refs: [], defs: [], bases: [], web: [], opaque: false, ambient: false, embeds: false, reads: false, walks: false, opens: false, tests: false }
 }
 
 fn text(d: [u8]) -> str { std.text.from_utf8_lossy(d) }
