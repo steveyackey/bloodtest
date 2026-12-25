@@ -210,6 +210,10 @@ The first row says little, as nearly everything was picked, and the second rests
 | `test/blood.sh` | Blood packages side by side, old code in their stores, limits, signals, what killed runs leave, parts and shards |
 | `test/ci.sh` | `--since`, `watch`, interrupted runs |
 | `test/worktrees.sh` | ten worktrees that watch at once, two runs in one |
-| `nix flake check` | the package, `grow.sh`, `ci.sh` and `worktrees.sh`, on Linux too |
+| `nix flake check` | the package, `grow.sh`, `ci.sh`, `worktrees.sh` and `blood.sh`, on Linux too |
 
 Those with real tools need `nix develop` and the network.
+
+## License
+
+[MIT](LICENSE)

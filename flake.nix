@@ -1,7 +1,6 @@
 {
   description = "bloodtest: runs only the tests a change can reach, in eight languages";
 
-  # The same rev as scoot, so that both shells share one store.
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/78cc855faf4382e44b781c23bf9f456b924ef0e2";
 
   outputs =
@@ -68,8 +67,6 @@
       devShells = forEach (pkgs: {
         default = pkgs.mkShell {
           nativeBuildInputs = [
-            # Taken from scoot (nix/blood.nix there); its scripts/update-blood
-            # knows how to move the pin.
             (build pkgs).blood
             pkgs.git
             # What the end-to-end check runs: one test tool for each language.

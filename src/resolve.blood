@@ -1614,7 +1614,7 @@ fn readers(nodes: Vec<Node>, man: Map<str, str>, rules: Vec<Rule>, mut p: Plan) 
                 let to = norm("$d/$s") ?? continue
                 if to == n.path || to.is_empty() { continue }
                 p.graph.link_text(i, to)
-                // `scoot` is crates/scoot only where crates is named too.
+                // `app` is crates/app only where crates is named too.
                 let near = d == dir || (d == home && (n.lang == .Rust || n.lang == .Ts))
                 if !near && ((follows && n.lang != .Blood && is_test && !given.contains(d)) || (!d.is_empty() && !named.contains(base_name(d)))) { continue }
                 if n.facts.reads && !(n.lang == .Ts && js_config_name(n.path)) && dirs.contains(to) && (near || !s.starts_with(".")) && !under(n.path, to) { p.link_place(nodes, dirs, i, n, to) }

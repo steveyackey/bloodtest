@@ -74,6 +74,7 @@ stdenv.mkDerivation {
   '';
   meta = {
     description = "Runs only the tests a change can reach, in eight languages";
+    license = lib.licenses.mit;
     mainProgram = "bloodtest";
     platforms = blood.meta.platforms;
   };

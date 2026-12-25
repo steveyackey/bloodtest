@@ -111,7 +111,7 @@ let
           done
         done
         cp ${gcc}/lib/gcc/*/*/crt*.o ${gcc}/lib/gcc/*/*/libgcc*.a $out/gcc/
-        # For the C that a package brings along (scootpam/converse.c).
+        # For the C that a package brings along.
         cp -r ${clang.lib}/lib/clang/$major $out/lib/clang/
         chmod -R u+w $out
         for f in $out/libexec/clang $out/lib/*.so*; do
