@@ -1629,6 +1629,7 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
     lean(nodes, man, mut p)
     tla(nodes, mut p)
     let rules = parse_rules(man.get(RULES_FILE) ?? "") ?? []
+    contracts(nodes, mut p)
     apply_links(nodes, rules, mut p)
     p.units.sort_by { a, b => a.key.cmp(b.key) }
     p

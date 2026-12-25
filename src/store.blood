@@ -182,7 +182,7 @@ pub fn node_of(path: str, data: Vec<u8>, mode: Mode) -> Node {
     if lang == .Data || lang == .Inert { return Node { path: path.clone(), lang, code: raw.clone(), raw, facts: Facts.none() } }
     let code = strip(path, lang, data)
     let facts = facts_of(path, lang, code.text, mode.auto)
-    facts.web = web_facts(path, lang, code.text, data, mode.rules)
+    facts.web.append_cloned(web_facts(path, lang, code.text, data, facts.tests, mode.rules))
     Node { path: path.clone(), lang, raw, code: hash_of(seen_code(lang, code.text)), facts }
 }
 

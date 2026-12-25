@@ -400,6 +400,26 @@ fn choose(mut w: World, ask: Ask) -> (Vec<Choice>, u64, Vec<Choice>) needs { std
     (move out, kept, move later)
 }
 
+/// Clients that a tool wrote from the API and that are as they were, though a type in them is not.
+fn stale_clients(w: World) -> Vec<str> {
+    let g = w.plan.graph
+    let was = if w.base is .Some(b) { b.hashes.clone() } else { w.local.ran.clone() }
+    let out: Vec<str> = []
+    for i in 0..w.nodes.len() {
+        if !w.nodes[i].facts.web.any({ l => l.starts_with("G\t") }) || (was.get(g.names[i]) ?? "") != g.hash[i] { continue }
+        let news: Vec<str> = []
+        for t in g.out[i] {
+            if !g.names[t].starts_with(SHAPE) { continue }
+            let old = was.get(g.names[t]) ?? continue
+            if old != g.hash[t] { news.push(g.names[t][SHAPE.len()..g.names[t].len()].clone()) }
+        }
+        news.sort()
+        news.dedup()
+        if !news.is_empty() { out.push("${std.text.join(news, ", ")} changed, but ${g.names[i]}, which a tool wrote from the API, did not: write it anew") }
+    }
+    out
+}
+
 fn show(w: World, chosen: Vec<Choice>, kept: u64, later: Vec<Choice>) needs { std.sys.Stdio } {
     let last = ""
     for c in chosen {
@@ -415,6 +435,7 @@ fn show(w: World, chosen: Vec<Choice>, kept: u64, later: Vec<Choice>) needs { st
         for c in later { say("  ${w.plan.units[c.unit].name}  (${c.why})") }
     }
     if w.plan.left > 0 { say("${w.plan.left} tests of Cypress or Detox are not run by bloodtest") }
+    for s in stale_clients(w) { say(s) }
     for r in w.plan.idle { say("$RULES_FILE: nothing fits this rule: $r") }
     for o in w.plan.orphans { say("no test tool found for $o") }
     if w.plan.units.is_empty() { say("no tests found: they go by the names and settings that the README lists") }

@@ -536,6 +536,12 @@ fn cs_seeks(call: str) -> Vec<str> {
 }
 
 /// Calls that find types by reflection: controllers, consumers, plug-ins.
+/// Of those, the ones that find only what answers requests or messages.
+fn finds_answers(call: str) -> bool {
+    let all: Vec<str> = ["MapControllers", "MapControllerRoute", "MapDefaultControllerRoute", "AddControllers", "AddControllersWithViews", "AddMvc", "AddMvcCore", "AddCarter", "MapCarter", "AddFastEndpoints", "UseFastEndpoints", "AddMediator", "UseWolverine", "AddConsumers", "EndpointConfiguration"]
+    all.contains(call)
+}
+
 fn cs_finders() -> Vec<str> {
     ["Activator", "GetTypes", "GetExportedTypes", "MapControllers", "MapControllerRoute", "MapDefaultControllerRoute", "AddControllers", "AddControllersWithViews", "AddMvc", "AddMvcCore", "MapRazorPages", "AddRazorPages", "MapRazorComponents", "AddCarter", "MapCarter", "AddFastEndpoints", "UseFastEndpoints", "AddMediator", "UseWolverine", "AddConsumers", "FromApplicationDependencies", "DefinedTypes", "ExportedTypes", "EndpointConfiguration", "DistributedApplicationTestingBuilder"]
 }
@@ -586,6 +592,7 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
         f.refs.push(if s == p || at(d, s - 1) == '}' { "!loads" } else { "!project ${text(d[s..p])}.csproj" })
     }
     let extends_all = false
+    let more = false
     let known: u64 = 0
     let past: u64 = 0
     let bound: u64 = 0
@@ -602,8 +609,14 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
             let open = skip_space(d, words[i].to)
             if at(d, open) == '(' { known = std.num.max(known, closing(d, open)) }
         }
-        if finders.contains(w) || (w.contains("Assembl") && seeks.is_empty() && words[i].from >= known) { f.opaque = true }
-        if w == "GetType" && at(d, words[i].to) == '(' && at(d, words[i].to + 1) != ')' { f.opaque = true }
+        if finders.contains(w) || (w.contains("Assembl") && seeks.is_empty() && words[i].from >= known) {
+            f.opaque = true
+            if !finds_answers(w) { more = true }
+        }
+        if w == "GetType" && at(d, words[i].to) == '(' && at(d, words[i].to + 1) != ')' {
+            f.opaque = true
+            more = true
+        }
         if w == "extension" && at(d, skip_space(d, words[i].to)) == '(' { extends_all = true }
         if w == "global" && i + 1 < words.len() && words[i + 1].word == "using" { f.ambient = true }
         if before == '[' {
@@ -644,6 +657,7 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
             for k in 1..5 { if i >= k { f.defs.push(words[i - k].word.clone()) } }
         }
     }
+    if f.opaque && !more { f.web.push("M") }
     if extends_all { for t in words { if at(d, t.to) == '(' || at(d, t.to) == '{' || at(d, t.to) == ' ' { f.defs.push(t.word.clone()) } } }
     f.defs = [x.clone() for x in f.defs if upper(at(std.bytes.of_str(x), 0))]
 }

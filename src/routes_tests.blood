@@ -1,0 +1,98 @@
+namespace bloodtest;
+
+/// The lines of one sort that a file gives, without their prints.
+fn web(path: str, s: str, sort: str) -> str { web_by(path, s, sort, "") }
+fn web_by(path: str, s: str, sort: str, rules: str) -> str {
+    let n = node_of(path, std.bytes.of_str(s), Mode { auto: false, rules: parse_rules(rules) ?? [] })
+    let out: Vec<str> = []
+    for l in n.facts.web {
+        let p = l.split("\t")
+        if p[0] != sort { continue }
+        out.push(if p.len() < 2 { p[0].clone() } else if sort == "R" { "${p[1]} ${p[2]}" } else if sort == "C" { "${p[1]} ${p[2]}" } else { p[1].clone() })
+    }
+    std.text.join(out, ", ")
+}
+
+test "routes of controllers" {
+    let s = "using X;\nnamespace A;\n[ApiController, Route(\"api/v{version:apiVersion}/[controller]\")]\npublic class TodosController(ITodos t) : ControllerBase {\n  public record Page(int N);\n  [HttpGet] public Todo[] All() => t.All();\n  [HttpGet(\"{id:int}\", Name = \"one\")] [Authorize] public ActionResult<Todo> One([FromRoute] int id) { if (id > 0) { return Ok(); } return NotFound(); }\n  [HttpPost(\"/raw/[action]\")] public void Add(Todo x) {}\n  [HttpDelete(Paths.One)] public void Gone() {}\n  [Route(\"both/{x?}\")] public void Both() {}\n}"
+    assert web("a/T.cs", s, "R") == "* /api/{}/todos/both/{?}, DELETE /api/{}/todos/**, GET /api/{}/todos, GET /api/{}/todos/{}, POST /raw/add"
+    assert web("a/B.cs", "[Route(\"api/[controller]\")] public abstract class Base<T> : ControllerBase { [HttpGet] public T Get() => X; }", "R") == "GET /api/{}"
+    // A controller that does not say, by itself: any request may be its.
+    assert web("a/H.cs", "public class HomeController : Controller { public IActionResult Index() => View(); }", "R") == "* /**"
+    assert web("a/D.cs", "public class DerivedController : Base<Todo>;", "R") == "* /**"
+    assert web("a/N.cs", "public class NoPrefixController : ControllerBase { [HttpGet(\"x\")] public int Get() => 1; }", "R") == "GET /**/x"
+    assert web("a/F.cs", "class One : Endpoint<Ask, Answer> { public override void Configure() { Get(\"/todos/{id}\"); AllowAnonymous(); } }", "R") == "GET /**/todos/{}"
+}
+
+test "routes that are mapped" {
+    let s = "var b = WebApplication.CreateBuilder(args);\nb.Services.AddScoped<ITodos, Todos>();\nb.Services.AddScoped(typeof(IRepo<>), typeof(Repo<>));\nb.Services.AddHostedService<Worker>();\nvar app = b.Build();\napp.UseMiddleware<Log>();\napp.MapGet(\"/health\", () => \"ok\");\nvar g = app.MapGroup(\"/todos\").RequireAuthorization();\ng.MapGet(\"/{id}\", (ITodos t, int id) => t.One(id));\ng.MapPost(\"\", Add);\napp.MapHub<Chat>(\"/chat\");\napp.MapGroup(\"/a\").MapGroup(\"b\").MapDelete(\"c\", () => 1);\napp.Run();"
+    assert web("a/Program.cs", s, "R") == "* /chat/**, DELETE /a/b/c, GET /health, GET /todos/{}, POST /todos"
+    assert web("a/Program.cs", s, "N") == "Add, Chat, IRepo, ITodos, One, Repo, Todos"
+    assert web("a/Program.cs", s, "P") == "P" && web("a/Program.cs", s, "U") == "U"
+    // What it is mapped below is said elsewhere.
+    assert web("a/E.cs", "static class E { public static void MapIt(this IEndpointRouteBuilder g) { g.MapPut(\"/x/{id}\", (Todo t) => t); g.MapGet(Paths.All, () => 1); } }", "R") == "GET /**, PUT /**/x/{}"
+}
+
+fn ctor(s: str) -> str { web("a/K.cs", s, "K") }
+
+test "types that hold data, and what stands in a base" {
+    let s = "public record Todo(int Id, Kind K);\npublic enum Kind { A, B }\npublic class Dto { public string Name { get; set; } }\npublic class Handler(IDb db) : IRequestHandler<GetTodos, Todo> { public int Do() => 1; }"
+    assert web("a/M.cs", s, "S") == "Dto, Kind, Todo" && web("a/M.cs", s, "A") == "GetTodos, Todo"
+    assert ctor("class A(IDb d) { int F() => 1; }") == ctor("class A(IDb d) { int F() => 2; }")
+    assert ctor("class A { public A(IDb d) { } }") != ctor("class A { public A(IDb d, ILog l) { } }")
+}
+
+test "requests of a front end" {
+    let s = "import axios from 'axios'\nconst api = axios.create({ baseURL: '/api' })\napi.get('/todos/' + id)\napi.post<Todo>('todos', body)\nfetch(`$${BASE}/users/$${user.id}/pets?x=1`, { method: 'DELETE' })\nuseFetch('https://x.test/things')\nmap.get('key')\naxios({ url: '/a/b', method: 'put' })\napi.get(`/list$${query}`)\nfetch(url)"
+    assert web("w/a.ts", s, "C") == "DELETE /users/{}/pets, GET /list, GET /things, GET /todos/{}, POST /todos, PUT /a/b"
+}
+
+test "a rule reads what is ours alone" {
+    let rules = "call web/** useApi('{path}'  -> GET /api/{path}\ncall web/** send({method}, '{path}') -> {method} /{path}\nroute api/** [ApiRoute(\"{path}\")] -> /api/[controller]/{path}\nroute srv/*.go r.GET(\"{path}\" -> GET /{path}"
+    assert web_by("web/a.vue", "<script setup>\nconst a = useApi( \"todos\" )\nconst b = useApi(`todos/$${id}`, { x: 1 })\nsend(post, 'a/b')\n</script>", "C", rules) == "GET /api/todos, GET /api/todos/{}, POST /a/b"
+    assert web_by("api/T.cs", "public class TodosController { [ApiRoute(\"{id:int}/x\")] public Todo One() => 1; }", "R", rules).contains("* /api/todos/{}/x")
+    assert web_by("srv/m.go", "package srv\nfunc f() { r.GET(\"/ping\", ping) }", "R", rules) == "GET /ping"
+    assert web_by("other/a.ts", "useApi('todos')", "C", rules) == ""
+}
+
+fn fit(route: str, path: str) -> bool { fits_route(parts_of(route), 0, parts_of(path), 0) }
+
+fn may(c: str, r: str) -> bool { may_mean(parts_of(c), parts_of(r)) }
+
+test "which route answers" {
+    assert fit("/todos/{}", "/todos/5") && !fit("/todos/{}", "/todos") && fit("/todos/{?}", "/todos") && fit("/**/x", "/a/b/x") && fit("/**", "/") && !fit("/**/x", "/a/b")
+    assert may("/todos/{}", "/api/todos/{}") && may("/api/todos", "/todos") && !may("/todos", "/api/users") && !may("/{}", "/{}") && !may("/todos", "/**")
+}
+
+test "a front end hears of a changed answer, and not of how it is made" {
+    provide { std.tasks.PoolTasks } {
+        let files: Vec<Src> = [
+            Src { path: "web/package.json", text: "{\"devDependencies\":{\"vitest\":\"1\"}}" },
+            Src { path: "web/useTodos.ts", text: "export const one = id => api.get('/todos/' + id)" },
+            Src { path: "web/useTodos.test.ts", text: "import './useTodos'" },
+            Src { path: "web/client.ts", text: "// generated by openapi-typescript, do not edit\nexport interface Todo { id: number }" },
+            Src { path: "web/client.test.ts", text: "import './client'" },
+            Src { path: "web/other.test.ts", text: "api.get('/users')" },
+            Src { path: "Api/Api.csproj", text: "" },
+            Src { path: "Api/TodosController.cs", text: "[Route(\"api/todos\")] public class TodosController(IStore s) : ControllerBase { [HttpGet(\"{id}\")] public Todo One(int id) => s.One(id); }" },
+            Src { path: "Api/Store.cs", text: "public interface IStore { Todo One(int id); }\npublic class Store : IStore { }" },
+            Src { path: "Api/Todo.cs", text: "public record Todo(int Id, Kind Kind);" },
+            Src { path: "Api/Kind.cs", text: "public enum Kind { A }" },
+        ]
+        let before = fingerprints(plan_of(files))
+        assert changed_by(files, before, 8, "public interface IStore { Todo One(int id); }\npublic class Store : IStore { int x; }") == ""
+        assert changed_by(files, before, 7, "[Route(\"api/todos\")] public class TodosController(IStore s) : ControllerBase { [HttpGet(\"{id}\")] public Todo One(int id) { return s.One(id); } }") == ""
+        assert changed_by(files, before, 7, "[Route(\"api/todos\")] public class TodosController(IStore s) : ControllerBase { [HttpGet(\"{id}\")] public Todo One(string id) => s.One(id); }") == "web/useTodos.test.ts"
+        assert changed_by(files, before, 9, "public record Todo(int Id);") == "web/client.test.ts web/useTodos.test.ts"
+        assert changed_by(files, before, 10, "public enum Kind { A, B }") == "web/client.test.ts web/useTodos.test.ts"
+    }
+}
+
+/// The units that have another fingerprint once a file has another text.
+fn changed_by(files: Vec<Src>, before: Vec<str>, i: u64, to: str) -> str needs { std.tasks.Tasks } {
+    let other = files.clone()
+    other[i].text = to.clone()
+    let p = plan_of(other)
+    let after = fingerprints(p)
+    std.text.join([p.units[k].name.clone() for k in 0..after.len() if after[k] != before[k]], " ")
+}

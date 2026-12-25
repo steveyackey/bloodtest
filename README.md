@@ -85,13 +85,18 @@ They are started as `playwright test` with the settings alone: options in a scri
 What no text shows, a `bloodtest.rules` at the root can say, one rule a line:
 
     # who changes what is behind the queue runs the pages of orders too
-    link  web/src/orders/**  -> api/Orders/**
+    link   web/src/orders/**   -> api/Orders/**
+    # our own ways to ask and to answer
+    call   web/**/*.{ts,vue}   useApi('{path}'      -> GET /api/{path}
+    route  api/**/*.cs         [ApiRoute("{path}")] -> * /api/{path}
 
-`link` takes files, folders or patterns (`*`, `**`, `{a,b}`) of any language: whoever uses the first depends on the second. A rule only adds, so a wrong one costs time and misses nothing. One that fits no file is reported, and `bloodtest graph` shows it where it applies.
+`link` takes files, folders or patterns (`*`, `**`, `{a,b}`) of any language: whoever uses the first depends on the second. `call` and `route` say how a request and its answer look here, where neither is plain ASP.NET, `fetch` or axios: `{path}` takes what stands there, spaces and the kind of quotes do not matter, and `[controller]` is filled in. A rule only adds, so a wrong one costs time and misses nothing. One that fits no file is reported, and `bloodtest graph` shows it where it applies.
 
 ### Front end and back end
 
-A change to the API's code runs the API's tests. The front end runs when the client it imports changes. If that client is generated, generate it before `bloodtest`: a client that Git ignores counts as it is on disk. A client that is out of date looks unchanged.
+A change to the API's code runs the API's tests. The front end's tests run when the client they import changes, and when the answer to a request in the code they use changes its looks: `api.get('/todos/' + id)` is matched to the action behind `GET /todos/{id}`, and its attributes, its parameters and the types it names count, with the types within those. What the action does inside does not, as a test with a mock cannot see it. Routes are read from controllers, `MapGet` and its like with their groups, and FastEndpoints; for other languages by a `route` rule.
+
+If the client is generated, generate it before `bloodtest`: a client that Git ignores counts as it is on disk. If a type of the API changed and a client that names it did not, `bloodtest` says so.
 
 ## Several worktrees and agents
 

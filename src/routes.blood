@@ -1,3 +1,726 @@
 namespace bloodtest;
 
-pub fn web_facts(path: str, lang: Lang, d: [u8], raw: [u8], rules: Vec<Rule>) -> Vec<str> { [] }
+// Requests that code makes and routes that answer them, read from one file alone and brought to one
+// form: GET /todos/{}. What is not certain becomes a wider route, up to ** for any path, so that
+// a route can be taken for the answer once too often and never once too seldom.
+//
+// The lines of Facts.web, with tabs between their parts:
+//
+//     C  method path rule                    a request (rule: the one of bloodtest.rules, or nothing)
+//     R  method path print names kind rule   a route; kind c: the file answers, m: what it names does
+//     S  type print names                    a type that only holds data
+//     N  type                                named only to register it or to answer a route
+//     A  type                                stands only in the brackets of a base: IHandler<Type>
+//     K  print                               what constructors ask for
+//     P                                      it starts a server
+//     U                                      it puts something in front of all requests
+//     M                                      it looks for classes, but only for those that answer
+//     G  names                               a client that a tool wrote
+
+fn short_hash(d: [u8]) -> str { hash_of(d)[0..16].clone() }
+
+/// Where the bracket at `open` closes, or the end.
+fn close_at(lang: Lang, d: [u8], open: u64, o: u8, c: u8) -> u64 {
+    let depth: u64 = 0
+    let i = open
+    while i < d.len() {
+        if is_quote(lang, d[i]) {
+            i = string_end(lang, d, i) ?? i + 1
+            continue
+        }
+        if d[i] == o { depth += 1 }
+        if d[i] == c {
+            depth -= 1
+            if depth == 0 { return i }
+        }
+        i += 1
+    }
+    d.len()
+}
+
+fn before_space(d: [u8], i: u64) -> u64 {
+    let s = i
+    while s > 0 && (d[s - 1] == ' ' || d[s - 1] == '\n' || d[s - 1] == '\t' || d[s - 1] == '\r') { s -= 1 }
+    s
+}
+
+/// A path as it is written, in the one form. Names in square brackets are filled in as ASP.NET does.
+pub fn web_path(raw: str, controller: str, action: str) -> str {
+    let s = std.text.ascii_lower_str(raw).replace("[controller]", controller).replace("[action]", action).replace("[area]", "{}")
+    if s.starts_with("~/") { s = s[1..s.len()].clone() }
+    let i = s.find("://") ?? s.len()
+    if i < s.len() {
+        let e = s.find_from("/", i + 3) ?? s.len()
+        s = s[e..s.len()].clone()
+    }
+    let out = ""
+    let d = std.bytes.of_str(s)
+    i = 0
+    while i < d.len() {
+        while i < d.len() && d[i] == '/' { i += 1 }
+        let from = i
+        let depth: u64 = 0
+        let cut = false
+        while i < d.len() && !(d[i] == '/' && depth == 0) {
+            if d[i] == '{' { depth += 1 }
+            if d[i] == '}' && depth > 0 { depth -= 1 }
+            if depth == 0 && (d[i] == '?' || d[i] == '#') {
+                cut = true
+                break
+            }
+            i += 1
+        }
+        let part = text(d[from..i])
+        if !part.is_empty() {
+            let one = if part.contains("{*") || part == "**" { "**" } else if part.starts_with("{") && (part.contains("?") || part.contains("=")) { "{?}" } else if part.contains("{") { "{}" } else { part }
+            if !(one == "**" && out.ends_with("/**")) { out.push("/$one") }
+        }
+        if cut { break }
+    }
+    if out.is_empty() { "/" } else { out }
+}
+
+pub fn parts_of(path: str) -> Vec<str> { [p.clone() for p in path.split("/") if !p.is_empty()] }
+
+/// Whether a route answers a path. `{}` in the path is a part that is not known.
+pub fn fits_route(r: Vec<str>, i: u64, p: Vec<str>, j: u64) -> bool {
+    if i >= r.len() { return j >= p.len() }
+    if r[i] == "**" {
+        for k in j..p.len() + 1 { if fits_route(r, i + 1, p, k) { return true } }
+        return false
+    }
+    if r[i] == "{?}" && fits_route(r, i + 1, p, j) { return true }
+    j < p.len() && (r[i] == p[j] || r[i].starts_with("{") || p[j] == "{}") && fits_route(r, i + 1, p, j + 1)
+}
+
+/// Whether a request in the source may be for a route: what stands in front can be a base address
+/// that is set elsewhere, or be taken away by a proxy.
+pub fn may_mean(call: Vec<str>, route: Vec<str>) -> bool {
+    let known: Vec<str> = [c.clone() for c in call if !c.starts_with("{")]
+    if known.is_empty() || !route.contains(known[known.len() - 1]) { return false }
+    if fits_route(route, 0, call, 0) { return true }
+    for k in 1..std.num.min(route.len(), 4) { if fits_route(route, k, call, 0) { return true } }
+    for k in 1..std.num.min(call.len(), 3) { if fits_route(route, 0, call, k) { return true } }
+    false
+}
+
+// C#
+
+/// The string at `i`, with or without a sign before it.
+fn cs_string(d: [u8], i: u64) -> Option<str> {
+    let s = i
+    while at(d, s) == '@' || at(d, s) == '$' { s += 1 }
+    if at(d, s) != '"' { return .None }
+    let e = string_end(.Cs, d, s) ?? return .None
+    let n = quotes(d, s)
+    if n == 2 { return .Some("") }
+    if e < s + 2 * n { return .None }
+    .Some(text(d[s + n..e - n]))
+}
+
+/// The first argument of the call whose bracket opens at `open`, if it is there: the string, or ** for
+/// one that is put together or has a name. `Name = ..` is none.
+fn cs_first(d: [u8], open: u64) -> Option<str> {
+    let i = skip_space(d, open + 1)
+    if at(d, i) == ')' || at(d, open) != '(' { return .None }
+    if cs_string(d, i) is .Some(s) {
+        let q = i
+        while at(d, q) != '"' { q += 1 }
+        let e = skip_space(d, string_end(.Cs, d, q) ?? q)
+        return .Some(if at(d, e) == '+' { "$s**" } else { s })
+    }
+    let e = i
+    while e < d.len() && is_word(d[e]) { e += 1 }
+    let n = skip_space(d, e)
+    if e > i && at(d, n) == '=' && at(d, n + 1) != '=' && at(d, n + 1) != '>' { return .None }
+    .Some("**")
+}
+
+struct Mark { method: str, path: Option<str> }
+
+fn verb_of(name: str) -> Option<str> {
+    let verbs: Vec<str> = ["Get", "Post", "Put", "Delete", "Patch", "Head", "Options"]
+    for v in verbs { if name == "Http$v" || name == "Map$v" { return .Some(std.text.ascii_upper_str(v)) } }
+    .None
+}
+
+/// Attributes of a list in square brackets that say which requests are answered.
+fn marks_in(d: [u8], from: u64, to: u64, mut marks: Vec<Mark>) {
+    let i = from
+    while i < to {
+        if d[i] == '(' {
+            i = close_at(.Cs, d, i, '(', ')') + 1
+            continue
+        }
+        if !is_word(d[i]) {
+            i += 1
+            continue
+        }
+        let s = i
+        while i < to && is_word(d[i]) { i += 1 }
+        let name = text(d[s..i])
+        if name.ends_with("Attribute") { name = name[0..name.len() - 9].clone() }
+        let path = cs_first(d, skip_space(d, i))
+        if name == "Route" { marks.push(Mark { method: "", path }) } else if name == "AcceptVerbs" { marks.push(Mark { method: "*", path: .None }) } else if verb_of(name) is .Some(v) { marks.push(Mark { method: v.clone(), path }) }
+    }
+}
+
+/// The capitalized words of a text: types, perhaps.
+fn types_in(d: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in cs_words(d) { if upper(at(std.bytes.of_str(w.word), 0)) && !out.contains(w.word) { out.push(w.word.clone()) } }
+    out
+}
+
+fn route_line(method: str, path: str, sign: [u8], names: Vec<str>, kind: str, rule: str) -> str { "R\t$method\t$path\t${short_hash(sign)}\t${std.text.join(names, ",")}\t$kind\t$rule" }
+
+struct CsType { name: str, open: bool, places: Vec<str>, depth: u64, answers: bool, controls: bool }
+
+/// Whether a class answers requests without saying which.
+fn CsType.silent(t: CsType) -> bool { t.controls && !t.open && !t.answers }
+
+/// The end of a head: where its body, its value or the next statement begins.
+fn head_end(d: [u8], from: u64) -> u64 {
+    let i = from
+    let depth: u64 = 0
+    while i < d.len() {
+        if is_quote(.Cs, d[i]) {
+            i = string_end(.Cs, d, i) ?? i + 1
+            continue
+        }
+        if d[i] == '(' || d[i] == '[' { depth += 1 }
+        if (d[i] == ')' || d[i] == ']') && depth > 0 { depth -= 1 }
+        if depth == 0 && (d[i] == '{' || d[i] == '}' || d[i] == ';' || (d[i] == '=' && at(d, i + 1) != '=')) { break }
+        i += 1
+    }
+    i
+}
+
+fn dir_word(s: str) -> str { std.text.ascii_lower_str(if s.ends_with("Controller") && s.len() > 10 { s[0..s.len() - 10].clone() } else { s.clone() }) }
+
+/// Classes and their members: controllers' routes, types that hold data, what constructors ask for.
+fn cs_classes(d: [u8], mut out: Vec<str>) {
+    let types: Vec<CsType> = []
+    let marks: Vec<Mark> = []
+    let marked: u64 = 0
+    let depth: u64 = 0
+    let asks: Vec<str> = []
+    let args: Vec<str> = []
+    let direct: Vec<str> = []
+    let i: u64 = 0
+    while i < d.len() {
+        let c = d[i]
+        if is_quote(.Cs, c) {
+            i = string_end(.Cs, d, i) ?? i + 1
+            continue
+        }
+        let b = before_space(d, i)
+        let p: u8 = if b > 0 { d[b - 1] } else { ';' }
+        let starts = p == ';' || p == '{' || p == '}' || p == ']'
+        if c == '[' && starts {
+            let e = close_at(.Cs, d, i, '[', ']')
+            if marks.is_empty() { marked = i }
+            marks_in(d, i + 1, std.num.min(e, d.len()), mut marks)
+            i = e + 1
+            continue
+        }
+        if c == '{' { depth += 1 }
+        if c == '}' && depth > 0 {
+            depth -= 1
+            if types.len() > 0 && types[types.len() - 1].depth == depth {
+                let t = types.pop() ?? break
+                if t.silent() { out.push(route_line("*", "/**", std.bytes.of_str(t.name), [], "c", "")) }
+            }
+        }
+        if !is_word(c) || !starts {
+            i += 1
+            continue
+        }
+        let e = head_end(d, i)
+        let head = d[i..e]
+        let words = cs_words(head)
+        let round = std.bytes.find_byte(head, 0, head.len(), '(')
+        let kind: Option<u64> = .None
+        for k in 0..words.len() {
+            let w = words[k].word.clone()
+            if words[k].from > round || w == "where" { break }
+            if (w == "class" || w == "record" || w == "struct" || w == "enum" || w == "interface") && k + 1 < words.len() {
+                kind = .Some(k)
+                break
+            }
+        }
+        if kind is .Some(k) {
+            let n = k + 1
+            if (words[n].word == "class" || words[n].word == "struct") && n + 1 < words.len() { n += 1 }
+            let name = words[n].word.clone()
+            let past = d[i + words[n].to..e]
+            // Its bases: what stands within < > there, and what does not.
+            let angle: u64 = 0
+            let inner: u64 = 0
+            let on = false
+            let bases: Vec<str> = []
+            let j: u64 = 0
+            while j < past.len() {
+                let x = past[j]
+                if x == '(' { inner += 1 }
+                if x == ')' && inner > 0 { inner -= 1 }
+                if inner == 0 && x == ':' { on = true }
+                if on && inner == 0 && x == '<' { angle += 1 }
+                if on && inner == 0 && x == '>' && angle > 0 { angle -= 1 }
+                if is_word(x) {
+                    let s = j
+                    while j < past.len() && is_word(past[j]) { j += 1 }
+                    let w = text(past[s..j])
+                    if w == "where" { break }
+                    if on && inner == 0 && upper(x) { if angle > 0 { args.push(w) } else { bases.push(w) } }
+                    continue
+                }
+                j += 1
+            }
+            direct.append_cloned(bases)
+            let body = if at(d, e) == '{' { close_at(.Cs, d, e, '{', '}') } else { e }
+            let whole = d[i..std.num.min(body + 1, d.len())]
+            let data = words[k].word == "enum" || words[k].word == "record" || (words[k].word != "interface" && has(whole, "get;"))
+            let open = [w.word.clone() for w in words].contains("abstract")
+            let controls = words[k].word == "class" && (name.ends_with("Controller") || bases.any({ x => x.starts_with("Endpoint") || x.ends_with("Controller") || x == "ControllerBase" }))
+            if data && !controls { out.push("S\t$name\t${short_hash(whole)}\t${std.text.join([t.clone() for t in types_in(whole) if t != name], ",")}") }
+            if round < head.len() && words[k].word != "enum" { asks.push(text(head[round..head.len()])) }
+            if at(d, e) == '{' {
+                let places: Vec<str> = []
+                for m in marks { if m.method.is_empty() { places.push(m.path.clone() ?? "**") } }
+                types.push(CsType { name, open, places, depth, answers: false, controls })
+            } else if controls && !open { out.push(route_line("*", "/**", std.bytes.of_str(name), [], "c", "")) }
+        } else if types.len() > 0 {
+            let t = types.len() - 1
+            let action = ""
+            for w in words { if w.to <= round { action = w.word.clone() } }
+            if round < head.len() && action == types[t].name { asks.push(text(head[round..head.len()])) }
+            let verbs: Vec<Mark> = [m.clone() for m in marks if !m.method.is_empty()]
+            let routes: Vec<Mark> = [m.clone() for m in marks if m.method.is_empty()]
+            if verbs.is_empty() { for r in routes { verbs.push(Mark { method: "*", path: r.path.clone() }) } }
+            let sign = d[marked..e]
+            for v in verbs {
+                let ends: Vec<str> = if v.path is .Some(x) { [x.clone()] } else if routes.is_empty() { [""] } else { [r.path.clone() ?? "" for r in routes] }
+                let places: Vec<str> = if types[t].places.is_empty() { ["**"] } else { types[t].places.clone() }
+                for tail in ends {
+                    for h in places {
+                        let full = if tail.starts_with("/") || tail.starts_with("~/") { tail.clone() } else { "$h/$tail" }
+                        let own = if types[t].open { "{}" } else { dir_word(types[t].name) }
+                        out.push(route_line(v.method, web_path(full, own, std.text.ascii_lower_str(action)), sign, types_in(sign), "c", ""))
+                        types[t].answers = true
+                    }
+                }
+            }
+            // FastEndpoints: Get("/todos/{id}") within Configure.
+            if types[t].controls && words.len() > 0 {
+                let w = words[0].word.clone()
+                if verb_of("Http$w") is .Some(v) { if cs_first(d, i + words[0].to) is .Some(x) {
+                    out.push(route_line(v, web_path("**/$x", "{}", "{}"), head, [], "c", ""))
+                    types[t].answers = true
+                } }
+            }
+        }
+        marks.clear()
+        i = std.num.max(e, i + 1)
+    }
+    for t in types { if t.silent() { out.push(route_line("*", "/**", std.bytes.of_str(t.name), [], "c", "")) } }
+    for a in args { if !direct.contains(a) && !out.contains("A\t$a") { out.push("A\t$a") } }
+    if !asks.is_empty() { out.push("K\t${short_hash(std.bytes.of_str(std.text.join(asks, "\n")))}") }
+}
+
+/// Calls that tell the container of a type, which is made only when someone asks for it.
+fn registers(w: str) -> bool {
+    let s = if w.starts_with("Try") { w[3..w.len()].clone() } else { w.clone() }
+    let all: Vec<str> = ["AddScoped", "AddTransient", "AddSingleton", "AddKeyedScoped", "AddKeyedTransient", "AddKeyedSingleton", "AddHttpClient", "AddDbContext", "AddDbContextPool", "AddDbContextFactory", "AddPooledDbContextFactory", "Configure", "AddOptions"]
+    all.contains(s)
+}
+
+/// Routes that are mapped by calls, and which types are named only for those or for the container.
+fn cs_calls(d: [u8], mut out: Vec<str>) {
+    let words = cs_words(d)
+    let apps: Set<str> = Set.new()
+    let groups: Map<str, str> = Map.new()
+    // The prefix that the value of a call has, by where the call ends.
+    let ends: Map<u64, str> = Map.new()
+    let names: Map<u64, str> = Map.new()
+    let quiet: Vec<(u64, u64)> = []
+    for i in 0..words.len() {
+        let w = words[i].word.clone()
+        let from = words[i].from
+        if registers(w) {
+            let open = words[i].to
+            if at(d, open) == '<' {
+                let e = close_at(.Cs, d, open, '<', '>')
+                quiet.push((open, e))
+                open = e + 1
+            }
+            if at(d, open) == '(' {
+                let e = close_at(.Cs, d, open, '(', ')')
+                for k in i + 1..words.len() {
+                    if words[k].from > e { break }
+                    if words[k].word == "typeof" { quiet.push((words[k].to, close_at(.Cs, d, words[k].to, '(', ')'))) }
+                }
+            }
+            continue
+        }
+        if from == 0 || d[from - 1] != '.' { continue }
+        let open = words[i].to
+        if at(d, open) == '<' { open = close_at(.Cs, d, open, '<', '>') + 1 }
+        if at(d, open) != '(' { continue }
+        let close = close_at(.Cs, d, open, '(', ')')
+        if w.starts_with("Use") && !w.starts_with("UseSql") && !w.starts_with("UseNpgsql") && !out.contains("U") { out.push("U") }
+        // The value it is called on.
+        let recv = before_space(d, from - 1)
+        let place = "**"
+        let held = ""
+        let called = recv > 0 && d[recv - 1] == ')'
+        if called {
+            place = ends.get(recv - 1) ?? "**"
+            held = names.get(recv - 1) ?? ""
+        } else if i > 0 && words[i - 1].to == recv {
+            let on = words[i - 1].word.clone()
+            place = if groups.get_cloned(on) is .Some(g) { g } else if apps.contains(on) { "" } else { "**" }
+            // `var todos = app.MapGroup(..)`
+            let eq = before_space(d, words[i - 1].from)
+            if i > 1 && eq > 0 && d[eq - 1] == '=' && before_space(d, eq - 1) == words[i - 2].to { held = words[i - 2].word.clone() }
+        }
+        if w == "Build" && !held.is_empty() {
+            let _ = apps.insert(held)
+            continue
+        }
+        let first = cs_first(d, open)
+        if w == "MapGroup" {
+            let to = "$place/${first ?? "**"}"
+            ends.insert(close, to.clone())
+            names.insert(close, held.clone())
+            if !held.is_empty() { groups.insert(held, to) }
+            continue
+        }
+        if called && ends.contains(recv - 1) {
+            ends.insert(close, place.clone())
+            names.insert(close, held)
+        }
+        let method = if verb_of(w) is .Some(v) { if w.starts_with("Map") { v } else { continue } } else if w == "Map" || w == "MapMethods" || w == "MapHealthChecks" || w == "MapHub" || w == "MapFallback" || w == "MapGrpcService" { "*" } else { continue }
+        let path = if w == "MapFallback" || w == "MapGrpcService" { "**" } else if w == "MapHub" { "$place/${first ?? "**"}/**" } else { "$place/${first ?? "**"}" }
+        // Mappers have a Map of their own.
+        if w == "Map" && place == "**" && !(first ?? "").starts_with("/") { continue }
+        let args = d[from..std.num.min(close + 1, d.len())]
+        let arrow = std.bytes.find(args, 0, args.len(), "=>")
+        out.push(route_line(method, web_path(path, "{}", "{}"), args[0..arrow], types_in(args), "m", ""))
+        quiet.push((open, close))
+        // `MapHub<Chat>(..)`
+        quiet.push((words[i].to, open))
+    }
+    let only: Vec<str> = []
+    let loud: Set<str> = Set.new()
+    for w in words {
+        if !upper(at(std.bytes.of_str(w.word), 0)) { continue }
+        if quiet.any({ q => w.from >= q.0 && w.to <= q.1 + 1 }) { if !only.contains(w.word) { only.push(w.word.clone()) } } else { let _ = loud.insert(w.word.clone()) }
+    }
+    for n in only { if !loud.contains(n) { out.push("N\t$n") } }
+}
+
+// JavaScript
+
+/// The address that an expression at `i` makes, up to the comma or bracket that ends it: its strings, and
+/// {} for all else.
+fn js_address(d: [u8], from: u64) -> Option<str> {
+    let out = ""
+    let i = skip_space(d, from)
+    let some = false
+    let hole = false
+    while i < d.len() {
+        let c = d[i]
+        if c == ',' || c == ')' || c == ';' || c == '}' || c == '\n' { break }
+        if is_quote(.Ts, c) {
+            let e = string_end(.Ts, d, i) ?? return .None
+            let j = i + 1
+            while j + 1 < e {
+                if c == 96 && d[j] == '$' && at(d, j + 1) == '{' {
+                    out.push("{}")
+                    j = close_at(.Ts, d, j + 1, '{', '}') + 1
+                    continue
+                }
+                let s = j
+                while j + 1 < e && !(c == 96 && d[j] == '$' && at(d, j + 1) == '{') { j += 1 }
+                out.push(text(d[s..j]))
+            }
+            some = true
+            hole = false
+            i = e
+            continue
+        }
+        if c == '(' {
+            i = close_at(.Ts, d, i, '(', ')') + 1
+            continue
+        }
+        if is_word(c) && !hole {
+            out.push("{}")
+            hole = true
+        }
+        if c == '+' { hole = false }
+        i += 1
+    }
+    if some { .Some(out) } else { .None }
+}
+
+/// The request for an address, if one can be told: with some part of its path that is known.
+fn js_path(address: str) -> Option<str> {
+    let s = address.clone()
+    // A base address that is set elsewhere.
+    if s.starts_with("{}") { s = s[2..s.len()].clone() }
+    // What hangs on a name without a slash is the query: /todos${query}.
+    let out: Vec<str> = []
+    for p in s.split("/") {
+        let i = p.find("{}") ?? p.len()
+        out.push(if i > 0 && i < p.len() && !p.contains("?") { p[0..i].clone() } else { p.clone() })
+    }
+    let path = web_path(std.text.join(out, "/").replace("{}", "{x}"), "", "")
+    if !parts_of(path).any({ p => !p.starts_with("{") && p != "**" && is_word(p.byte(0)) }) { return .None }
+    .Some(path)
+}
+
+fn js_requests(d: [u8], mut out: Vec<str>) {
+    let words = cs_words(d)
+    let verbs: Vec<str> = ["get", "post", "put", "patch", "delete", "head"]
+    let calls: Vec<str> = ["fetch", "useFetch", "useLazyFetch", "ofetch", "axios", "ky", "request"]
+    let speakers: Vec<str> = ["api", "http", "client", "axios", "request", "fetcher", "ky", "agent", "rest", "server", "backend", "service"]
+    for i in 0..words.len() {
+        let w = words[i].word.clone()
+        let verb = verbs.contains(std.text.ascii_lower_str(w))
+        if !verb && !calls.contains(w) { continue }
+        let member = words[i].from > 0 && d[words[i].from - 1] == '.'
+        if verb && !member { continue }
+        let open = words[i].to
+        if at(d, open) == '<' { open = close_at(.Ts, d, open, '<', '>') + 1 }
+        if at(d, open) != '(' { continue }
+        let close = close_at(.Ts, d, open, '(', ')')
+        let from = open + 1
+        // axios({ url: .. })
+        if at(d, skip_space(d, from)) == '{' {
+            for k in i + 1..words.len() {
+                if words[k].from > close { break }
+                if words[k].word == "url" && at(d, words[k].to) == ':' {
+                    from = words[k].to + 1
+                    break
+                }
+            }
+        }
+        let address = js_address(d, from) ?? continue
+        if verb && !address.contains("/") {
+            let on = if i > 0 { std.text.ascii_lower_str(words[i - 1].word) } else { "" }
+            if !ends_with_any(on, speakers) { continue }
+        }
+        let path = js_path(address) ?? continue
+        let method = if verb { std.text.ascii_upper_str(w) } else { "GET" }
+        if !verb {
+            for k in i + 1..words.len() {
+                if words[k].from > close { break }
+                if words[k].word != "method" || at(d, words[k].to) != ':' { continue }
+                let q = skip_space(d, words[k].to + 1)
+                let e = std.bytes.find_byte(d, q + 1, d.len(), at(d, q))
+                method = if is_quote(.Ts, at(d, q)) && e < d.len() { std.text.ascii_upper_str(text(d[q + 1..e])) } else { "*" }
+                break
+            }
+        }
+        out.push("C\t$method\t$path\t")
+    }
+}
+
+// Rules
+
+struct Piece { hole: bool, s: str }
+
+fn pieces_of(find: str) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let names = holes_of(find)
+    let rest = find.clone()
+    for n in names {
+        let i = rest.find("{$n}") ?? continue
+        // Braces of the code itself are no hole.
+        if n.is_empty() || !std.bytes.of_str(n).all({ c => is_word(c) }) { continue }
+        out.push(Piece { hole: false, s: rest[0..i].clone().replace(" ", "") })
+        out.push(Piece { hole: true, s: n.clone() })
+        rest = rest[i + n.len() + 2..rest.len()].clone()
+    }
+    out.push(Piece { hole: false, s: rest.replace(" ", "") })
+    out
+}
+
+fn same_sign(a: u8, b: u8) -> bool { a == b || ((a == '"' || a == '\'' || a == 96) && (b == '"' || b == '\'' || b == 96)) }
+
+/// Where `s` ends if it stands at `i`, whatever the white space and the kind of quotes.
+fn stands(d: [u8], i: u64, s: str) -> Option<u64> {
+    let j = i
+    for c in std.bytes.of_str(s) {
+        j = skip_space(d, j)
+        if j >= d.len() || !same_sign(d[j], c) { return .None }
+        j += 1
+    }
+    .Some(j)
+}
+
+fn rule_at(d: [u8], from: u64, ps: Vec<Piece>, mut got: Vec<(str, str)>) -> Option<u64> {
+    let i = from
+    for k in 0..ps.len() {
+        if !ps[k].hole {
+            i = stands(d, i, ps[k].s)?
+            continue
+        }
+        let s = i
+        let next = if k + 1 < ps.len() { ps[k + 1].s.clone() } else { "" }
+        while i < d.len() && i - s < 400 {
+            if next.is_empty() { if !is_word(d[i]) && d[i] != '/' && d[i] != '-' && d[i] != '{' && d[i] != '}' { break } } else if stands(d, i, next).is_some() { break }
+            // Braces belong together, whatever is within.
+            if d[i] == '{' { i = std.num.min(close_at(.Ts, d, i, '{', '}'), d.len() - 1) }
+            i += 1
+        }
+        if i >= d.len() && !next.is_empty() { return .None }
+        got.push((ps[k].s.clone(), text(d[s..std.num.min(i, d.len())])))
+    }
+    .Some(i)
+}
+
+fn by_rule(path: str, lang: Lang, d: [u8], r: Rule, mut out: Vec<str>) {
+    let ps = pieces_of(r.find)
+    let first = at(std.bytes.of_str(ps[0].s), 0)
+    let own = ""
+    for i in 0..d.len() {
+        if !same_sign(d[i], first) || (is_word(first) && i > 0 && is_word(d[i - 1])) { continue }
+        let got: Vec<(str, str)> = []
+        let e = rule_at(d, i, ps, mut got) ?? continue
+        let to = r.to.clone()
+        let method = r.method.clone()
+        for g in got {
+            to = to.replace("{${g.0}}", g.1.replace(r"${", "{"))
+            method = method.replace("{${g.0}}", g.1)
+        }
+        method = std.text.ascii_upper_str(method)
+        if own.is_empty() && to.contains("[") { for w in cs_words(d) { if w.word.ends_with("Controller") && w.word.len() > 10 {
+            own = dir_word(w.word)
+            break
+        } } }
+        let full = web_path(to, if own.is_empty() { "{}" } else { own.clone() }, "{}")
+        if r.act == .Call {
+            out.push("C\t$method\t$full\t${r.text}")
+            continue
+        }
+        let sign = d[i..std.num.min(if lang == .Cs { head_end(d, e) } else { e }, d.len())]
+        out.push(route_line(method, full, sign, if lang == .Cs { types_in(sign) } else { [] }, "c", r.text))
+    }
+}
+
+/// Tools that write a client from a description of an API leave their name at its head.
+fn made_by_tool(raw: [u8]) -> bool {
+    let head = std.text.ascii_lower_str(text(raw[0..std.num.min(raw.len(), 1500)]))
+    let marks: Vec<str> = ["openapi", "swagger", "nswag", "orval", "kiota", "@hey-api"]
+    let auto: Vec<str> = ["generated", "do not edit", "do not modify", "do not make direct changes"]
+    marks.any({ m => head.contains(m) }) && auto.any({ m => head.contains(m) })
+}
+
+pub fn web_facts(path: str, lang: Lang, d: [u8], raw: [u8], tests: bool, rules: Vec<Rule>) -> Vec<str> {
+    let out: Vec<str> = []
+    if lang == .Ts {
+        js_requests(d, mut out)
+        if made_by_tool(raw) { out.push("G\t${std.text.join(types_in(d), ",")}") }
+    }
+    if lang == .Cs && !tests {
+        cs_classes(d, mut out)
+        cs_calls(d, mut out)
+        if base_name(path) == "Program.cs" || has(d, "WebApplication.Create") || has(d, "Host.Create") { out.push("P") }
+    }
+    for r in rules { if r.act != .Link && in_files(r.files, path) { by_rule(path, lang, d, r, mut out) } }
+    tidy(mut out)
+    out
+}
+
+// What the lines of all files mean together
+
+pub struct Route { pub file: u64, pub method: str, pub path: str, pub parts: Vec<str>, pub print: str, pub names: Vec<str>, pub whole: bool }
+
+/// All routes. `whole`: the file answers, not only what is named there.
+pub fn routes_of(nodes: Vec<Node>) -> Vec<Route> {
+    let out: Vec<Route> = []
+    for i in 0..nodes.len() {
+        for l in nodes[i].facts.web {
+            if !l.starts_with("R\t") { continue }
+            let p = l.split("\t")
+            if p.len() != 7 { continue }
+            out.push(Route { file: i, method: p[1].clone(), path: p[2].clone(), parts: parts_of(p[2]), print: p[3].clone(), names: [n.clone() for n in p[4].split(",") if !n.is_empty()], whole: p[5] == "c" })
+        }
+    }
+    out
+}
+
+const SHAPE: str = "shape of "
+const ROUTE: str = "answer to "
+
+/// A node for what a type looks like, with the types that it is made of.
+fn shape_node(name: str, shapes: Map<str, Vec<(str, str)>>, mut p: Plan) -> Option<u64> {
+    if !shapes.contains(name) { return .None }
+    let known = p.graph.names.len()
+    let first = p.graph.set("$SHAPE$name")
+    if first != known { return .Some(first) }
+    let next: Vec<(str, u64)> = [(name.clone(), first)]
+    while next.len() > 0 {
+        let (n, node) = next.pop() ?? break
+        let held = shapes.get_cloned(n) ?? []
+        p.graph.hash[node] = hash_of(std.bytes.of_str(std.text.join([h.0.clone() for h in held], " ")))
+        for h in held {
+            for m in h.1.split(",") {
+                if !shapes.contains(m) { continue }
+                let count = p.graph.names.len()
+                let to = p.graph.set("$SHAPE$m")
+                p.graph.link(node, to)
+                if to == count { next.push((m.clone(), to)) }
+            }
+        }
+    }
+    .Some(first)
+}
+
+/// Links who asks to what the answer looks like: the route and its types, not the code within. A
+/// test with a stand-in for the back end cannot see more.
+fn contracts(nodes: Vec<Node>, mut p: Plan) {
+    let asks: Map<str, Vec<u64>> = Map.new()
+    let shapes: Map<str, Vec<(str, str)>> = Map.new()
+    let made: Vec<(u64, str)> = []
+    for i in 0..nodes.len() {
+        for l in nodes[i].facts.web {
+            if l.starts_with("C\t") { hold(mut asks, l, i) }
+            if l.starts_with("G\t") { made.push((i, l[2..l.len()].clone())) }
+            if !l.starts_with("S\t") { continue }
+            let s = l.split("\t")
+            let held = shapes.remove(s[1]) ?? []
+            held.push((s[2].clone(), s[3].clone()))
+            shapes.insert(s[1].clone(), move held)
+        }
+    }
+    for m in made { for n in m.1.split(",") { if shape_node(n, shapes, mut p) is .Some(s) { p.graph.link(m.0, s) } } }
+    if asks.is_empty() { return }
+    let routes = routes_of(nodes)
+    for l in asks.keys_view() {
+        let c = l.split("\t")
+        let call = parts_of(c[2])
+        let from = asks.get_cloned(l) ?? []
+        for r in routes {
+            if (r.method != c[1] && r.method != "*" && c[1] != "*") || !may_mean(call, r.parts) { continue }
+            let known = p.graph.names.len()
+            let node = p.graph.set("$ROUTE${r.method} ${r.path} in ${nodes[r.file].path}")
+            if node == known {
+                p.graph.hash[node] = hash_of(std.bytes.of_str(std.text.join([o.print.clone() for o in routes if o.file == r.file && o.path == r.path && o.method == r.method], " ")))
+                if nodes[r.file].lang == .Cs { for n in r.names { if shape_node(n, shapes, mut p) is .Some(s) { p.graph.link(node, s) } } } else {
+                    // Of other languages only the file is known.
+                    let code = p.graph.code_of(r.file)
+                    p.graph.link(node, code)
+                }
+            }
+            let to = node
+            if c.len() > 3 && !c[3].is_empty() {
+                to = p.graph.set("rule: ${c[3]} (${r.method} ${r.path})")
+                p.graph.link(to, node)
+            }
+            for i in from { p.graph.link(i, to) }
+        }
+    }
+}
