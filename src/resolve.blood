@@ -36,6 +36,8 @@ pub struct Unit {
     pub name: str
     /// Which part of a large package it is, such as ` (1 of 2)`.
     pub part: str = ""
+    /// The settings file that a script names for tests such as this, if they are not the first ones.
+    pub settings: str = ""
     pub node: u64
 }
 
@@ -60,6 +62,8 @@ pub struct Graph {
     pub stems: Map<str, Vec<u64>>
     /// The JavaScript files that a tool takes for tests.
     pub js_tests: Set<str>
+    /// Those that Jest runs with other settings than the first.
+    pub js_settings: Map<str, str>
 }
 
 pub struct Plan {
@@ -425,6 +429,32 @@ fn js_home(packages: Vec<JsPackage>, path: str) -> Option<u64> {
 }
 
 /// All files that a tool takes for tests, by the usual names or as the settings of their package say.
+/// Adds the tests that settings of Jest in JSON name, each with the settings it runs with.
+fn jest_tests(nodes: Vec<Node>, man: Map<str, str>, packages: Vec<JsPackage>, mut g: Graph) {
+    for k in packages {
+        let first = true
+        // What the first settings say, if they say anything of places.
+        let firsts: Vec<JestSays> = []
+        for c in k.calls {
+            if c.runner != .Jest { continue }
+            let settings = if c.uses.len() > 0 { c.uses[0].clone() } else { "" }
+            let at_ = if settings.is_empty() { in_dir(k.dir, "package.json") } else { norm("${k.dir}/$settings") ?? continue }
+            let main = first
+            first = false
+            let v = std.json.Value.parse(man.get(at_) ?? "") ?? continue
+            let says = jest_says(if settings.is_empty() || base_name(at_) == "package.json" { (v.get("jest") ?? continue) } else { v.clone() }, dir_name(at_))
+            if main && says.matches.len() + says.regexes.len() > 0 { firsts.push(says.clone()) }
+            for n in nodes {
+                if n.lang != .Ts || !says.has(n.path) || js_config_name(n.path) { continue }
+                // The first settings that name it are its own.
+                if g.js_tests.contains(n.path) && (main || g.js_settings.contains(n.path)) { continue }
+                let known = !g.js_tests.insert(n.path.clone())
+                if !main && (!known || firsts.any({ f => !f.has(n.path) })) { g.js_settings.insert(n.path.clone(), settings.clone()) }
+            }
+        }
+    }
+}
+
 fn js_tests(nodes: Vec<Node>, man: Map<str, str>, packages: Vec<JsPackage>) -> Set<str> {
     let out: Set<str> = Set.new()
     let patterns: Vec<Vec<str>> = []
@@ -668,6 +698,7 @@ fn js(nodes: Vec<Node>, man: Map<str, str>, packages: Vec<JsPackage>, mut p: Pla
         }
         let home = (packages[at_home].dir.clone(), packages[at_home].runner ?? Runner.Node)
         let u = p.unit(home.1, home.0, below(path, home.0), path, .Ts)
+        if p.graph.js_settings.get_cloned(path) is .Some(s) { p.units[p.units.len() - 1].settings = s }
         if home.1 == .Mocha { for f in mocharc(mocha_settings(man, home.0), "require") { if norm("${home.0}/$f") is .Some(t) { let _ = js_link(mut p.graph, u, t) } } }
         p.graph.link(u, i)
         // Stand-ins that Jest takes without being told.
@@ -735,7 +766,7 @@ fn py(nodes: Vec<Node>, mut p: Plan) {
                 if modules.get_view(name) is .Some(held) { for j in held.view_of() { p.graph.link(i, j) } }
             }
         }
-        if test_name(path, .Py) {
+        if test_name(path, .Py) || p.graph.js_tests.contains(path) {
             let home = nearest(dir, homes) ?? ""
             let u = p.unit(.Pytest, home, below(path, home), path, .Py)
             p.graph.link(u, i)
@@ -1671,7 +1702,7 @@ fn Plan.told(mut p: Plan, nodes: Vec<Node>, dirs: Set<str>, rules: Vec<Rule>, i:
 /// Works out who depends on whom. `man` has the text of the manifests by path.
 /// `env` has the variables that are set, by name.
 pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
-    let g = Graph { names: [], hash: [], out: [], index: Map.new(), raw: [n.raw.clone() for n in nodes], home: Vec.filled(nodes.len(), 0), fences: [[]], fence: Map.new(), files: nodes.len(), platforms: [], stems: Map.new(), js_tests: Set.new() }
+    let g = Graph { names: [], hash: [], out: [], index: Map.new(), raw: [n.raw.clone() for n in nodes], home: Vec.filled(nodes.len(), 0), fences: [[]], fence: Map.new(), files: nodes.len(), platforms: [], stems: Map.new(), js_tests: Set.new(), js_settings: Map.new() }
     for i in 0..nodes.len() {
         g.names.push(nodes[i].path.clone())
         g.hash.push(nodes[i].code.clone())
@@ -1683,6 +1714,8 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
     let packages: Vec<JsPackage> = []
     for m in man.keys_view() { if base_name(m) == "package.json" { packages.push(js_package(m, man.get(m) ?? "")) } }
     g.js_tests = js_tests(nodes, man, packages)
+    jest_tests(nodes, man, packages, mut g)
+    py_tests(nodes, man, mut g.js_tests)
     let p = Plan { graph: g, units: [], orphans: [], left: 0, idle: [], wrong: [], apps: Map.new() }
     let rules = parse_rules(man.get(RULES_FILE) ?? "") ?? []
     let inert: Map<str, Vec<u64>> = Map.new()
@@ -1899,7 +1932,7 @@ pub fn is_script(path: str) -> bool {
 /// The manifests that `build` wants the text of.
 pub fn is_manifest(path: str) -> bool {
     let b = base_name(path)
-    b == "package.json" || b.ends_with(".nix") || (is_script(path) && Lang.of(path) == .Data) || path == RULES_FILE || is_browser_config(path) || b.starts_with(".mocharc.") || (b.starts_with("tsconfig") && b.ends_with(".json")) || b == "jsconfig.json" || b.ends_with(".csproj") || b.ends_with(".props") || b.ends_with(".targets") || b == "global.json" || b == "go.mod" || b == "Cargo.toml" || b == "package.blood" || b == "workspace.blood" || b == "lakefile.toml" || b == "lakefile.lean" || (b.ends_with(".cfg") && b != "setup.cfg")
+    b == "package.json" || b.ends_with(".nix") || (is_script(path) && Lang.of(path) == .Data) || path == RULES_FILE || is_browser_config(path) || is_jest_json(path) || ["pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"].any({ x => x == b }) || b.starts_with(".mocharc.") || (b.starts_with("tsconfig") && b.ends_with(".json")) || b == "jsconfig.json" || b.ends_with(".csproj") || b.ends_with(".props") || b.ends_with(".targets") || b == "global.json" || b == "go.mod" || b == "Cargo.toml" || b == "package.blood" || b == "workspace.blood" || b == "lakefile.toml" || b == "lakefile.lean" || (b.ends_with(".cfg") && b != "setup.cfg")
 }
 
 /// Whether a process behind the fence can load the file. Sets of files are open to all.

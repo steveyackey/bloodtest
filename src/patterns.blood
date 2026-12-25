@@ -1,0 +1,180 @@
+namespace bloodtest;
+
+// Which files are tests, where the settings of a tool say so: python_files of pytest, and testRegex
+// and testMatch of Jest.
+
+fn add_new(mut to: Vec<u64>, from: Vec<u64>) { for x in from { if !to.contains(x) { to.push(x) } } }
+
+fn not_known() -> Failed { Failed { why: "a regular expression with something that is not known here" } }
+
+/// Where a regular expression can end that starts at one of the places, up to a `)` or its end.
+fn re_any(p: [u8], mut i: u64, d: [u8], from: Vec<u64>) -> Vec<u64> fails { Failed } {
+    let out: Vec<u64> = []
+    let now = from.clone()
+    while i < p.len() && p[i] != ')' {
+        if p[i] == '|' {
+            add_new(mut out, now)
+            now = from.clone()
+            i += 1
+            continue
+        }
+        let start = i
+        let next = re_one(p, mut i, d, now)?
+        let c = at(p, i)
+        if c == '{' { fail not_known() }
+        if c != '*' && c != '+' && c != '?' {
+            now = move next
+            continue
+        }
+        i += 1
+        // As few as possible or as many: the places are the same.
+        if at(p, i) == '?' { i += 1 }
+        let all: Vec<u64> = if c == '+' { [] } else { now.clone() }
+        if c == '?' { add_new(mut all, next) } else {
+            let fresh = next.clone()
+            loop {
+                let more: Vec<u64> = [x for x in fresh if !all.contains(x)]
+                if more.is_empty() { break }
+                add_new(mut all, more)
+                let j = start
+                fresh = re_one(p, mut j, d, more)?
+            }
+        }
+        now = move all
+    }
+    add_new(mut out, now)
+    out
+}
+
+fn of_class(c: u8, x: u8) -> bool fails { Failed } {
+    if c == 'd' { return x >= '0' && x <= '9' }
+    if c == 'w' { return is_word(x) }
+    if c == 's' { return x == ' ' || x == '\t' }
+    if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { fail not_known() }
+    c == x
+}
+
+/// The same for one part of it: a sign, a class or a group.
+fn re_one(p: [u8], mut i: u64, d: [u8], from: Vec<u64>) -> Vec<u64> fails { Failed } {
+    let c = p[i]
+    i += 1
+    if c == '^' { return [x for x in from if x == 0] }
+    if c == '$' { return [x for x in from if x == d.len()] }
+    if c == '*' || c == '+' || c == '?' || c == '{' { fail not_known() }
+    if c == '(' {
+        if at(p, i) == '?' {
+            if at(p, i + 1) != ':' { fail not_known() }
+            i += 2
+        }
+        let out = re_any(p, mut i, d, from)?
+        if at(p, i) != ')' { fail not_known() }
+        i += 1
+        return out
+    }
+    let start = i
+    let out: Vec<u64> = []
+    if c == '[' {
+        let e = start
+        while e < p.len() && (p[e] != ']' || e == start) { e += if p[e] == '\\' { 2 } else { 1 } }
+        if e >= p.len() { fail not_known() }
+        i = e + 1
+        let not = p[start] == '^'
+        for x in from {
+            if x >= d.len() { continue }
+            let hit = false
+            let k = if not { start + 1 } else { start }
+            while k < e {
+                if p[k] == '\\' {
+                    if of_class(at(p, k + 1), d[x])? { hit = true }
+                    k += 2
+                } else if at(p, k + 1) == '-' && k + 2 < e {
+                    if d[x] >= p[k] && d[x] <= p[k + 2] { hit = true }
+                    k += 3
+                } else {
+                    if p[k] == d[x] { hit = true }
+                    k += 1
+                }
+            }
+            if hit != not { out.push(x + 1) }
+        }
+        return out
+    }
+    if c == '\\' { i += 1 }
+    for x in from {
+        if x >= d.len() { continue }
+        let hit = if c == '.' { true } else if c == '\\' { of_class(at(p, start), d[x])? } else { d[x] == c }
+        if hit { out.push(x + 1) }
+    }
+    out
+}
+
+/// Whether a regular expression of JavaScript finds something in a text. Fails for those that this
+/// small reader does not know.
+pub fn regex_finds(pattern: str, text: str) -> bool fails { Failed } {
+    let p = std.bytes.of_str(pattern)
+    let d = std.bytes.of_str(text)
+    let all: Vec<u64> = []
+    for k in 0..d.len() + 1 { all.push(k) }
+    let i: u64 = 0
+    let ends = re_any(p, mut i, d, all)?
+    if i < p.len() { fail not_known() }
+    ends.len() > 0
+}
+
+/// The values of `python_files` in the settings of pytest, in either way of writing them.
+pub fn python_files(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let on = false
+    let list = false
+    for l in text.lines() {
+        let t = l.split("#")[0].trim().clone()
+        let rest = t.clone()
+        if !on {
+            if !t.starts_with("python_files") { continue }
+            let eq = t.find("=") ?? continue
+            if t[12..eq].trim() != "" { continue }
+            rest = t[eq + 1..t.len()].trim().clone()
+            on = true
+            list = rest.starts_with("[")
+        } else if !list && !t.is_empty() && !l.starts_with(" ") && !l.starts_with("\t") { break }
+        for w in std.text.split_whitespace(rest.replace(",", " ").replace("[", " ").replace("\"", " ").replace("'", " ").replace("]", " ")) { out.push(w.clone()) }
+        if list && rest.contains("]") { break }
+        // One string in TOML ends with its line.
+        if !list && rest.starts_with("\"") { break }
+    }
+    out
+}
+
+/// Python files that pytest takes for tests though their names are not the usual ones.
+fn py_tests(nodes: Vec<Node>, man: Map<str, str>, mut out: Set<str>) {
+    for m in man.keys_view() {
+        if !["pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"].any({ b => b == base_name(m) }) { continue }
+        let given = python_files(man.get(m) ?? "")
+        if given.is_empty() { continue }
+        for n in nodes {
+            if n.lang != .Py || !under(n.path, dir_name(m)) || base_name(n.path) == "conftest.py" { continue }
+            let path = below(n.path, dir_name(m))
+            if given.any({ g => glob_hits(if g.contains("/") { g.clone() } else { "**/$g" }, path) }) { out.insert(n.path.clone()) }
+        }
+    }
+}
+
+/// What settings of Jest say of its tests: where they lie, and patterns of both kinds.
+struct JestSays { root: str, matches: Vec<str>, regexes: Vec<str> }
+
+fn jest_says(v: std.json.Value, dir: str) -> JestSays {
+    let root = dir.clone()
+    if v.get_view("rootDir") is .Some(r) { if r.as_str() is .Some(s) { root = norm("$dir/$s") ?? dir.clone() } }
+    let matches: Vec<str> = if v.get_view("testMatch") is .Some(x) { strings_in(x) } else { [] }
+    let regexes: Vec<str> = if v.get_view("testRegex") is .Some(x) { strings_in(x) } else { [] }
+    JestSays { root, matches, regexes }
+}
+
+fn JestSays.has(s: JestSays, path: str) -> bool {
+    if !under(path, s.root) { return false }
+    let rel = below(path, s.root)
+    s.matches.any({ m => plain_globs(m.replace("<rootDir>/", "")).any({ g => glob_hits(g, rel) }) }) || s.regexes.any({ r => regex_finds(r.replace("<rootDir>", ""), "/$path") ?? false })
+}
+
+/// Whether this can be a file with settings of Jest alone.
+pub fn is_jest_json(path: str) -> bool { base_name(path).starts_with("jest") && path.ends_with(".json") }

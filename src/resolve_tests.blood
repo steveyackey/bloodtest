@@ -440,3 +440,44 @@ test "react native: platforms, aliases of babel, stand-ins and the native half" 
     assert uses(p, "app/__tests__/Home.test.tsx") == "app/__mocks__/storage.js app/__tests__/Home.test.tsx app/babel.config.js app/src/Home.tsx app/src/ui/Button.android.tsx app/src/ui/Button.ios.tsx app/src/util/__mocks__/time.ts app/src/util/time.ts"
     assert !p.graph.out[p.graph.index.get(SHARED_DATA) ?? 0].any { i => p.graph.names[i].contains("/ios/") || p.graph.names[i].contains("/android/") }
 }
+
+test "regular expressions for tests" {
+    for c in [(r".*\.spec\.ts$", "/src/a.spec.ts", true), (r".*\.spec\.ts$", "/src/a.spec.tsx", false), (r"(/__tests__/.*|(\.|/)(test|spec))\.[jt]sx?$", "/a/__tests__/b.js", true), (r"(/__tests__/.*|(\.|/)(test|spec))\.[jt]sx?$", "/a/test.tsx", true), (r"(/__tests__/.*|(\.|/)(test|spec))\.[jt]sx?$", "/a/latest.ts", false), (r".e2e-spec.ts$", "/test/app.e2e-spec.ts", true), (r"^/(?:a|b)+/[^/]+_t\d*\.js$", "/abba/x_t12.js", true), (r"^/(?:a|b)+/[^/]+_t\d*\.js$", "/abba/c/x_t12.js", false)] { assert (regex_finds(c.0, c.1) ?? !c.2) == c.2 }
+    // Not known here, so nothing is found.
+    assert !(regex_finds(r"(?!a)b", "b") ?? false)
+    assert !(regex_finds("(a*)*c", "aaab") ?? true)
+}
+
+test "pytest's own patterns" {
+    assert python_files("[pytest]\npython_files = check_*.py *_spec.py\naddopts = -q\n") == ["check_*.py", "*_spec.py"]
+    assert python_files("[tool:pytest]\npython_files =\n    check_*.py\n    a.py\nx = 1\n") == ["check_*.py", "a.py"]
+    assert python_files("[tool.pytest.ini_options]\npython_files = [\n  \"check_*.py\",\n  'b.py', # why\n]\nx = [\"c.py\"]\n") == ["check_*.py", "b.py"]
+    let p = plan_of([
+        Src { path: "api/pyproject.toml", text: "[tool.pytest.ini_options]\npython_files = [\"check_*.py\"]" },
+        Src { path: "api/t/check_a.py", text: "import a" },
+        Src { path: "api/a.py", text: "" },
+        Src { path: "check_b.py", text: "" },
+    ])
+    assert std.text.join([u.key.clone() for u in p.units], ", ") == "pytest api/t/check_a.py"
+    assert uses(p, "api/t/check_a.py").contains("api/a.py")
+}
+
+test "Jest's settings, as Nest has them" {
+    let files: Vec<Src> = [
+        Src { path: "package.json", text: r#"{"scripts":{"test":"jest","test:e2e":"jest --config ./test/jest-e2e.json"},"jest":{"rootDir":"src","testRegex":".*\\.(check|spec)\\.ts$"}}"# },
+        Src { path: "test/jest-e2e.json", text: r#"{"rootDir":".","testRegex":".e2e-spec.ts$"}"# },
+        Src { path: "test/app.e2e-spec.ts", text: "import '../src/app'" },
+        Src { path: "src/app.ts", text: "export const a = 1" },
+        Src { path: "src/app.spec.ts", text: "import './app'" },
+        Src { path: "src/b.check.ts", text: "" },
+    ]
+    let p = plan_of(files)
+    let found: Vec<str> = ["${u.name} ${u.settings}" for u in p.units]
+    found.sort_unstable()
+    assert std.text.join(found, "|") == "src/app.spec.ts |src/b.check.ts |test/app.e2e-spec.ts ./test/jest-e2e.json"
+    assert batches(p.units, [0, 1, 2]).len() == 2
+    let man: Map<str, str> = Map.new()
+    man.insert("package.json", files[0].text.clone())
+    assert call_with(man, "", .Jest, "./test/jest-e2e.json").flags == ["--config", "./test/jest-e2e.json"]
+    assert call_with(man, "", .Jest, "").flags.is_empty()
+}

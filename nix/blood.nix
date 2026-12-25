@@ -18,6 +18,7 @@
   patchelf,
   removeReferencesTo,
   bubblewrap,
+  gitMinimal,
   coreutils,
   llvmPackages,
   zlib,
@@ -160,6 +161,8 @@ let
            fi ;;
       esac
     done
+    # Blood fetches packages with this one, whose libraries are in the /lib that is not there now.
+    if [ -e /usr/bin/git ]; then binds+=(--ro-bind ${gitMinimal}/bin/git "$(${coreutils}/bin/readlink -f /usr/bin/git)"); fi
     exec ${bubblewrap}/bin/bwrap "${"$"}{binds[@]}" \
       --dev-bind /dev /dev --proc /proc \
       --symlink ${libc}/lib/${loader} ${fhsLoader} \

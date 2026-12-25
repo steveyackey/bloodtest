@@ -7,8 +7,8 @@ namespace bloodtest;
 const LONG_AGO: i64 = 1000000000
 
 /// What a run is given for it: Git takes files whose times were touched for changed, and reads them,
-/// and Go does not run what has passed.
-pub const WATCHED_ENV: [str; 7] = ["env", "GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=core.trustctime", "GIT_CONFIG_VALUE_0=false", "GIT_CONFIG_KEY_1=core.checkStat", "GIT_CONFIG_VALUE_1=minimal", "GOFLAGS=-count=1"]
+/// Go does not run what has passed, and Python loads what it compiled earlier in place of the source.
+pub const WATCHED_ENV: [str; 9] = ["env", "PYTHONDONTWRITEBYTECODE=1", "PYTHONPYCACHEPREFIX=/dev/null/none", "GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=core.trustctime", "GIT_CONFIG_VALUE_0=false", "GIT_CONFIG_KEY_1=core.checkStat", "GIT_CONFIG_VALUE_1=minimal", "GOFLAGS=-count=1"]
 
 fn put_back(path: str) needs { std.os.Libc } {
     let old = std.os.Timespec { sec: LONG_AGO, nsec: 0 }
@@ -103,6 +103,11 @@ pub fn compared(g: Graph, node: u64, seen: Set<str>, skip: str) -> Compared {
     let gaps = [f.clone() for f in all if !code.contains(f) && !texts.contains(f)]
     // Code that it loads is known without a guess.
     let read: Vec<str> = [f.clone() for f in all if !code.contains(f) || Lang.of(f) == .Data || Lang.of(f) == .Inert]
+    // First its own files. Only when those guess nothing, others that it did read: of what it never
+    // opened this run says nothing.
+    let own: Vec<str> = [file_of(g.names[b]) for b in g.out[node]]
+    let near: Vec<str> = [f.clone() for f in guessing if own.contains(f)]
+    guessing = if near.is_empty() { [f.clone() for f in guessing if seen.contains(f)] } else { move near }
     guessing.sort_unstable()
     let rules = ["reads  $f  -> ${as_places(read)}" for f in guessing]
     let known = code.len()

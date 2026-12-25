@@ -283,6 +283,14 @@ pub fn call_for(man: Map<str, str>, dir: str, runner: Runner) -> Call {
     none
 }
 
+/// The same for tests that a script has other settings for.
+pub fn call_with(man: Map<str, str>, dir: str, runner: Runner, settings: str) -> Call {
+    if settings.is_empty() { return call_for(man, dir, runner) }
+    let v = std.json.Value.parse(man.get(in_dir(dir, "package.json")) ?? "") ?? return call_for(man, dir, runner)
+    for c in package_calls(v) { if c.runner == runner && c.uses.contains(settings) { return c.clone() } }
+    call_for(man, dir, runner)
+}
+
 /// The strings of a value, or of all the values in it.
 fn strings_in(v: std.json.Value) -> Vec<str> {
     if v.as_str() is .Some(s) { return [s.clone()] }

@@ -34,7 +34,7 @@ pub struct How { pub root: str, pub man: Map<str, str>, pub seconds: u64, pub fr
 fn read_or_nothing(path: str) -> str needs { std.sys.Fs } { std.text.from_utf8_lossy(std.sys.Fs.read(path) ?? []) }
 
 /// The units of one call to a tool, as places in `Plan.units`. `same`: programs that need not run.
-pub struct Batch { pub runner: Runner, pub dir: str, pub units: Vec<u64>, pub whole: bool, pub record: bool = false, pub same: Vec<str> = [] }
+pub struct Batch { pub runner: Runner, pub dir: str, pub units: Vec<u64>, pub whole: bool, pub record: bool = false, pub same: Vec<str> = [], pub settings: str = "" }
 
 /// More names than this in one call come near what a command line can hold.
 const MOST: u64 = 300
@@ -66,8 +66,8 @@ pub fn batches(units: Vec<Unit>, chosen: Vec<u64>) -> Vec<Batch> {
         // These tell how it went by their exit status alone; packages of Blood run side by side.
         let alone = u.runner == .Blood || u.runner == .Tlc || u.runner == .Tlapm || (u.runner == .Lake && !u.target.starts_with("+"))
         let n = out.len()
-        let joins = n > 0 && !alone && fits(units, chosen, out[n - 1], u) && out[n - 1].runner == u.runner && out[n - 1].dir == u.dir && out[n - 1].units.len() < MOST
-        if joins { out[n - 1].units.push(i) } else { out.push(Batch { runner: u.runner, dir: u.dir.clone(), units: [i], whole: false }) }
+        let joins = n > 0 && !alone && fits(units, chosen, out[n - 1], u) && out[n - 1].runner == u.runner && out[n - 1].dir == u.dir && out[n - 1].settings == u.settings && out[n - 1].units.len() < MOST
+        if joins { out[n - 1].units.push(i) } else { out.push(Batch { runner: u.runner, dir: u.dir.clone(), units: [i], whole: false, settings: u.settings.clone() }) }
     }
     for b in mut out {
         let all: u64 = 0
@@ -169,7 +169,7 @@ fn as_script(call: Call, move tool: Vec<str>) -> Vec<str> {
 /// What to run, without the shell.
 pub fn command_line(root: str, units: Vec<Unit>, b: Batch, report: str, man: Map<str, str>) -> Vec<str> needs { std.sys.Fs } {
     let targets = [units[i].target.clone() for i in b.units]
-    let call = call_for(man, b.dir, b.runner)
+    let call = call_with(man, b.dir, b.runner, b.settings)
     let cmd: Vec<str> = []
     match b.runner {
         .Vitest => {

@@ -970,7 +970,7 @@ fn reads(place: Place, ask: Ask) -> u8 needs { Kernel, std.os.Libc, std.sys.Env,
         let bad: u64 = 0
         for c in chosen {
             let u = units[c.unit].clone()
-            let b = Batch { runner: u.runner, dir: u.dir.clone(), units: [c.unit], whole: false }
+            let b = Batch { runner: u.runner, dir: u.dir.clone(), units: [c.unit], whole: false, settings: u.settings.clone() }
             // Compilers read what the tests do not, so it is built before.
             let twice = u.runner == .Cargo || u.runner == .Dotnet || u.runner == .Go
             let went = Verdict { passed: [], failed: [] }
@@ -997,7 +997,7 @@ fn reads(place: Place, ask: Ask) -> u8 needs { Kernel, std.os.Libc, std.sys.Env,
         }
         if rules.len() > 0 {
             say("")
-            say("These lines in $RULES_FILE would take the place of guesses. They say what was read just now: look whether that can ever be more, as a rule that says too little hides failures.")
+            say("These lines in $RULES_FILE would take the place of guesses. They say what was read just now: look whether that can ever be more, as a rule that says too little hides failures. With them in place, a second run may find more.")
             say("")
             for k in rules.keys_view() {
                 let to = [t.clone() for t in (rules.get_cloned(k) ?? Set.new()).items_view()]

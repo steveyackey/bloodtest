@@ -119,6 +119,13 @@ Without a `data` rule, a file of unknown kind concerns all tests. With one, it c
 
 These replace a guess, unlike the other rules, so **a wrong one hides a failure**. A comment that names what is not there ends the run with 2, `list` shows the comment or rule where it decided, and `run --all` on main finds what was missed.
 
+What a test really reads can be measured:
+
+    bloodtest reads                 # all tests, one by one, so this takes a while
+    bloodtest reads scripts tests/looks.rs
+
+It runs each test alone and looks which files of the repository were read meanwhile, by the test or by anything it started. A file that the graph does not link to the test is named, and the exit status is then 1: this is a test that picking could miss, and a `link` rule mends it. Where the graph had only a wide guess, a narrower `reads` rule is printed. Look at such a rule before you take it: it says what was read this time, on this machine. A guess can also come from a file further on, so a second run may print more. It needs a file system that keeps the times of reading (not one mounted with `noatime`).
+
 ### Front end and back end
 
 A change to the API's code runs the API's tests. The front end's tests run when the client they import changes, and when the answer to a request in the code they use changes its looks: `api.get('/todos/' + id)` is matched to the action behind `GET /todos/{id}`, and its attributes, its parameters and the types it names count, with the types within those. What the action does inside does not, as a test with a mock cannot see it. Routes are read from controllers, `MapGet` and its like with their groups, and FastEndpoints; for other languages by a `route` rule.
@@ -199,7 +206,7 @@ The first row says little, as nearly everything was picked, and the second rests
 
 - Databases, the network, and versions of tools other than those named above. Use `run --all` after changing those.
 - C# is matched by name, without Roslyn: equal names in different namespaces of the same projects count as one, which runs too much. Dependency injection that is only wired up in a file no test reaches is missed, unless an interface or base class connects the two.
-- Python tests are found by the usual names (`test_*.py`); other patterns in pytest's settings are not read. `testRegex` of Jest is not read either.
+- Tests with unusual names are found through `python_files` of pytest and through `testMatch` and `testRegex` of Jest, in JSON or in `testMatch` of `jest.config.*`. A `testRegex` in a JavaScript file, or one with lookaheads or `{n}`, is not read.
 - Tests of Cypress and Detox are not run; their number is said.
 - TUnit runs a whole project. tlapm is written but has not been tried.
 
