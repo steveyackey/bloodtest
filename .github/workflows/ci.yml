@@ -33,8 +33,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
-      - run: nix build .#bloodtest
-      - run: echo "BLOODTEST=$PWD/result/bin/bloodtest" >> "$GITHUB_ENV"
+      # Not here: Blood does not load a package with a link in it.
+      - run: nix build .#bloodtest -o "$RUNNER_TEMP/built"
+      - run: echo "BLOODTEST=$RUNNER_TEMP/built/bin/bloodtest" >> "$GITHUB_ENV"
       # What the tests of bloodtest itself need.
       - run: nix develop -c blood pkg fetch
       # Everything runs, and what would have been missed by picking is named.
