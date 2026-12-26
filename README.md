@@ -101,9 +101,11 @@ Tests of the kind `e2e` take long, so `bloodtest` and `watch` only list the ones
 
 Those of .NET and Python depend on what they name, as other tests do. One of `@playwright/test` imports nothing of the application. What it depends on comes from `webServer` in `playwright.config`: `dotnet run`, `go run`, `cargo run`, Python servers, Vite, Next, Node and their like, also by way of scripts in `package.json`. For C#, that is the project and all it refers to. For Rust and Python it is all of the language.
 
-It depends on **all code** if the settings do not tell: no `webServer`, `docker compose`, a command that is put together, or only a front end beside code that could be its back end. A comment in `playwright.config` settles it, with paths from there:
+It depends on **all code** if the settings do not tell: no `webServer`, `docker compose`, a command of which code puts together what it starts, or only a front end beside code that could be its back end. A comment in `playwright.config` settles it, with paths from there:
 
     // bloodtest: uses ../api ../shared
+
+A template such as `` `dotnet run --project ../api -- --port ${port}` `` does tell: a value for a port or the like, and what stands behind `--`, do not matter.
 
 All tests of one application are affected together, unless `--pick` is given: then the requests that each makes are written down, and later only those run whose requests lead to a change. It is for ASP.NET so far, and [what it relies on](docs/picking-browser-tests.md) is worth reading first.
 

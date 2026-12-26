@@ -170,19 +170,19 @@ fn hole_end(lang: Lang, d: [u8], from: u64) -> Option<u64> {
     let open: u64 = 0
     while i < d.len() {
         let b = d[i]
-        if b == '"' || b == '\'' {
+        if b == '"' || b == '\'' || (lang == .Ts && b == 96) {
             i = string_end(lang, d, i)?
             continue
         }
         // A comment in a hole is rare enough not to be certain of.
         if lang == .Py && b == '#' { return .None }
-        if lang == .Cs && b == '/' && (at(d, i + 1) == '/' || at(d, i + 1) == '*') { return .None }
+        if lang != .Py && b == '/' && (at(d, i + 1) == '/' || at(d, i + 1) == '*') { return .None }
         if b == '(' || b == '[' || b == '{' { open += 1 }
         if b == ')' || b == ']' || b == '}' {
             if open == 0 { return if b == '}' { .Some(i + 1) } else { .None } }
             open -= 1
         }
-        if b == ':' && open == 0 { return format_end(lang, d, i + 1) }
+        if b == ':' && open == 0 && lang != .Ts { return format_end(lang, d, i + 1) }
         i += 1
     }
     .None

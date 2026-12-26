@@ -92,6 +92,18 @@ test "a browser test depends on all code when its settings do not tell" {
     assert behind_it(shop("// bloodtest: uses ../gone\nexport default { testDir: './e2e', webServer: { command: 'npm run dev' } }", [])) == all
 }
 
+test "a command with a part that only its run tells" {
+    for c in [r"dotnet run --project ../api/Api -- --port ${port}", r"PORT=${port} dotnet run --project ../api/Api", r"dotnet run --urls http://localhost:${port + 1} --project ../api/Api", r"dotnet run --project ../api/Api --port=${a ? '}' : 'b'}"] {
+        assert behind_it(shop("export default { testDir: './e2e', webServer: { command: `$c`, url: 'x' } }", [])) == "api/Api/TodosController.cs api/Core/TodoRepository.cs $OWN"
+    }
+    for c in [r"dotnet run --project ../${name}", r"dotnet run ${args}", r"${tool} run --project ../api/Api", r"cd ${dir} && dotnet run", r"npm run ${name}"] {
+        let p = shop("export default { testDir: './e2e', webServer: { command: `$c`, url: 'x' } }", [])
+        assert behind_it(p).contains("mail/Send.cs")
+        assert !p.graph.names.any({ n => n.contains("no webServer") })
+    }
+    assert shop("export default { testDir: './e2e', webServer: { command: 'x ' + y } }", []).graph.names.any({ n => n.contains("put together") })
+}
+
 test "playwright's report" {
     let r = browser_results("{\"config\":{\"rootDir\":\"/r/web/e2e\"},\"suites\":[{\"file\":\"a.spec.ts\",\"specs\":[{\"ok\":true}],\"suites\":[{\"specs\":[{\"ok\":false}]}]},{\"file\":\"b.spec.ts\",\"specs\":[{\"ok\":true}]}],\"errors\":[]}")
     assert r == [("/r/web/e2e/a.spec.ts", false), ("/r/web/e2e/b.spec.ts", true)]

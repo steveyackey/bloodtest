@@ -43,6 +43,51 @@ fn plain_value(d: [u8], to: u64) -> Option<str> {
     .Some(s)
 }
 
+/// What stands in a command for a part that only running the settings tells.
+const HOLE: str = "<?>"
+const PUT_TOGETHER: str = "its command is put together; a comment there such as // bloodtest: uses ../api can say what it starts"
+
+/// Like `plain_value`, but a template can have holes.
+fn command_value(d: [u8], to: u64) -> Option<str> {
+    if plain_value(d, to) is .Some(s) { return .Some(s) }
+    let i = skip_space(d, to)
+    if at(d, i) != ':' { return .None }
+    i = skip_space(d, i + 1)
+    if at(d, i) != 96 { return .None }
+    let e = template_end(d, i) ?? return .None
+    let after = at(d, skip_space(d, e))
+    if after != ',' && after != '}' && after != ']' { return .None }
+    let out = std.bytes.Bytes.new()
+    i += 1
+    while i < e - 1 {
+        if d[i] == '\\' { return .None }
+        if d[i] == '$' && at(d, i + 1) == '{' {
+            i = hole_end(.Ts, d, i + 2) ?? return .None
+            out.push_str(HOLE)
+            continue
+        }
+        out.push_byte(d[i])
+        i += 1
+    }
+    .Some(std.text.from_utf8_lossy(out.view_of()))
+}
+
+/// Whether the holes in a command can only be values that do not say what is started: of a variable,
+/// of an option such as `--port`, or behind `--`, which is for the program itself.
+fn harmless(words: Vec<str>) -> bool {
+    for i in 0..words.len() {
+        if words[i] == "--" { return true }
+        if !words[i].contains(HOLE) { continue }
+        let name = words[i].split("=")[0].clone()
+        if sets_variable(words[i]) && !name.contains(HOLE) { continue }
+        if !name.starts_with("-") && i > 0 { name = words[i - 1].clone() }
+        let low = std.text.ascii_lower_str(name)
+        if name.starts_with("-") && !name.contains(HOLE) && (low == "-p" || ["port", "host", "url", "env", "log", "mode", "profile", "timeout"].any({ w => low.contains(w) })) { continue }
+        return false
+    }
+    true
+}
+
 /// The braces around `from`.
 fn braces_around(d: [u8], from: u64) -> (u64, u64) {
     let a = from
@@ -108,7 +153,7 @@ pub fn browser_config(path: str, raw: str) -> Browser {
             }
         }
         if t.word == "command" {
-            let line = plain_value(d, t.to) ?? {
+            let line = command_value(d, t.to) ?? {
                 b.clear = false
                 continue
             }
@@ -198,7 +243,7 @@ pub fn starts(line: str, dir: str, man: Map<str, str>, deep: u64, mut s: Started
         let now = std.mem.take(mut words)
         if now.is_empty() { continue }
         if now[0] == "cd" {
-            if now.len() == 2 { if norm("$here/${now[1]}") is .Some(to) {
+            if now.len() == 2 && !now[1].contains(HOLE) { if norm("$here/${now[1]}") is .Some(to) {
                 here = to.clone()
                 continue
             } }
@@ -231,6 +276,10 @@ fn starts_one(words: Vec<str>, here: str, man: Map<str, str>, deep: u64, mut s: 
     if quiet.contains(tool) { return }
     let runners: Vec<str> = ["npm", "pnpm", "yarn", "bun"]
     if runners.contains(tool) {
+        if !harmless(words) {
+            s.lose(PUT_TOGETHER)
+            return
+        }
         starts_script(tool, rest, here, man, deep, mut s)
         return
     }
@@ -240,6 +289,10 @@ fn starts_one(words: Vec<str>, here: str, man: Map<str, str>, deep: u64, mut s: 
             if rest[k].starts_with("-") || (k > 0 && valued.contains(rest[k - 1])) { continue }
             starts(if rest[k].starts_with("npm:") { "npm run ${rest[k][4..rest[k].len()]}" } else { rest[k].clone() }, here, man, deep + 1, mut s)
         }
+        return
+    }
+    if !harmless(words) {
+        s.lose(PUT_TOGETHER)
         return
     }
     if tool == "dotnet" {
@@ -377,8 +430,8 @@ fn behind(nodes: Vec<Node>, man: Map<str, str>, packages: Vec<JsPackage>, b: Bro
     let config = in_dir(b.dir, b.file)
     let s = Started.new()
     for c in b.servers { starts(c.0, c.1, man, 0, mut s) }
+    if !b.clear { s.lose(PUT_TOGETHER) }
     if b.servers.is_empty() { s.lose("no webServer") }
-    if !b.clear { s.lose("a command that is put together") }
     let projects = cs_projects(man)
     let dirs: Vec<str> = []
     let next = s.dotnet.clone()
