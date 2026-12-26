@@ -1,3 +1,15 @@
+## 0.4.5 (2026-12-26)
+
+### Fixed
+
+- WebApplicationFactory of any type of an app reaches the start of that app
+- An extension method declares its own name, also with an attribute before this
+- A delegate declares its own name and not what it gives back
+- A private C# type is not taken for one of the same name elsewhere
+- Code of an app does not depend on stand-ins among the tests
+- A Startup of Xunit.DependencyInjection counts for all tests, and tests in a file class are known
+- Tests reach an app by a factory of another project, and extension methods that are called unnamed
+
 ## 0.4.4 (2026-12-26)
 
 ### Fixed
