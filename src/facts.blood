@@ -798,6 +798,8 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
             here = true
             more = true
         }
+        // It starts the app that the type is part of, which need not be named Program.
+        if w == "WebApplicationFactory" { f.refs.push("Program") }
         if w == "extension" && at(d, skip_space(d, words[i].to)) == '(' { extends_all = true }
         if w == "global" && i + 1 < words.len() && words[i + 1].word == "using" { f.ambient = true }
         if before == '[' && (w == "assembly" || w == "module") && at(d, skip_space(d, words[i].to)) == ':' {

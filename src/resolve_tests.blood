@@ -650,3 +650,19 @@ test "c#: types of another project are found there, and in its own when that is 
         assert used.contains("L/New.cs") && used.contains("T/Fake.cs")
     }
 }
+
+test "c#: a test of the whole app reaches it by any type of it" {
+    let proj = "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../S/S.csproj\" /></Project>"
+    let p = plan_of([
+        Src { path: "S/S.csproj", text: "<Project></Project>" },
+        Src { path: "S/Marker.cs", text: "public class Marker { }" },
+        Src { path: "S/Routes.cs", text: "static class Routes { public static void MapHello(this WebApplication app) { } }" },
+        Src { path: "S/Program.cs", text: "var app = WebApplication.CreateBuilder(args).Build(); app.MapHello();" },
+        Src { path: "O/O.csproj", text: "<Project></Project>" },
+        Src { path: "O/Program.cs", text: "var app = WebApplication.CreateBuilder(args).Build();" },
+        Src { path: "T/T.csproj", text: proj },
+        Src { path: "T/ATests.cs", text: "public class ATests { [Test] public void A() { new WebApplicationFactory<Marker>(); } }" },
+    ])
+    let used = uses(p, "T/ATests.cs")
+    assert used.contains("S/Program.cs") && used.contains("S/Routes.cs") && !used.contains("O/Program.cs")
+}
