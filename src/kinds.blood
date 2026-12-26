@@ -36,24 +36,76 @@ fn starts_something(n: Node) -> bool {
     }
 }
 
-/// The kinds of each unit: a package of Go can have tests of both kinds, and is run for either. An integration test says so in its path, is one of Cargo's in `tests/`,
-/// or uses what starts a server or a container, itself or by way of its helpers.
+/// What Testcontainers has a module for.
+fn container_name(r: str) -> bool {
+    let what = if r.ends_with("Container") { r[0..r.len() - 9].clone() } else if r.ends_with("Builder") { r[0..r.len() - 7].clone() } else { return false }
+    ["PostgreSql", "MsSql", "SqlEdge", "MySql", "MariaDb", "MongoDb", "Redis", "RabbitMq", "Kafka", "Elasticsearch", "Azurite", "LocalStack", "Keycloak", "Minio", "Nats", "Oracle", "CosmosDb", "EventHubs", "ServiceBus", "ClickHouse", "Neo4j", "Cassandra", "Couchbase", "DynamoDb", "K3s", "Pulsar", "Redpanda", "Testcontainers"].any { m => m == what }
+}
+
+/// Whether a file of a project of C# that has Testcontainers for all its files uses them.
+fn uses_containers(n: Node) -> bool { n.facts.refs.any { r => r == "ContainerBuilder" || r == "IContainer" || container_name(r) } }
+
+/// Whether a file drives a browser by itself. `given`: its project has the names for all its files.
+fn drives_browser(n: Node, given: bool) -> bool {
+    if n.lang == .Py { return n.facts.refs.any { r => r == "!browser" || r == "playwright" || r.starts_with("playwright.") || r == "selenium" || r.starts_with("selenium.") } }
+    if n.lang != .Cs { return false }
+    if n.facts.refs.contains("!browser") { return true }
+    given && (n.facts.bases.any { b => b == "PageTest" || b == "ContextTest" || b == "BrowserTest" || b == "PlaywrightTest" } || n.facts.refs.any { r => r == "IPage" || r == "IPlaywright" || r == "IWebDriver" || r == "ChromeDriver" || r == "FirefoxDriver" || r == "EdgeDriver" || r == "RemoteWebDriver" })
+}
+
+/// The files that drive a browser, and those that do so by way of a helper among the tests. What an
+/// application does with a browser, such as writing a PDF, makes no browser test.
+fn browser_files(nodes: Vec<Node>, p: Plan, back: Vec<Vec<u64>>, given: Set<u64>) -> Set<u64> {
+    let g = p.graph
+    let out: Set<u64> = Set.new()
+    let next: Vec<u64> = [i for i in 0..nodes.len() if drives_browser(nodes[i], g.home[i] != 0 && given.contains(g.home[i]))]
+    while next.len() > 0 {
+        let i = next.pop() ?? break
+        if !out.insert(i) { continue }
+        // Pytest gives what is in conftest.py to all tests below it, whether they use it or not.
+        if nodes[i].lang == .Py && (base_name(nodes[i].path) == "conftest.py" || !(has_part(nodes[i].path, "tests") || has_part(nodes[i].path, "test") || has_part(nodes[i].path, "e2e"))) { continue }
+        for b in back[i] { if b < g.files && nodes[b].lang == nodes[i].lang && (nodes[i].lang == .Py || (g.home[i] != 0 && g.home[b] == g.home[i])) { next.push(b) } }
+    }
+    out
+}
+
+/// What reaches one of `from`, as far as a process behind the fence can load it.
+fn heavy_behind(g: Graph, back: Vec<Vec<u64>>, own: Set<u64>, from: Vec<u64>, fence: u64) -> Vec<bool> {
+    let heavy: Vec<bool> = Vec.filled(g.names.len(), false)
+    let next = from.clone()
+    while next.len() > 0 {
+        let i = next.pop() ?? break
+        if heavy[i] || !g.open_to(fence, i) { continue }
+        heavy[i] = true
+        for b in back[i] { if b < g.files || g.names[b].starts_with("go package ") || g.names[b].starts_with("go test ") || own.contains(b) { next.push(b) } }
+    }
+    heavy
+}
+
+/// The kinds of each unit: a package of Go can have tests of both kinds, and is run for either. An
+/// integration test says so in its path, is one of Cargo's in `tests/`, or uses what starts a server
+/// or a container, itself or by way of its helpers.
 pub fn kinds_of(nodes: Vec<Node>, p: Plan) -> Vec<Vec<Kind>> {
     let g = p.graph
-    let heavy: Vec<bool> = Vec.filled(g.names.len(), false)
-    let next: Vec<u64> = [i for i in 0..nodes.len() if starts_something(nodes[i])]
-    if next.len() > 0 {
-        let back = g.backwards()
-        while next.len() > 0 {
-            let i = next.pop() ?? break
-            if heavy[i] { continue }
-            heavy[i] = true
-            for b in back[i] { if b < g.files || g.names[b].starts_with("go package ") || g.names[b].starts_with("go test ") || g.names[b].starts_with("dotnet test ") || g.names[b].starts_with("pytest ") || p.units.any({ u => u.node == b }) { next.push(b) } }
-        }
+    // Projects with names for all their files, by a `global using` or their packages.
+    let boxed = p.boxed.clone()
+    let browsed = p.browsed.clone()
+    for i in 0..nodes.len() {
+        if nodes[i].lang != .Cs || g.home[i] == 0 { continue }
+        if nodes[i].facts.refs.contains("!containers") { boxed.insert(g.home[i]) }
+        if nodes[i].facts.refs.contains("!browsers") { browsed.insert(g.home[i]) }
     }
+    let from: Vec<u64> = [i for i in 0..nodes.len() if starts_something(nodes[i]) || (nodes[i].lang == .Cs && g.home[i] != 0 && boxed.contains(g.home[i]) && uses_containers(nodes[i]))]
+    // Most repositories have neither, and then there is nothing to walk.
+    let some = !from.is_empty() || nodes.any { n => drives_browser(n, true) }
+    let back: Vec<Vec<u64>> = if some { g.backwards() } else { Vec.filled(g.names.len(), []) }
+    let own: Set<u64> = Set.new()
+    for u in p.units { own.insert(u.node) }
+    let browser = browser_files(nodes, p, back, browsed)
+    let heavy: Map<u64, Vec<bool>> = Map.new()
     let out: Vec<Vec<Kind>> = []
     for u in p.units {
-        if u.runner == .Playwright {
+        if u.runner == .Playwright || ((u.runner == .Dotnet || u.runner == .Pytest) && g.out[u.node].any { i => i < g.files && g.names[i] == u.name && browser.contains(i) }) {
             out.push([Kind.E2e])
             continue
         }
@@ -61,12 +113,16 @@ pub fn kinds_of(nodes: Vec<Node>, p: Plan) -> Vec<Vec<Kind>> {
             out.push([Kind.Proof])
             continue
         }
-        if !(heavy[u.node] || std.text.ascii_lower_str(u.name).contains("integration") || (u.runner == .Cargo && u.target.contains("|test|"))) {
+        // Tests of C# reach only what their own project refers to.
+        let fence = g.fence.get(u.node) ?? 0
+        if !heavy.contains(fence) { heavy.insert(fence, heavy_behind(g, back, own, from, fence)) }
+        let near = if heavy.get_view(fence) is .Some(h) { h[u.node] } else { false }
+        if !(near || std.text.ascii_lower_str(u.name).contains("integration") || (u.runner == .Cargo && u.target.contains("|test|"))) {
             out.push([Kind.Unit])
             continue
         }
-        let mixed = u.runner == .Go && g.out[u.node].any { i => i < g.files && test_name(g.names[i], .Go) && !heavy[i] }
-        out.push(if mixed { [Kind.Integration, Kind.Unit] } else { [Kind.Integration] })
+        let light = if heavy.get_view(fence) is .Some(h) { g.out[u.node].any { i => i < g.files && test_name(g.names[i], .Go) && !h[i] } } else { false }
+        out.push(if u.runner == .Go && light { [Kind.Integration, Kind.Unit] } else { [Kind.Integration] })
     }
     out
 }
