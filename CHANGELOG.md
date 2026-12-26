@@ -1,3 +1,9 @@
+## 0.4.2 (2026-12-26)
+
+### Fixed
+
+- A webServer command of Playwright with a port put into it is read
+
 ## 0.4.1 (2026-12-26)
 
 ### Fixed
