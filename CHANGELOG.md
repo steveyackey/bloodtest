@@ -1,3 +1,15 @@
+## 0.4.3 (2026-12-26)
+
+### Fixed
+
+- A C# test marked [global::NUnit.Framework.Test] is found
+- A C# call with this as its first argument declares no extension method
+- Asking a C# assembly for its name or place is no reflection
+- Words of a text such as "class fitted, " declare no C# class
+- The name of a C# project loads nothing unless something is started or built
+- A folder that a C# test lists is followed from the root or a temporary folder
+- C# files are linked only where their projects can refer to each other
+
 ## 0.4.2 (2026-12-26)
 
 ### Fixed
