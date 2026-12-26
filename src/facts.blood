@@ -797,6 +797,20 @@ fn cs_using(said: str, global: bool, mut refs: Vec<str>) {
     if name.starts_with("Microsoft.Playwright") || name.starts_with("OpenQA.Selenium") { refs.push(if global { "!browsers" } else { "!browser" }) }
 }
 
+/// Whether the type that is declared at a word is one that only its own file can name: `private` in
+/// another type, or `file`. The parts of a `partial` type share theirs.
+fn cs_private(d: [u8], words: Vec<Tok>, at: u64) -> bool {
+    let with: Vec<str> = ["sealed", "static", "abstract", "readonly", "ref", "unsafe", "new", "record", "public", "internal", "protected", "private", "file"]
+    let own = false
+    let i = at
+    while i > 0 && with.contains(words[i - 1].word) && std.bytes.trim_ascii(d[words[i - 1].to..words[i].from]).is_empty() {
+        i -= 1
+        if words[i].word == "protected" || words[i].word == "public" || words[i].word == "internal" { return false }
+        if words[i].word == "private" || words[i].word == "file" { own = true }
+    }
+    own
+}
+
 /// Whether what stands behind a name can go on a declaration. In a text such as "the class fitted, so"
 /// it does not.
 fn cs_declares(d: [u8], to: u64) -> bool {
@@ -836,6 +850,7 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
     let past: u64 = 0
     let bound: u64 = 0
     let marks = cs_attributes(d)
+    let parted = words.any({ t => t.word == "partial" })
     for i in 0..words.len() {
         if words[i].from < past { continue }
         let w = words[i].word.clone()
@@ -896,7 +911,7 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
             if words[j].word != "where" && std.bytes.trim_ascii(gap).len() <= 6 && !has(gap, ",") && !has(gap, "{") && !has(gap, ")") && !has(gap, ">") && cs_declares(d, words[j].to) {
                 let name = words[j].word.clone()
                 if !upper(at(std.bytes.of_str(name), 0)) { f.ambient = true }
-                f.defs.push(name)
+                if parted || !cs_private(d, words, i) { f.defs.push(name) }
                 cs_bases(d, words[j].to, mut f.bases)
             }
         }

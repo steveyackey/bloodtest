@@ -218,3 +218,14 @@ test "c#: a delegate declares its own name and not what it gives back" {
     for s in ["void Find(int a)", "Task<Run?> Find(int a)", "Run Find<T>(T a)", "Task<List<Run>> Find<in T, out U>(T a)", "ref readonly Run Find()"] { assert facts("a.cs", "class A { delegate $s; }").defs == ["A", "Find"] }
     for s in ["delegate { Go(); }", "delegate (int a) { Go(); }"] { assert facts("a.cs", "class A { object o = $s; }").defs == ["A"] }
 }
+
+test "c#: a type that is private to a file is not declared for others" {
+    for s in ["private enum Kind { One }", "private sealed class Kind : IStore { }", "private sealed record Kind(int X);", "private readonly record struct Kind(int X);"] {
+        let f = facts("a.cs", "class A { $s }")
+        assert f.defs == ["A"]
+        assert facts("a.cs", "partial class A { $s }").defs == ["A", "Kind"]
+    }
+    assert facts("a.cs", "file class Kind { }").defs.is_empty()
+    assert facts("a.cs", "class A { private sealed class Kind : IStore { } }").bases == ["IStore"]
+    for s in ["private protected class Kind { }", "public class Kind { }", "class Kind { }", "private int n; enum Kind { One }"] { assert facts("a.cs", "class A { $s }").defs == ["A", "Kind"] }
+}
