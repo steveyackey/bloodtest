@@ -650,6 +650,14 @@ fn cs_reflects(d: [u8], w: Tok, last: str) -> bool {
     ["FromAssembl", "InAssembl", "AssemblyContaining", "CallingAssembly", "AssembliesFrom"].any { k => w.word.contains(k) }
 }
 
+/// Whether a type follows `this`, as where an extension method is declared; a call has `F(this, ..)`.
+fn cs_extends(d: [u8], from: u64) -> bool {
+    let i = skip_space(d, from)
+    if ["is", "as", "switch", "with"].any({ k => word_at(d, i, k) }) { return false }
+    // Of a tuple, `this (int, int) x`, the space can be gone by now.
+    is_word(at(d, i)) || at(d, i) == '(' || at(d, i) == '@'
+}
+
 /// What a `using` says of a test: a mark, with an `s` when it is for the whole project.
 fn cs_using(said: str, global: bool, mut refs: Vec<str>) {
     let name = said.replace("global::", "")
@@ -750,7 +758,7 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
             if k < words.len() && at(d, skip_space(d, words[i].to)) != '(' { for m in i + 1..k + 1 { f.defs.push(words[m].word.clone()) } }
         }
         // An extension method is called by its own name, not its class's.
-        if w == "this" && before == '(' && i > 0 {
+        if w == "this" && before == '(' && i > 0 && cs_extends(d, words[i].to) {
             for k in 1..5 { if i >= k { f.defs.push(words[i - k].word.clone()) } }
         }
     }
