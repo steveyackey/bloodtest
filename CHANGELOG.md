@@ -1,3 +1,14 @@
+## 0.4.1 (2026-12-26)
+
+### Fixed
+
+- Strings within the holes of a string of C# 11 and Python 3.12
+- Include and exclude of Vitest decide which files are tests
+- A .cfg of TLA+ finds the model that defines its names
+- C# attributes in every form, and fewer tests that depend on everything
+- Unit, integration and e2e for C# and Python
+- A test that a tool did not run has not passed
+
 ## 0.4.0 (2026-12-26)
 
 ### New
