@@ -1047,6 +1047,8 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
         view.free[k] = free
     }
     let whole: Map<str, bool> = Map.new()
+    let tested: Set<u64> = Set.new()
+    for i in 0..nodes.len() { if nodes[i].lang == .Cs && nodes[i].facts.tests && p.graph.home[i] > 0 { tested.insert(p.graph.home[i]) } }
     let bases = test_bases(nodes, declared, p.graph.home, view)
     for i in 0..nodes.len() {
         if nodes[i].lang != .Cs { continue }
@@ -1055,7 +1057,12 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
         // asking for its base.
         if !nodes[i].facts.tests { for b in nodes[i].facts.bases { if declared.get_view(b) is .Some(held) {
             if bases[i] && !cs_interface(b) && held.all({ j => bases[j] }) { continue }
-            p.cs_link(view, held.clone(), i, "below $b", true, 2, mut whole)
+            // What stands in for a class of the app is named by the tests that use it, or by their set-up.
+            let h = p.graph.home[i]
+            let own: Vec<u64> = []
+            for j in held.view_of() { if !tested.contains(h) || p.graph.home[j] == 0 || tested.contains(p.graph.home[j]) { own.push(j) } }
+            if own.is_empty() { continue }
+            p.cs_link(view, own, i, if own.len() == held.len() { "below $b" } else { "below $b for tests" }, true, 2, mut whole)
         } } }
         // What it finds by reflection in its own project and those that this refers to.
         let h = p.graph.home[i]

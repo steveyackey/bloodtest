@@ -666,3 +666,20 @@ test "c#: a test of the whole app reaches it by any type of it" {
     let used = uses(p, "T/ATests.cs")
     assert used.contains("S/Program.cs") && used.contains("S/Routes.cs") && !used.contains("O/Program.cs")
 }
+
+test "c#: a class of the app does not get what stands in for its interface among the tests" {
+    let proj = "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../S/S.csproj\" /></Project>"
+    let files: Vec<Src> = [
+        Src { path: "S/S.csproj", text: "<Project></Project>" },
+        Src { path: "S/IClock.cs", text: "public interface IClock { }" },
+        Src { path: "S/Clock.cs", text: "public class Clock : IClock { }" },
+        Src { path: "S/Shop.cs", text: "public class Shop { IClock c; }" },
+        Src { path: "T/T.csproj", text: proj },
+        Src { path: "T/Fake.cs", text: "public class Fake : IClock { }" },
+        Src { path: "T/ShopTests.cs", text: "public class ShopTests { [Test] public void A() { new Shop(); } }" },
+        Src { path: "T/FakeTests.cs", text: "public class FakeTests { [Test] public void A() { new Shop(new Fake()); } }" },
+    ]
+    let p = plan_of(files)
+    assert !uses(p, "T/ShopTests.cs").contains("T/Fake.cs") && uses(p, "T/ShopTests.cs").contains("S/Clock.cs")
+    assert uses(p, "T/FakeTests.cs").contains("T/Fake.cs")
+}
