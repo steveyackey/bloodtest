@@ -33,13 +33,16 @@ pub struct Local {
     /// With which programs and which data the tests of a target passed, the newest last. Paths of this
     /// checkout are in the programs.
     pub programs: Map<str, Vec<str>>
+    /// The fingerprints with which a tool ended well and ran no test of a target, the newest last. That
+    /// is no pass, and nobody else is told; it only need not be tried again before something changes.
+    pub idle: Map<str, Vec<str>>
 }
 
-pub fn Local.new() -> Local { Local { seen: Map.new(), ran: Map.new(), passes: Map.new(), failed: Set.new(), picks: Map.new(), desk: Map.new(), ms: Map.new(), tools: Map.new(), programs: Map.new() } }
+pub fn Local.new() -> Local { Local { seen: Map.new(), ran: Map.new(), passes: Map.new(), failed: Set.new(), picks: Map.new(), desk: Map.new(), ms: Map.new(), tools: Map.new(), programs: Map.new(), idle: Map.new() } }
 
 /// To be raised with every change to what strip.blood or facts.blood write: an older graph is then
 /// read anew instead of believed.
-pub const GRAPH_HEAD: str = "bloodtest graph 36"
+pub const GRAPH_HEAD: str = "bloodtest graph 37"
 pub const GRAPH_FILE: str = "bloodtest.graph"
 const LOCAL_HEAD: str = "bloodtest local 1"
 
@@ -157,6 +160,7 @@ pub fn local_text(l: Local) -> str {
     for k in l.ms.keys_view() { out.push("t\t${enc(k)}\t${l.ms.get(k) ?? 0}\n") }
     for k in l.tools.keys_view() { if l.tools.get_view(k) is .Some(v) { out.push("v\t${enc(k)}\t${list(v)}\n") } }
     for k in l.programs.keys_view() { if l.programs.get_view(k) is .Some(v) { out.push("b\t${enc(k)}\t${list(v)}\n") } }
+    for k in l.idle.keys_view() { if l.idle.get_view(k) is .Some(v) { out.push("e\t${enc(k)}\t${list(v)}\n") } }
     out.push(picks_text(l.picks))
     out
 }
@@ -181,6 +185,8 @@ pub fn parse_local(text: str) -> Local {
             l.passes.insert(key, unlist(p[2]))
         } else if p[0] == "d" && p.len() == 3 {
             l.desk.insert(key, unlist(p[2]))
+        } else if p[0] == "e" && p.len() == 3 {
+            l.idle.insert(key, unlist(p[2]))
         } else if p[0] == "b" && p.len() == 3 {
             l.programs.insert(key, unlist(p[2]))
         } else if p[0] == "v" && p.len() == 3 {

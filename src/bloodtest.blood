@@ -34,7 +34,8 @@ struct Failed { why: str }
 /// Where the repository is, what of it we stand in, and the folder of Git that all its worktrees share.
 struct Place { root: str, prefix: str, common: str }
 
-struct World { place: Place, root: str, prefix: str, nodes: Vec<Node>, man: Map<str, str>, plan: Plan, local: Local, work: Work, fresh: bool, mode: Mode, base: Option<Base>, notes: Vec<str>, cores: u64 }
+/// `still`: how many of the unchanged ran no test the last time.
+struct World { place: Place, root: str, prefix: str, nodes: Vec<Node>, man: Map<str, str>, plan: Plan, local: Local, work: Work, fresh: bool, mode: Mode, base: Option<Base>, notes: Vec<str>, cores: u64, still: u64 = 0 }
 
 /// What is asked for: `all`, also what has passed; `within` these paths; only of these `kinds`, or
 /// if there are none, of all but tests in a browser.
@@ -451,6 +452,7 @@ fn lies_at(u: Unit, p: str) -> bool {
 fn choose(mut w: World, ask: Ask) -> (Vec<Choice>, u64, Vec<Choice>) needs { std.sys.Fs, std.tasks.Tasks } {
     let out: Vec<Choice> = []
     let kept: u64 = 0
+    w.still = 0
     let prints = fingerprints(w.plan)
     adopt(mut w, prints)
     let why = reasons(w)
@@ -470,6 +472,12 @@ fn choose(mut w: World, ask: Ask) -> (Vec<Choice>, u64, Vec<Choice>) needs { std
         if here && !ask.fresh { passed = true }
         if passed && !ask.all && !w.local.failed.contains(u.key) {
             kept += 1
+            continue
+        }
+        let idle = !passed && (if w.local.idle.get_view(u.key) is .Some(v) { v.contains(print) } else { false })
+        if idle && !ask.all && !w.local.failed.contains(u.key) {
+            kept += 1
+            w.still += 1
             continue
         }
         if ask.pick && !passed && !ask.all && u.runner == .Playwright && !w.local.failed.contains(u.key) {
@@ -541,7 +549,7 @@ fn show_summary(w: World, chosen: Vec<Choice>, kept: u64, later: Vec<Choice>) ne
         say("$t: ${of_it.len()} to run${if ms > 0 { ", about ${span(ms)}" } else { "" }}${if ms > 0 && unknown > 0 { " and $unknown unknown" } else { "" }}")
     }
     if later.len() > 0 { say("${later.len()} not run without --e2e") }
-    say("${chosen.len()} to run, $kept unchanged")
+    say("${chosen.len()} to run, ${unchanged(w, kept)}")
 }
 
 fn quoted(s: str) -> str { std.json.encode(s) }
@@ -560,7 +568,19 @@ fn show_json(w: World, chosen: Vec<Choice>, kept: u64, later: Vec<Choice>) needs
         }
         lists.push(std.text.join(out, ",\n  "))
     }
-    say("{\"run\":[${lists[0]}],\n\"later\":[${lists[1]}],\n\"unchanged\":$kept}")
+    say("{\"run\":[${lists[0]}],\n\"later\":[${lists[1]}],\n\"unchanged\":$kept,\"idle\":${w.still}}")
+}
+
+fn unchanged(w: World, kept: u64) -> str { "$kept unchanged${if w.still > 0 { " (${w.still} of them ran no test)" } else { "" }}" }
+
+/// Which tests may load any project of C#, and by which file.
+fn show_loose(w: World) needs { std.sys.Stdio } {
+    let by: Map<u64, u64> = Map.new()
+    for u in w.plan.units {
+        let l = w.plan.loose.get(u.node) ?? continue
+        by.insert(l, (by.get(l) ?? 0) + 1)
+    }
+    for l in by.keys_view() { say("${by.get(l) ?? 0} C# test files can reach ${w.nodes[l].path}, which loads or starts other programs, so they depend on all projects") }
 }
 
 fn show(w: World, chosen: Vec<Choice>, kept: u64, later: Vec<Choice>) needs { std.sys.Stdio } {
@@ -581,15 +601,19 @@ fn show(w: World, chosen: Vec<Choice>, kept: u64, later: Vec<Choice>) needs { st
     for n in w.notes { say(n) }
     for s in stale_clients(w) { say(s) }
     for r in w.plan.idle { say("$RULES_FILE: nothing fits this rule: $r") }
+    if w.plan.skipped.len() > 0 { say("named like a test, but left out by the settings of Vitest: ${w.plan.skipped[0]}${if w.plan.skipped.len() > 1 { " and ${w.plan.skipped.len() - 1} more" } else { "" }}") }
     for o in w.plan.orphans { say("no test tool found for $o") }
     if w.plan.units.is_empty() { say("no tests found: they go by the names and settings that the README lists") }
     let (ms, unknown) = will_take(w, chosen)
     if ms > 0 { say("about ${span(ms)}, going by the last time${if unknown > 0 { "; $unknown have not run here yet" } else { "" }}") }
-    say("${chosen.len()} to run, $kept unchanged; ${w.work.files} files, ${w.work.read} read, ${w.work.parsed} parsed")
+    say("${chosen.len()} to run, ${unchanged(w, kept)}; ${w.work.files} files, ${w.work.read} read, ${w.work.parsed} parsed")
 }
 
 /// How many states of a unit are remembered, so that going back to a branch runs nothing.
 const MEMORY: u64 = 16
+
+/// More units than this of which no test ran are only counted.
+const IDLE_SHOWN: u64 = 20
 
 /// What a run has found out so far.
 struct Tally {
@@ -600,6 +624,8 @@ struct Tally {
     bad: Vec<u64>
     late: Vec<u64>
     silent: Vec<(u64, u64)>
+    /// Of these the tool ran no test, though it ended well.
+    idle: Vec<u64>
     moved: u64
     /// Passed against a server that may be another checkout's.
     loose: u64
@@ -627,7 +653,7 @@ fn keep_said(mut t: Tally, root: str, b: Batch, said: str) -> str needs { std.sy
 
 fn Tally.note(mut t: Tally, units: Vec<Unit>, prints: Map<u64, str>, b: Batch, v: Verdict, ours: bool, end: bool) needs { std.os.Libc, Vars, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let root = t.w.root.clone()
-    let lost = [i for i in b.units if !v.passed.contains(i) && !v.failed.contains(i)]
+    let lost = [i for i in b.units if !v.passed.contains(i) && !v.failed.contains(i) && !v.idle.contains(i)]
     let path = if v.failed.is_empty() && lost.is_empty() { "" } else { keep_said(mut t, root, b, v.said) }
     if b.runner == .Blood {
         let u = units[b.units[0]].clone()
@@ -655,11 +681,13 @@ fn Tally.note(mut t: Tally, units: Vec<Unit>, prints: Map<u64, str>, b: Batch, v
         t.warm += 1
     } }
     t.waiting.failed.append_copy(v.failed)
+    t.waiting.idle.append_copy(v.idle)
     // What is known is kept as it comes, so that stopping loses little.
     if !end && std.sys.Clock.now() - t.since < 2000000000 { return }
     settle(mut t.w, units, prints, t.waiting, t.asked, t.programs, mut t.moved)?
     t.passed += t.waiting.passed.len()
     t.bad.append_copy(t.waiting.failed)
+    t.idle.append_copy(t.waiting.idle)
     t.waiting = Verdict { passed: [], failed: [] }
     t.since = std.sys.Clock.now()
 }
@@ -694,7 +722,7 @@ fn run(move w: World, ask: Ask) -> u8 needs { std.os.Libc, Kernel, Vars, std.sys
     let before = w.local.programs.clone()
     let times = w.local.ms.clone()
     let cores = w.cores
-    let t = Tally { w, waiting: Verdict { passed: [], failed: [] }, asked: Map.new(), passed: 0, bad: [], late: [], silent: [], moved: 0, loose: 0, warm: 0, same: 0, programs: Map.new(), since: std.sys.Clock.now(), logs: 0, last: "" }
+    let t = Tally { w, waiting: Verdict { passed: [], failed: [] }, asked: Map.new(), passed: 0, bad: [], late: [], silent: [], idle: [], moved: 0, loose: 0, warm: 0, same: 0, programs: Map.new(), since: std.sys.Clock.now(), logs: 0, last: "" }
     let place = t.w.place.clone()
     let all = batches(units, [c.unit for c in chosen])
     let blood = [b.clone() for b in all if b.runner == .Blood]
@@ -806,6 +834,8 @@ fn run(move w: World, ask: Ask) -> u8 needs { std.os.Libc, Kernel, Vars, std.sys
     say("")
     for i in t.bad { say("${if t.late.contains(i) { "timed out" } else { "failed" }}: ${units[i].key}") }
     for u in unready { say(u) }
+    for k in 0..std.num.min(t.idle.len(), IDLE_SHOWN) { say("ran no test: ${units[t.idle[k]].key}") }
+    if t.idle.len() > IDLE_SHOWN { say("ran no test: ${t.idle.len() - IDLE_SHOWN} more") }
     for s in t.silent { say("no result: ${units[s.0].key}") }
     for n in t.w.notes { say(n) }
     if t.moved > 0 { say("${t.moved} passed, but files they use changed meanwhile, so they will run again") }
@@ -814,7 +844,7 @@ fn run(move w: World, ask: Ask) -> u8 needs { std.os.Libc, Kernel, Vars, std.sys
     if t.loose > 0 { say("${t.loose} passed against a server that Playwright did not start itself. It can be another checkout's, so that is not kept") }
     if t.warm > 0 { say("${t.warm} passed with what Blood had kept, which can be old code, so that counts in this checkout only: bloodtest --fresh runs them from nothing") }
     if later.len() > 0 { say("${later.len()} browser tests are affected too: bloodtest --e2e") }
-    say("${t.passed + t.loose} passed, ${t.bad.len()} failed${if t.late.len() > 0 { " (${t.late.len()} timed out)" } else { "" }}, ${if left.is_empty() { "" } else { "${left.len()} not run, " }}$kept unchanged")
+    say("${t.passed + t.loose} passed, ${t.bad.len()} failed${if t.late.len() > 0 { " (${t.late.len()} timed out)" } else { "" }}, ${if t.idle.is_empty() { "" } else { "${t.idle.len()} ran no test, " }}${if left.is_empty() { "" } else { "${left.len()} not run, " }}${unchanged(t.w, kept)}")
     if ask.audit { audit(units, [c.unit for c in chosen], picked, t.bad, t.w.local.ms) }
     if t.bad.len() > 0 || t.silent.len() > 0 || left.len() > 0 { 1 } else { 0 }
 }
@@ -942,6 +972,16 @@ fn settle(mut w: World, units: Vec<Unit>, prints: Map<u64, str>, v: Verdict, ask
         good.push((key.clone(), print.clone()))
         after.local.passes.insert(key, remember(held, print, MEMORY))
     }
+    // No pass, but nothing to try again as long as all is as it was.
+    for i in v.idle {
+        let key = units[i].key.clone()
+        let print = prints.get(i) ?? continue
+        let _ = after.local.failed.remove(key)
+        if (now.get(key) ?? "") != print { continue }
+        let held = after.local.idle.remove(key) ?? []
+        after.local.idle.insert(key, remember(held, print, MEMORY))
+    }
+    after.still = w.still
     save(after)?
     share(after.place, good, [(units[i].key.clone(), prints.get(i) ?? "") for i in v.failed], picks)
     w = move after
@@ -1188,7 +1228,10 @@ fn act() -> u8 needs { Kernel, Vars, std.os.Libc, std.sys.Env, std.sys.Fs, std.s
         say("$TIMES_FILE is written: commit it, and --shard divides by it")
     } else if verb == "graph" { graph(w, within) } else {
         let (chosen, kept, later) = choose(mut w, ask)
-        if given.contains("--json") { show_json(w, chosen, kept, later) } else if given.contains("--summary") { show_summary(w, chosen, kept, later) } else { show(w, chosen, kept, later) }
+        if given.contains("--json") { show_json(w, chosen, kept, later) } else if given.contains("--summary") { show_summary(w, chosen, kept, later) } else {
+            show_loose(w)
+            show(w, chosen, kept, later)
+        }
     }
     if !theirs { save(w)? }
     0

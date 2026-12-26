@@ -1,11 +1,13 @@
 namespace bloodtest;
 
-/// Which units of one call passed and which failed; a unit in neither has no result.
+/// Which units of one call passed and which failed; a unit in neither has no result. `idle`: the tool
+/// says that all is well, and ran no test of theirs.
 /// `said` is what the tool printed, `late` those of the failed that took too long, `ms` how long each took.
 /// `lost`: the signal that ended the tool, or 0. `warm`: with what Blood had kept of earlier runs.
 pub struct Verdict {
     pub passed: Vec<u64>
     pub failed: Vec<u64>
+    pub idle: Vec<u64> = []
     pub said: str = ""
     pub asked: str = ""
     pub late: Vec<u64> = []
@@ -18,6 +20,7 @@ pub struct Verdict {
 fn Verdict.join(mut v: Verdict, more: Verdict) {
     v.passed.append_copy(more.passed)
     v.failed.append_copy(more.failed)
+    v.idle.append_copy(more.idle)
     v.late.append_copy(more.late)
     if more.lost > 0 { v.lost = more.lost }
     v.said.push(more.said)
@@ -131,16 +134,18 @@ module.exports = class extends Spec {
   constructor(runner, options) {
     super(runner, options)
     const files = new Map()
-    const note = (test, ok) => {
+    const ran = new Set()
+    const note = (test, ok, idle) => {
       let file = test.file
       for (let s = test.parent; !file && s; s = s.parent) file = s.file
+      if (!idle) ran.add(file || '')
       files.set(file || '', (files.has(file || '') ? files.get(file || '') : true) && ok)
     }
     runner.on('pass', t => note(t, true))
-    runner.on('pending', t => note(t, true))
+    runner.on('pending', t => note(t, true, true))
     runner.on('fail', t => note(t, false))
     runner.once('end', () => fs.writeFileSync(process.env.BLOODTEST_REPORT, JSON.stringify({
-      testResults: [...files].map(([name, ok]) => ({ name, status: ok ? 'passed' : 'failed' })),
+      testResults: [...files].map(([name, ok]) => ({ name, status: ok ? 'passed' : 'failed', assertionResults: ran.has(name) ? [{ status: 'passed' }] : [] })),
     })))
   }
 }
@@ -177,14 +182,14 @@ pub fn command_line(root: str, units: Vec<Unit>, b: Batch, report: str, man: Map
             cmd = as_script(call, js_tool(root, b.dir, "vitest"))
             cmd.push("run")
             cmd.append_cloned(call.flags)
-            cmd.append_cloned([ "--reporter=default", "--reporter=json", "--outputFile.json=$report"])
+            cmd.append_cloned([ "--reporter=default", "--reporter=json", "--outputFile.json=$report", "--passWithNoTests"])
             cmd.append_cloned(targets)
         }
         .VitePlus => {
             cmd = as_script(call, js_tool(root, b.dir, "vp"))
             cmd.append_cloned(["test", "run"])
             cmd.append_cloned(call.flags)
-            cmd.append_cloned([ "--reporter=default", "--reporter=json", "--outputFile.json=$report"])
+            cmd.append_cloned([ "--reporter=default", "--reporter=json", "--outputFile.json=$report", "--passWithNoTests"])
             cmd.append_cloned(targets)
         }
         .Node => {
@@ -202,7 +207,7 @@ pub fn command_line(root: str, units: Vec<Unit>, b: Batch, report: str, man: Map
         .Jest => {
             cmd = as_script(call, js_tool(root, b.dir, "jest"))
             cmd.append_cloned(call.flags)
-            cmd.append_cloned(["--json", "--outputFile=$report", "--runTestsByPath"])
+            cmd.append_cloned(["--json", "--outputFile=$report", "--passWithNoTests", "--runTestsByPath"])
             cmd.append_cloned(targets)
         }
         .Mocha => {
@@ -492,7 +497,99 @@ fn same_file(u: Unit, path: str) -> bool {
     p == u.target || p == u.name || p.ends_with("/${u.name}")
 }
 
+/// The files, classes or packages of which a report says that a test ran: one that was skipped did not.
+pub fn ran_names(r: Runner, report: str, out: str) -> Set<str> {
+    let names: Set<str> = Set.new()
+    match r {
+        .Vitest | .VitePlus | .Jest | .Mocha => {
+            let v = std.json.Value.parse(report) ?? return names
+            if v.get_view("testResults") is .Some(all) { for i in 0..all.len() { if all.at_view(i) is .Some(t) {
+                let ran = false
+                if t.get_view("assertionResults") is .Some(tests) { for k in 0..tests.len() { if tests.at_view(k) is .Some(one) {
+                    let status = if one.get_view("status") is .Some(s) { s.as_str() ?? "" } else { "" }
+                    if status == "passed" || status == "failed" { ran = true }
+                } } } else { ran = true }
+                if ran { if t.get_view("name") is .Some(n) { names.insert(n.as_str() ?? "") } }
+            } } }
+        }
+        .Pytest | .Bun => {
+            let file = ""
+            let ran = false
+            for t in tags(report) {
+                if t.0 == "testcase" {
+                    if ran { names.insert(file.clone()) }
+                    file = t.1.get("file") ?? ""
+                    ran = true
+                }
+                // One that is expected to fail is written down as skipped, and did run.
+                if t.0 == "skipped" && !(t.1.get("type") ?? "").contains("xfail") { ran = false }
+            }
+            if ran { names.insert(file) }
+        }
+        .Dotnet => {
+            let class_of: Map<str, str> = Map.new()
+            let id = ""
+            let all = tags(report)
+            for t in all {
+                if t.0 == "UnitTest" { id = t.1.get("id") ?? "" }
+                if t.0 == "TestMethod" { class_of.insert(id.clone(), class_name(t.1.get("className") ?? "")) }
+            }
+            for t in all { if t.0 == "UnitTestResult" && (t.1.get("outcome") ?? "") != "NotExecuted" { names.insert(class_of.get(t.1.get("testId") ?? "") ?? "") } }
+        }
+        .Go => {
+            for l in out.lines() {
+                let w = l.split("\t")
+                if w.len() > 1 && w[0].trim() == "ok" && !l.contains("[no tests to run]") { names.insert(w[1].trim()) }
+            }
+        }
+        _ => {}
+    }
+    names
+}
+
+/// Takes from those that passed the ones of which no test ran.
+fn Verdict.only_ran(mut v: Verdict, units: Vec<Unit>, b: Batch, names: Set<str>, man: Map<str, str>) {
+    let module = if b.runner == .Go { go_module(man.get(in_dir(b.dir, "go.mod")) ?? "") } else { "" }
+    // NUnit on the newer platform gives a namespace for the class of a fixture with arguments. Then it
+    // is not known of which file a test ran.
+    if b.runner == .Dotnet && new_platform(b.dir, man) {
+        let known: Set<str> = Set.new()
+        for i in b.units { for c in units[i].target.split("|") { known.insert(c.clone()) } }
+        for n in names.items_view() { if !known.contains(n) { return } }
+    }
+    let good: Vec<u64> = []
+    for i in v.passed {
+        let u = units[i].clone()
+        let ran = match b.runner {
+            .Dotnet => u.target.split("|").any({ c => names.contains(c) }),
+            .Go => {
+                let rest = u.target.replace("./", "")
+                if u.target == "." { names.contains(module) } else { names.contains("$module/$rest") || names.items_view().any({ n => n.ends_with("/$rest") }) }
+            }
+            // Pytest can begin its paths further down than the unit's.
+            _ => names.items_view().any({ n => same_file(u, n) || (!n.is_empty() && u.name.ends_with("/${slashed(n)}")) }),
+        }
+        if ran { good.push(i) } else { v.idle.push(i) }
+    }
+    v.passed = move good
+}
+
+/// How the units of a call went, by how it ended and what it wrote. A tool that ends well has not
+/// always run what it was given: its settings can leave a file out, and tests can be left out by a
+/// condition or a mark. Those have not passed.
 pub fn read_verdict(units: Vec<Unit>, b: Batch, code: u8, report: str, out: str, man: Map<str, str>) -> Verdict {
+    let v = verdict_of(units, b, code, report, out, man)
+    let tells = match b.runner {
+        .Vitest | .VitePlus | .Jest | .Mocha | .Bun | .Pytest | .Go => true,
+        // On the newer platform only some frameworks write a report.
+        .Dotnet => !report.is_empty() || !new_platform(b.dir, man),
+        _ => false,
+    }
+    if tells && !v.passed.is_empty() { v.only_ran(units, b, ran_names(b.runner, report, out), man) }
+    v
+}
+
+fn verdict_of(units: Vec<Unit>, b: Batch, code: u8, report: str, out: str, man: Map<str, str>) -> Verdict {
     // The proof system can end well with steps that it could not prove.
     if b.runner == .Tlapm && (out.contains("obligation failed") || out.contains("obligations failed") || out.contains("[ERROR]")) { return Verdict { passed: [], failed: b.units.clone() } }
     if b.runner == .Tlc {
@@ -515,7 +612,8 @@ pub fn read_verdict(units: Vec<Unit>, b: Batch, code: u8, report: str, out: str,
     if b.runner == .Playwright && code == 0 {
         // Its settings can leave out a file that it is given, which has no result then.
         let ran = browser_results(report)
-        return Verdict { passed: [i for i in b.units if ran.any({ r => same_file(units[i], r.0) })], failed: [] }
+        let good = [i for i in b.units if ran.any({ r => same_file(units[i], r.0) })]
+        return Verdict { passed: good.clone(), failed: [], idle: [i for i in b.units if !good.contains(i)] }
     }
     if code == 0 { return Verdict { passed: b.units.clone(), failed: [] } }
     match b.runner {
@@ -768,7 +866,7 @@ pub fn run_apart(how: How, units: Vec<Unit>, b: Batch, name: str) -> Verdict nee
     if v.lost > 0 || (v.late.len() > 0 && v.late.len() == b.units.len()) { return v }
     if b.runner == .Mocha || b.runner == .Bun || b.runner == .Node || b.runner == .Tsx {
         // A file that cannot be loaded takes the others with it, and Node says only that one failed.
-        let rest = if v.failed.len() == b.units.len() { b.units.clone() } else { [i for i in b.units if !v.passed.contains(i) && !v.failed.contains(i)] }
+        let rest = if v.failed.len() == b.units.len() { b.units.clone() } else { [i for i in b.units if !v.passed.contains(i) && !v.failed.contains(i) && !v.idle.contains(i)] }
         if rest.is_empty() || b.units.len() == 1 { return v }
         if rest.len() == b.units.len() { v = Verdict { passed: [], failed: [], said: v.said.clone() } }
         let half = (rest.len() + 1) / 2

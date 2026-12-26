@@ -84,3 +84,26 @@ test "a file that is no program counts as a whole" {
     elf[5] = 1
     assert loaded_hash(elf) == hash_of(elf)
 }
+
+fn unit_of(runner: Runner, target: str, name: str) -> Unit { Unit { key: name.clone(), runner, dir: "", target: target.clone(), name: name.clone(), node: 0 } }
+
+/// Which passed, and which ran no test, of a call that ended well.
+fn went(units: Vec<Unit>, report: str, out: str, man: Map<str, str>) -> str {
+    let all: Vec<u64> = []
+    for i in 0..units.len() { all.push(i) }
+    let v = read_verdict(units, Batch { runner: units[0].runner, dir: "", units: all, whole: false }, 0, report, out, man)
+    "${std.text.join(["$i" for i in v.passed], " ")}, ${std.text.join(["$i" for i in v.idle], " ")}, ${v.failed.len()}"
+}
+
+test "what a tool ran no test of has not passed" {
+    let js: Vec<Unit> = [unit_of(.Vitest, "a.test.ts", "a.test.ts"), unit_of(.Vitest, "b.test.ts", "b.test.ts"), unit_of(.Vitest, "c.test.ts", "c.test.ts")]
+    assert went(js, "{\"testResults\":[{\"name\":\"/r/a.test.ts\",\"status\":\"passed\",\"assertionResults\":[{\"status\":\"passed\"}]},{\"name\":\"/r/c.test.ts\",\"status\":\"passed\",\"assertionResults\":[{\"status\":\"skipped\"}]}]}", "", Map.new()) == "0, 1 2, 0"
+    let py: Vec<Unit> = [unit_of(.Pytest, "p/test_a.py", "p/test_a.py"), unit_of(.Pytest, "p/test_b.py", "p/test_b.py"), unit_of(.Pytest, "p/test_c.py", "p/test_c.py")]
+    assert went(py, "<testsuites><testsuite><testcase file=\"test_a.py\" name=\"a\"/><testcase file=\"test_b.py\" name=\"b\"><skipped type=\"pytest.skip\"/></testcase><testcase file=\"test_c.py\" name=\"c\"><skipped type=\"pytest.xfail\"/></testcase></testsuite></testsuites>", "", Map.new()) == "0 2, 1, 0"
+    let go: Vec<Unit> = [unit_of(.Go, "./a", "a"), unit_of(.Go, "./b", "b"), unit_of(.Go, "./c", "c")]
+    let man: Map<str, str> = Map.new()
+    man.insert("go.mod", "module m\n")
+    assert went(go, "", "ok  \tm/a\t0.1s\n?   \tm/b\t[no test files]\nok  \tm/c\t0.1s [no tests to run]\n", man) == "0, 1 2, 0"
+    let net: Vec<Unit> = [unit_of(.Dotnet, "FooTests", "FooTests.cs"), unit_of(.Dotnet, "BarTests|Bar", "BarTests.cs"), unit_of(.Dotnet, "Base", "Base.cs")]
+    assert went(net, "<TestRun><Results><UnitTestResult testId=\"1\" outcome=\"Passed\"/><UnitTestResult testId=\"2\" outcome=\"NotExecuted\"/></Results><TestDefinitions><UnitTest id=\"1\"><TestMethod className=\"N.FooTests\" name=\"A\"/></UnitTest><UnitTest id=\"2\"><TestMethod className=\"N.BarTests\" name=\"B\"/></UnitTest></TestDefinitions></TestRun>", "", Map.new()) == "0, 1 2, 0"
+}

@@ -72,13 +72,15 @@ When it cannot tell, it runs more. Code that computes an import or uses reflecti
 
 A test that opens a file or lists a folder depends on that, as text. Its path is followed from `CARGO_MANIFEST_DIR`, `__dirname`, `import.meta.url` or `__file__` through what is joined to it, variables and helper functions. Temporary folders and `/proc` do not count. Where the path cannot be told, the test depends on every file; [a comment or a rule](#what-a-test-reads) can say better. A test that reads an environment variable depends on its value, and every test on the version of its tool: Blood, `rustc`, Go, .NET, Node, Bun, Python, Lean or Java.
 
+A `.cfg` is a check of the module beside it whose name it begins with, the longest if there are several: `Lock.cfg` and `LockSmall.cfg` are of `Lock.tla`. If it needs names that this module does not define (`Limit <- MCLimit`), it is of a module there that extends it and does. A comment settles it: `\* bloodtest: module MC_Lock`.
+
 A TLA+ model that shows what goes wrong without a safeguard is meant to fail. Say so in its `.cfg`:
 
     \* bloodtest: must fail
 
 ### Which JavaScript files are tests
 
-Those with the usual names, and those that the package names itself: in its `test` scripts (`mocha test/ test/acceptance/`, `node --test 'src/**/*.check.ts'`), in `.mocharc`, or in `testMatch` of Jest and `include` of Vitest. The script also gives the environment and options (`TZ=UTC`, `--require`, `--import`, `--config`).
+Those with the usual names, and those that the package names itself: in its `test` scripts (`mocha test/ test/acceptance/`, `node --test 'src/**/*.check.ts'`), in `.mocharc`, or in `testMatch` of Jest. For Vitest, `include` decides alone and `exclude` takes files off, as long as they are plain lists in the package's own settings; `bloodtest list` says so if that leaves out files with the usual names. Where they are not (several projects, a list that code puts together), the usual names count too. The script also gives the environment and options (`TZ=UTC`, `--require`, `--import`, `--config`).
 
 ### Unit, integration, end to end
 
@@ -86,7 +88,7 @@ Those with the usual names, and those that the package names itself: in its `tes
 
 | Kind | Which |
 |---|---|
-| `e2e` | Playwright's |
+| `e2e` | Playwright's; those of .NET and Python that use Playwright or Selenium, themselves or by way of a helper among the tests, or that take the `page` fixture of pytest-playwright |
 | `integration` | those with "integration" in their path; those that read a variable for a test's database, such as `TEST_DATABASE_URL`; Cargo's in `tests/`; those that use `WebApplicationFactory`, `TestServer`, Aspire's test host, Testcontainers or supertest, also by way of a helper |
 | `proof` | Lean and TLA+ |
 | `unit` | all others |
@@ -95,9 +97,9 @@ A package of Go with tests of both kinds is run for either, as a whole.
 
 ### Browser tests
 
-Playwright's tests take long, so `bloodtest` and `watch` only list the ones that a change affects. `--e2e` runs them, also in CI: `bloodtest run --e2e --since origin/main`.
+Tests of the kind `e2e` take long, so `bloodtest` and `watch` only list the ones that a change affects. `--e2e` runs them, also in CI: `bloodtest run --e2e --since origin/main`.
 
-Such a test imports nothing of the application. What it depends on comes from `webServer` in `playwright.config`: `dotnet run`, `go run`, `cargo run`, Python servers, Vite, Next, Node and their like, also by way of scripts in `package.json`. For C#, that is the project and all it refers to. For Rust and Python it is all of the language.
+Those of .NET and Python depend on what they name, as other tests do. One of `@playwright/test` imports nothing of the application. What it depends on comes from `webServer` in `playwright.config`: `dotnet run`, `go run`, `cargo run`, Python servers, Vite, Next, Node and their like, also by way of scripts in `package.json`. For C#, that is the project and all it refers to. For Rust and Python it is all of the language.
 
 It depends on **all code** if the settings do not tell: no `webServer`, `docker compose`, a command that is put together, or only a front end beside code that could be its back end. A comment in `playwright.config` settles it, with paths from there:
 
@@ -151,6 +153,8 @@ A change to the API's code runs the API's tests. The front end's tests run when 
 If the client is generated, generate it before `bloodtest`: a client that Git ignores counts as it is on disk. If a type of the API changed and a client that names it did not, `bloodtest` says so.
 
 ### How tests are run
+
+**No test ran.** A tool can end well without running what it was given: all tests of a file are skipped or `[Explicit]`, a build tag leaves them out, or its settings do. That is not a pass. It is listed as "ran no test", does not make the run fail, and is tried again when something changes. bloodtest can tell for Vitest, Jest, Mocha, Bun, pytest, Go, VSTest and Playwright; `cargo test`, `node --test` and some frameworks on Microsoft.Testing.Platform do not say which files ran, so there the end of the call counts.
 
 **Limits.** `--timeout SEC` is for one test, where the tool knows such a limit: Vitest, Jest, Mocha, Bun, Playwright, Go, nextest, VSTest and Blood. For the others (pytest, `cargo test`, `node --test`, Lean, TLA+) a whole call may take that long for each file or crate in it, with what it builds. What took too long is listed as "timed out". Without the option the tools' own limits hold, but for Blood, where it is 120 s instead of 30, as a good test can miss that on a busy machine.
 
@@ -243,6 +247,7 @@ Before that, old commits of one large repository were put back under their later
 | `blood test` | the parts |
 | `test/grow.sh` | an application grown step by step, each file changed once, against what a person says has to run |
 | `test/e2e.sh` | every language with its real tools |
+| `test/unrun.sh` | tests that a tool leaves out, and which kind a test is |
 | `test/dotnet.sh` | EF Core, MediatR, NUnit, xunit v3 |
 | `test/vue_dotnet.sh` | Vue with automatic imports and ASP.NET in one repository |
 | `test/browser.sh` | Playwright in front of a back end in C#, without a browser |

@@ -62,6 +62,7 @@ jobs:
       - run: nix develop -c bash test/reads.sh "$BLOODTEST"
       - run: nix develop -c bash test/reach.sh "$BLOODTEST"
       - run: nix develop -c bash test/dropin.sh "$BLOODTEST"
+      - run: nix develop -c bash test/unrun.sh "$BLOODTEST"
       - run: nix develop -c bash test/dotnet.sh "$BLOODTEST"
       - run: nix develop -c bash test/vue_dotnet.sh "$BLOODTEST"
       - run: nix develop -c bash test/picks.sh "$BLOODTEST"
