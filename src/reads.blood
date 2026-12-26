@@ -388,9 +388,231 @@ fn anchors(lang: Lang) -> Vec<(str, str)> {
     }
 }
 
+/// The start of the method that `p` is in, or of the file.
+fn cs_method(d: [u8], p: u64) -> u64 {
+    let open: Vec<u64> = []
+    let i: u64 = 0
+    while i < p {
+        if d[i] == '"' { if literal(d, i) is .Some(l) { if l.end <= p {
+            i = l.end
+            continue
+        } } }
+        if d[i] == '{' { open.push(i) }
+        if d[i] == '}' { let _ = open.pop() ?? 0 }
+        i += 1
+    }
+    for o in open {
+        let b = back_space(d, o)
+        if b == 0 || d[b - 1] != ')' { continue }
+        // A class can have parameters too.
+        let h = b
+        while h > 0 && d[h - 1] != ';' && d[h - 1] != '{' && d[h - 1] != '}' { h -= 1 }
+        if cs_words(d[h..b]).any({ t => one_of(["class", "record", "struct"], t.word) }) { continue }
+        return o
+    }
+    0
+}
+
+/// Where what starts at `from` ends: at a comma, a semicolon or a bracket that closes one before it.
+fn cs_end(d: [u8], from: u64) -> u64 {
+    let i = from
+    while i < d.len() {
+        let c = d[i]
+        if c == '"' { if literal(d, i) is .Some(l) {
+            i = l.end
+            continue
+        } }
+        if c == '(' || c == '[' || c == '{' {
+            i = closed(d, i)
+            continue
+        }
+        if c == ',' || c == ';' || c == ')' || c == ']' || c == '}' { return i }
+        i += 1
+    }
+    d.len()
+}
+
+/// The file by which a loop knows the folder it goes up to, as in
+/// `while (!File.Exists(Path.Combine(dir.FullName, "App.sln"))) dir = dir.Parent;`
+fn cs_mark(d: [u8], from: u64, to: u64, name: str) -> Option<str> {
+    let up = false
+    for p in places(d[from..to], name) {
+        let i = from + p
+        if !word_at(d, i, name) { continue }
+        let q = skip_space(d, i + name.len())
+        if at(d, q) != '=' || at(d, q + 1) == '=' { continue }
+        let said = text(d[q + 1..cs_end(d, q + 1)]).replace("!", "").replace("?", "").trim().clone()
+        if said == "$name.Parent" || said == "$name.Parent.FullName" || said == "Path.GetDirectoryName($name)" || said == "Directory.GetParent($name)" || said == "Directory.GetParent($name).FullName" { up = true }
+    }
+    if !up { return .None }
+    let found: Option<str> = .None
+    for p in places(d[from..to], "Exists(Path.Combine(") {
+        let s = from + p + 20
+        let e = cs_end(d, s)
+        let who = text(d[s..e]).replace("!", "").replace("?", "").trim().clone()
+        if at(d, e) != ',' || (who != name && who != "$name.FullName") { continue }
+        let l = literal(d, skip_space(d, e + 1)) ?? return .None
+        // Of `src/App.sln` it would be the folder above that one.
+        if !l.whole || l.said.contains("/") || l.said.contains("\\") || at(d, skip_space(d, l.end)) != ')' { return .None }
+        // Two marks: which of them stops it cannot be told.
+        if found is .Some(f) { if f != l.said { return .None } }
+        found = .Some(l.said)
+    }
+    found
+}
+
+/// The places that an expression of C# can name: `` for one outside of the repository, such as a
+/// temporary folder, `m:MARK/path` for one from the folder above that has MARK, `?` if it cannot be told.
+fn cs_places(d: [u8], from: u64, to: u64, deep: u64) -> Vec<str> {
+    let s = skip_space(d, from)
+    let e = to
+    while e > s && (d[e - 1] == ' ' || d[e - 1] == '\n' || d[e - 1] == '\r' || d[e - 1] == '\t' || d[e - 1] == '!') { e -= 1 }
+    if deep > 6 || e <= s { return ["?"] }
+    for t in [".FullName", "!"] { if e - s > t.len() && text(d[e - t.len()..e]) == t { e -= t.len() } }
+    let said = text(d[s..e])
+    if said.starts_with("Directory.CreateTempSubdirectory(") || said == "Path.GetTempPath()" || said == "Path.GetTempFileName()" { return [""] }
+    if literal(d, s) is .Some(l) { return if l.end == e && l.said.starts_with("/") { [""] } else { ["?"] } }
+    let open = std.bytes.find_byte(d, s, e, '(')
+    if open < e {
+        if closed(d, open) != e { return ["?"] }
+        let name = text(d[s..open]).trim().clone()
+        if name == "new DirectoryInfo" || name == "Path.GetFullPath" {
+            let end = cs_end(d, open + 1)
+            return if end == e - 1 { cs_places(d, open + 1, end, deep + 1) } else { ["?"] }
+        }
+        if name == "Path.Combine" || name == "Path.Join" {
+            let end = cs_end(d, open + 1)
+            let all = cs_places(d, open + 1, end, deep + 1)
+            let rest = ""
+            while at(d, end) == ',' {
+                let l = literal(d, skip_space(d, end + 1)) ?? break
+                // A path from the root of the disk drops what is before it.
+                if l.said.starts_with("/") || l.said.contains("\\") { return ["?"] }
+                rest.push("/${l.said}")
+                end = skip_space(d, l.end)
+                if !l.whole || (at(d, end) != ',' && at(d, end) != ')') { break }
+            }
+            return [if a == "" || a == "?" { a.clone() } else { "$a$rest" } for a in all]
+        }
+        if !name.is_empty() && std.bytes.of_str(name).all({ c => is_word(c) }) { return cs_given(d, name, deep) }
+        return ["?"]
+    }
+    if !std.bytes.of_str(said).all({ c => is_word(c) }) { return ["?"] }
+    // In its own method, or else a field.
+    let top = cs_method(d, s)
+    if top > 0 { if cs_mark(d, top, closed(d, top), said) is .Some(m) { return ["m:$m"] } }
+    for own in [true, false] {
+        if own && top == 0 { continue }
+        let first = if own { top } else { 0 }
+        let last = if own { closed(d, top) } else { d.len() }
+        let out: Vec<str> = []
+        for p in places(d[first..last], said) {
+            let i = first + p
+            if !word_at(d, i, said) || (i > 0 && d[i - 1] == '.') { continue }
+            // What another method calls so is something else, unless it is a field by its name.
+            if !own && !said.starts_with("_") && cs_method(d, i) != 0 { continue }
+            let q = skip_space(d, i + said.len())
+            // Another method gives it a value.
+            if ["out", "ref"].any({ k => k == word_before(d, i) }) { return ["?"] }
+            if at(d, q) != '=' || at(d, q + 1) == '=' { continue }
+            let v = if at(d, q + 1) == '>' { q + 2 } else { q + 1 }
+            // `= null!` until its set-up gives it a value.
+            if ["null", "null!", "default!", "string.Empty", "\"\""].any({ k => k == text(d[v..cs_end(d, v)]).trim() }) { continue }
+            out.append_cloned(cs_places(d, v, cs_end(d, v), deep + 1))
+        }
+        if !out.is_empty() { return out }
+    }
+    ["?"]
+}
+
+/// What a method of this file gives.
+fn cs_given(d: [u8], name: str, deep: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in places(d, name) {
+        if !word_at(d, p, name) || p < 2 || d[p - 1] != ' ' || !(is_word(d[p - 2]) || d[p - 2] == '?' || d[p - 2] == '>') { continue }
+        if one_of(["return", "await", "new", "else", "in", "throw"], word_before(d, p)) { continue }
+        if at(d, p + name.len()) != '(' { continue }
+        let i = skip_space(d, closed(d, p + name.len()))
+        if at(d, i) == '=' && at(d, i + 1) == '>' {
+            out.append_cloned(cs_places(d, i + 2, cs_end(d, i + 2), deep + 1))
+        } else if at(d, i) == '{' {
+            let e = closed(d, i)
+            for r in places(d[i..e], "return") {
+                let v = i + r + 6
+                if word_at(d, i + r, "return") { out.append_cloned(cs_places(d, v, cs_end(d, v), deep + 1)) }
+            }
+        }
+    }
+    if out.is_empty() { ["?"] } else { out }
+}
+
+/// Whether a name of C# is that of a file in a list, by a loop or a function that goes through one.
+fn cs_listed(d: [u8], said: str) -> bool {
+    let b = std.bytes.of_str(said)
+    let e: u64 = 0
+    while e < b.len() && is_word(b[e]) { e += 1 }
+    if e == 0 { return false }
+    if at(b, e) == '[' { return true }
+    let name = text(b[0..e])
+    for p in places(d, name) {
+        if !word_at(d, p, name) { continue }
+        let i = skip_space(d, p + e)
+        if word_at(d, i, "in") || (at(d, i) == '=' && at(d, i + 1) == '>') { return true }
+    }
+    false
+}
+
+/// `!at PLACE` for the folders that a file of C# lists, and for what it opens beside them.
+fn cs_reach(d: [u8], lists: Vec<str>, mut f: Facts) {
+    let out: Set<str> = Set.new()
+    let bare = false
+    for w in lists {
+        for p in places(d, w) {
+            if lists_outside(d, p + w.len()) { continue }
+            let i = p + w.len()
+            while i < d.len() && is_word(d[i]) { i += 1 }
+            // These list nothing, but give a place to start from.
+            if one_of(["Directory.GetCurrentDirectory", "Directory.GetParent", "Directory.GetDirectoryRoot"], text(d[p..i])) {
+                bare = true
+                continue
+            }
+            if at(d, i) != '(' {
+                out.insert("?")
+                continue
+            }
+            for a in cs_places(d, i + 1, cs_end(d, i + 1), 0) { out.insert(a.clone()) }
+        }
+    }
+    // What was copied into a temporary folder, or put there by a program, can be of the repository.
+    if out.contains("") && ["File.Copy", "CopyTo(", "CopyDirectory", "CopyFolder", "CopyAll", "CopyFiles", "CopyRecursive", "Process.Start", "ProcessStartInfo", "ZipFile.", "TarFile."].any({ w => has(d, w) }) { out.insert("?") }
+    // Folders that are asked by themselves, of which the place is not followed.
+    for w in [".GetFiles(", ".EnumerateFiles(", ".GetDirectories(", ".EnumerateDirectories(", ".GetFileSystemInfos(", ".EnumerateFileSystemInfos("] {
+        for p in places(d, w) { if !d[0..p].ends_with("Directory") { out.insert("?") } }
+    }
+    if bare && !out.items_view().any({ a => a.starts_with("m:") }) { out.insert("?") }
+    for w in ["File.Read", "File.Open", "StreamReader"] {
+        for p in places(d, w) {
+            let i = p + w.len()
+            while i < d.len() && is_word(d[i]) { i += 1 }
+            if at(d, i) != '(' { continue }
+            let e = cs_end(d, i + 1)
+            let said = text(d[skip_space(d, i + 1)..e])
+            // `File.ReadAllText(Directory.GetFiles(..)[0])`: the folder is looked at already. A path as it
+            // stands is a fact of its own.
+            if said.starts_with("\"") || lists.any({ l => said.starts_with(l) }) { continue }
+            for a in cs_places(d, i + 1, e, 0) { if a != "?" || !cs_listed(d, said) { out.insert(a.clone()) } }
+        }
+    }
+    for o in out.items_view() { if !o.is_empty() { f.refs.push("!at $o") } }
+}
+
 /// `!at PLACE` in the facts for all places that the file can come to, and in its names
 /// `function PLACE` for those that others can ask it for.
 fn reach_facts(lang: Lang, d: [u8], lists: Vec<str>, mut f: Facts) {
+    if lang == .Cs {
+        if f.walks { cs_reach(d, lists, mut f) }
+        return
+    }
     let out: Vec<str> = []
     for a in anchors(lang) {
         for p in places(d, a.0) {

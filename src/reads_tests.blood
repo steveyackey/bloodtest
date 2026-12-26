@@ -83,3 +83,41 @@ test "a script concerns who names it, with what it reads" {
 test "nix without its comments" {
     assert std.text.from_utf8_lossy(strip_nix(std.bytes.of_str("{ # a\n  x = \"#b\"; /* c */ y = '' # d ''' $${z} ''; }"))) == "{ x = \"#b\"; y = '' # d ''' $${z} ''; }"
 }
+
+fn cs_seen(body: str) -> str {
+    let root = "static string Root() { var dir = new DirectoryInfo(AppContext.BaseDirectory); while (dir is not null && !File.Exists(Path.Combine(dir.FullName, \"App.sln\"))) dir = dir.Parent; return dir!.FullName; }"
+    places_in("T/ATests.cs", "class ATests { string _tmp; $root void Up() { _tmp = Directory.CreateTempSubdirectory(\"x\").FullName; } $body }")
+}
+
+test "c#: a folder that a test lists is followed to the root or to a temporary folder" {
+    assert cs_seen("void T() { Directory.GetFiles(Path.Combine(Root(), \"docs\", \"api\")); }") == "m:App.sln/docs/api"
+    assert cs_seen("void T() { var c = Path.Combine(Root(), \"docs\", name); foreach (var f in Directory.GetFiles(c)) File.ReadAllText(f); }") == "m:App.sln/docs"
+    assert cs_seen("static string At(string p) => Path.Combine(Root(), \"docs\", p); void T() { Directory.GetFiles(At(\"a\")); }") == "m:App.sln/docs"
+    assert cs_seen("void T() { Directory.GetFiles(_tmp); }") == ""
+    assert cs_seen("void T() { var d = Path.Combine(Path.GetTempPath(), \"x\"); var f = Directory.GetFiles(d); File.ReadAllText(f[0]); }") == ""
+    assert cs_seen("string _w = null!; void Up2() { _w = Path.GetTempPath(); } void T() { File.ReadAllText(Directory.GetFiles(_w)[0]); }") == ""
+    // What it opens beside that counts as well.
+    assert cs_seen("void T() { Directory.GetFiles(_tmp); File.ReadAllText(Path.Combine(Root(), \"a.json\")); }") == "m:App.sln/a.json"
+}
+
+test "c#: a folder that cannot be told is every folder" {
+    assert cs_seen("void T() { Directory.GetFiles(box.Folder); }") == "?"
+    assert cs_seen("void T() { Directory.GetFiles(\".\"); }") == "?"
+    assert cs_seen("void T() { var d = Path.GetTempPath(); if (x) d = Find(); Directory.GetFiles(d); }") == "?"
+    // The parameter of one method is not the variable of another.
+    assert cs_seen("void A() { var d = Path.GetTempPath(); } void B(string d) { Directory.GetFiles(d); }") == "?"
+    assert cs_seen("void A() { var d = Path.GetTempPath(); Directory.GetFiles(d); } void B() { File.ReadAllText(Path.Combine(Else.Root(), \"x\")); }") == "?"
+    assert cs_seen("void T() { Directory.GetFiles(Path.Combine(Path.GetTempPath(), \"/etc\")); }") == "?"
+}
+
+test "c#: what else can lead a listed folder to the repository" {
+    for s in ["File.Copy(\"a\", _tmp); Directory.GetFiles(_tmp);", "Process.Start(x); Directory.GetFiles(_tmp);", "Find(out _tmp); Directory.GetFiles(_tmp);", "Directory.GetFiles(_tmp); new DirectoryInfo(x).GetFiles();", "Directory.GetFiles(Directory.GetCurrentDirectory());", "Directory.GetFiles(Path.Combine(Root(), \"a\\\\b\"));"] { assert cs_seen("void T() { $s }").contains("?") }
+    // A parameter is not one of the files listed.
+    assert cs_seen("void T(string p) { Directory.GetFiles(_tmp); File.ReadAllText(p); }") == "?"
+    assert cs_seen("void T() { Directory.GetFiles(_tmp).Select(p => File.ReadAllText(p)); }") == ""
+}
+
+test "c#: the mark of the root can be a folder" {
+    let up = "static string Top() { var at = Directory.GetCurrentDirectory(); while (!Directory.Exists(Path.Combine(at, \".git\"))) at = Directory.GetParent(at)!.FullName; return at; }"
+    assert places_in("T/A.cs", "class A { $up void T() { Directory.GetFiles(Path.Combine(Top(), \"docs\")); } }") == "m:.git/docs"
+}

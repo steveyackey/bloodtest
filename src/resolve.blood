@@ -1651,6 +1651,19 @@ fn Plan.link_place(mut p: Plan, nodes: Vec<Node>, dirs: Set<str>, i: u64, n: Nod
     }
 }
 
+/// `m:MARK/path`: a path from the nearest folder above `dir` that has MARK.
+fn Plan.marked_place(p: Plan, dirs: Set<str>, dir: str, place: str) -> Option<str> {
+    if !place.starts_with("m:") { return .None }
+    let cut = place.find("/") ?? place.len()
+    let mark = place[2..cut].clone()
+    if mark == ".git" { return if cut == place.len() { .Some("") } else { norm(place[cut + 1..place.len()].clone()) } }
+    for d in upward(dir) {
+        let to = in_dir(d, mark)
+        if p.graph.index.contains(to) || dirs.contains(to) { return norm("$d/${place[cut..place.len()]}") }
+    }
+    .None
+}
+
 fn in_tests(path: str, home: str) -> bool { below(path, home).starts_with("tests/") }
 
 /// Folders that the modules which a file imports can give it.
@@ -1781,8 +1794,19 @@ fn readers(nodes: Vec<Node>, man: Map<str, str>, rules: Vec<Rule>, mut p: Plan) 
                 if n.facts.walks { for to in more { p.link_place(nodes, dirs, i, n, to) } }
             }
         } else if is_test && n.facts.walks {
-            p.link_place(nodes, dirs, i, n, "")
-            if n.facts.opens { continue }
+            let all = n.lang != .Cs
+            for r in n.facts.refs {
+                if n.lang != .Cs || !r.starts_with("!at ") { continue }
+                let to = p.marked_place(dirs, dir, r[4..r.len()]) ?? {
+                    all = true
+                    break
+                }
+                p.link_place(nodes, dirs, i, n, to)
+            }
+            if all {
+                p.link_place(nodes, dirs, i, n, "")
+                if n.facts.opens { continue }
+            }
         }
         let named: Set<str> = Set.new()
         for r in n.facts.refs { if r.starts_with("%") { for w in r[1..r.len()].clone().split("/") { named.insert(w.clone()) } } }
