@@ -1,3 +1,10 @@
+## 0.4.4 (2026-12-26)
+
+### Fixed
+
+- A base class of C# tests does not depend on the other base classes below it
+- Reflection on the assembly of a C# type looks in the project of that type
+
 ## 0.4.3 (2026-12-26)
 
 ### Fixed
