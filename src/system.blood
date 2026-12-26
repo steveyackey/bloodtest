@@ -1,0 +1,146 @@
+namespace bloodtest;
+
+// What the system knows, asked for without any other program.
+
+/// What the standard library has no word for. Not all of it is there on every system, so each call
+/// stands behind a look at which one this is.
+pub shareable extern service Kernel {
+    // Linux and macOS.
+    fn getsid(pid: i32) -> i32 = "getsid";
+    fn kill(pid: i32, signal: i32) -> i32 = "kill";
+    fn ioctl(fd: i32, what: u64) -> i32 = "ioctl";
+    fn leave(code: i32) = "_exit";
+    fn execvp(name: std.ffi.CStr, @ptr args: [u64]) -> i32 = "execvp";
+    fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, over: i32) -> i32 = "setenv";
+    fn statvfs(path: std.ffi.CStr, mut to: Room) -> i32 = "statvfs";
+    // macOS.
+    fn proc_listallpids(@ptr mut to: [i32], bytes: i32) -> i32 = "proc_listallpids";
+    fn proc_pidinfo(pid: i32, what: i32, arg: u64, mut to: Born, bytes: i32) -> i32 = "proc_pidinfo";
+    fn sysctl(@ptr name: [i32], words: u32, @ptr mut to: [u8], mut bytes: u64, with: u64, len: u64) -> i32 = "sysctl";
+    fn mach_host_self() -> u32 = "mach_host_self";
+    fn host_statistics64(host: u32, what: i32, mut to: Pages, mut words: u32) -> i32 = "host_statistics64";
+    fn getpagesize() -> i32 = "getpagesize";
+    // Windows.
+    fn global_memory_status(mut to: Memory) -> i32 = "GlobalMemoryStatusEx";
+    fn disk_free_space(@ptr path: [u16], mut free: u64, all: u64, all_free: u64) -> i32 = "GetDiskFreeSpaceExW";
+    fn create_file(@ptr path: [u16], access: u32, share: u32, how: u32, more: Opening) -> u64 = "CreateFile2";
+    fn close_handle(handle: u64) -> i32 = "CloseHandle";
+    fn get_last_error() -> u32 = "GetLastError";
+    fn create_port(handle: u64, port: u64, key: u64, threads: u32) -> u64 = "CreateIoCompletionPort";
+    fn next_of_port(port: u64, mut bytes: u32, mut key: u64, mut what: u64, ms: u32) -> i32 = "GetQueuedCompletionStatus";
+    fn post_to_port(port: u64, bytes: u32, key: u64, what: u64) -> i32 = "PostQueuedCompletionStatus";
+    fn ask_file_system(handle: u64, what: u32, from: u64, from_len: u32, to: u64, to_len: u32, bytes: u64, waits: u64) -> i32 = "DeviceIoControl";
+    fn local_alloc(how: u32, bytes: u64) -> u64 = "LocalAlloc";
+    fn local_free(at: u64) -> u64 = "LocalFree";
+}
+
+/// `struct statvfs`, with some space behind it.
+@repr(C)
+pub struct Room { words: [u64; 32] }
+
+/// `struct proc_bsdinfo` of macOS, 136 bytes. The last two are when it was started.
+@repr(C)
+pub struct Born { words: [u64; 17] }
+
+/// `struct vm_statistics64` of macOS up to its first revision.
+@repr(C)
+pub struct Pages { counts: [u32; 38] }
+
+/// `MEMORYSTATUSEX` of Windows.
+@repr(C)
+pub struct Memory { size: u32, load: u32, all: u64, free: u64, rest: [u64; 5] }
+
+/// `CREATEFILE2_EXTENDED_PARAMETERS` of Windows.
+@repr(C)
+pub struct Opening { size: u32, attributes: u32, flags: u32, quality: u32, security: u64, template: u64 }
+
+/// The programs of this machine, by their numbers.
+fn numbers() -> Vec<i32> needs { Kernel, std.sys.Fs } {
+    let out: Vec<i32> = []
+    if std.os.target() is .MacOs {
+        let all: Vec<i32> = Vec.filled(65536, 0)
+        let n = Kernel.proc_listallpids(mut all, 262144)
+        for i in 0..all.len() { if i.to_i64() < n.to_i64() && all[i] > 0 { out.push(all[i]) } }
+        return out
+    }
+    let all = std.sys.Fs.list("/proc") ?? return out
+    for e in all { out.push((std.num.parse_i64(e.name) ?? continue).to_i32()) }
+    out
+}
+
+/// The command line of a program, or nothing if it cannot be seen.
+fn words_by(pid: i32) -> str needs { Kernel, std.sys.Fs } {
+    if std.os.target() is .MacOs {
+        // CTL_KERN, KERN_PROCARGS2: how many words, the file, the words and the variables.
+        let name: Vec<i32> = [1, 49, pid]
+        let to: Vec<u8> = Vec.filled(1048576, 0)
+        let len = to.len()
+        if Kernel.sysctl(name, 3, mut to, mut len, 0, 0) != 0 || len < 4 { return "" }
+        return words_of(to.slice(0, std.num.min(len, to.len())))
+    }
+    read_or_nothing("/proc/$pid/cmdline").replace("\0", " ")
+}
+
+/// The words of a command line as macOS keeps them.
+pub fn words_of(d: Vec<u8>) -> str {
+    if d.len() < 4 { return "" }
+    let count = d[0].to_u64() + d[1].to_u64() * 256 + d[2].to_u64() * 65536
+    let at: u64 = 4
+    while at < d.len() && d[at] != 0 { at += 1 }
+    while at < d.len() && d[at] == 0 { at += 1 }
+    let out: Vec<str> = []
+    while at < d.len() && out.len() < count {
+        let end = std.bytes.find_byte(d, at, d.len(), 0)
+        out.push(std.text.from_utf8_lossy(d.slice(at, end)))
+        at = end + 1
+    }
+    std.text.join(out, " ")
+}
+
+/// When a program was started, as the system counts it: two that had the same number differ in that.
+fn born_at(pid: i32) -> str needs { Kernel, std.sys.Fs } {
+    if std.os.target() is .MacOs {
+        let born = Born { words: [0; 17] }
+        if Kernel.proc_pidinfo(pid, 3, 0, mut born, 136) != 136 { return "" }
+        return "${born.words[15]}.${born.words[16]}"
+    }
+    let stat = read_or_nothing("/proc/$pid/stat")
+    // The name, in brackets, can have spaces.
+    let rest = std.text.split_whitespace(stat[(stat.find(") ") ?? return "") + 2..stat.len()])
+    if rest.len() > 19 { rest[19].clone() } else { "" }
+}
+
+/// How much memory can be had without taking it from others, if the system says so.
+pub fn free_memory() -> Option<u64> needs { Kernel, std.sys.Fs } {
+    if std.os.target() is .Windows {
+        let m = Memory { size: 64, load: 0, all: 0, free: 0, rest: [0; 5] }
+        return if Kernel.global_memory_status(mut m) == 0 { .None } else { .Some(m.free) }
+    }
+    if std.os.target() is .MacOs {
+        let p = Pages { counts: [0; 38] }
+        let words: u32 = 38
+        if Kernel.host_statistics64(Kernel.mach_host_self(), 4, mut p, mut words) != 0 { return .None }
+        // Free, inactive and purgeable.
+        let n = p.counts[0].to_u64() + p.counts[2].to_u64() + p.counts[22].to_u64()
+        return .Some(n * Kernel.getpagesize().to_i64().to_u64())
+    }
+    for l in read_or_nothing("/proc/meminfo").lines() {
+        if l.starts_with("MemAvailable:") { return .Some((std.num.parse_u64(std.text.split_whitespace(l)[1]) ?? return .None) * 1024) }
+    }
+    .None
+}
+
+/// How much is free on the disk that a folder lies on, in units of 1024 bytes.
+pub fn free_disk(dir: str) -> Option<u64> needs { Kernel } {
+    if std.os.target() is .Windows {
+        let free: u64 = 0
+        return if Kernel.disk_free_space(std.sys.to_win32_wide_path(dir), mut free, 0, 0) == 0 { .None } else { .Some(free / 1024) }
+    }
+    let r = Room { words: [0; 32] }
+    provide { std.mem.Arena } {
+        if Kernel.statvfs(std.ffi.CStr.from_str(dir) ?? return .None, mut r) != 0 { return .None }
+    }
+    // macOS counts blocks in half a word.
+    let blocks = if std.os.target() is .MacOs { r.words[3] & 0xFFFFFFFF } else { r.words[4] }
+    .Some(blocks * (r.words[1] / 512) / 2)
+}

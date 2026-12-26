@@ -96,29 +96,10 @@ pub fn blood_late(said: str) -> bool {
     late
 }
 
-/// The numbers that `du` or `df` print in one column, with the last word of their line.
-fn sizes(line: Vec<str>, column: u64) -> Vec<(u64, str)> needs { std.sys.Process } {
-    let out: Vec<(u64, str)> = []
-    let cmd = std.sys.argv_command(line)
-    cmd.stdout = std.sys.Stream.Capture
-    cmd.stderr = std.sys.Stream.Null
-    let done = std.sys.run_bytes(cmd, 1048576) ?? return out
-    for l in std.text.from_utf8_lossy(done.stdout).lines() {
-        let w = std.text.split_whitespace(l)
-        if w.len() <= column { continue }
-        out.push((std.num.parse_u64(w[column]) ?? continue, w[w.len() - 1].clone()))
-    }
-    out
-}
-
-/// The size of each store by the name of its folder.
-fn store_sizes(dir: str) -> Vec<(u64, str)> needs { std.sys.Fs, std.sys.Process } {
+/// The size of each store by the name of its folder, in units of 1024 bytes.
+fn store_sizes(dir: str) -> Vec<(u64, str)> needs { std.sys.Fs } {
     let all = std.sys.Fs.list(dir) ?? return []
-    if std.os.windows() { return [(size_below("$dir/${e.name}") / 1024, e.name.clone()) for e in all] }
-    let line: Vec<str> = ["du", "-sk"]
-    for e in all { line.push("$dir/${e.name}") }
-    if line.len() == 2 { return [] }
-    [(s.0, base_name(s.1)) for s in sizes(line, 0)]
+    [(size_below("$dir/${e.name}") / 1024, e.name.clone()) for e in all]
 }
 
 /// How much the stores may take here, in units of 1024 bytes.
@@ -133,9 +114,8 @@ fn disk_floor() -> u64 needs { std.sys.Env } {
 }
 
 /// Whether a store that was just used has to go, for the sake of the disk.
-fn no_room(dir: str, most: u64, floor: u64) -> bool needs { std.sys.Fs, std.sys.Process } {
-    let free = sizes(["df", "-Pk", dir.clone()], 3)
-    if !free.is_empty() && free[free.len() - 1].0 < floor { return true }
+fn no_room(dir: str, most: u64, floor: u64) -> bool needs { Kernel, std.sys.Fs } {
+    if free_disk(dir) is .Some(free) { if free < floor { return true } }
     let sum: u64 = 0
     for s in store_sizes(dir) { sum += s.0 }
     sum > most
@@ -143,7 +123,7 @@ fn no_room(dir: str, most: u64, floor: u64) -> bool needs { std.sys.Fs, std.sys.
 
 /// Makes room before a run: drops the stores that were used the longest ago until the rest takes no
 /// more than half of the limit.
-fn trim_stores(dir: str, most: u64) needs { std.sys.Fs, std.sys.Process } {
+fn trim_stores(dir: str, most: u64) needs { std.sys.Fs } {
     let sum: u64 = 0
     let sized: Vec<(i64, u64, str)> = []
     for s in store_sizes(dir) {

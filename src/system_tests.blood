@@ -1,0 +1,29 @@
+namespace bloodtest;
+
+test "the words of a program on macOS" {
+    assert words_of(std.bytes.of_str("\x02\0\0\0/bin/x\0\0\0x\0a b\0HOME=/h\0")) == "x a b"
+    assert words_of([]) == ""
+}
+
+test "this system says what it has" {
+    provide { std.sys.Host, Kernel } {
+        assert (free_memory() ?? 0) > 1000000
+        assert (free_disk(".") ?? 0) > 1000
+        if std.os.target() is .Windows { return }
+        let own = std.os.current_pid().to_i32()
+        assert numbers().contains(own)
+        assert !words_by(own).is_empty()
+        assert !born_at(own).is_empty() && born_at(own) == born_at(own)
+        assert born_at(own) != born_at(1)
+    }
+}
+
+test "variables in front of a call" {
+    let words: Vec<str> = ["env", "A=1", "env", "B+=x y", "C+=z", "go", "test", "D=4"]
+    let env: Vec<(str, str)> = [("B", "b"), ("A", "0")]
+    assert take_vars(mut words, mut env)
+    assert words == ["go", "test", "D=4"]
+    assert env.contains(("A", "1")) && env.contains(("B", "b x y")) && env.contains(("C", "z")) && env.len() == 3
+    let plain: Vec<str> = ["env", "-i", "x"]
+    assert !take_vars(mut plain, mut env) && plain.len() == 3
+}

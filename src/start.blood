@@ -1,18 +1,11 @@
 namespace bloodtest;
 
-/// What the standard library has no word for.
-pub shareable extern service Kernel {
-    fn getsid(pid: i32) -> i32 = "getsid";
-    fn kill(pid: i32, signal: i32) -> i32 = "kill";
-    fn ioctl(fd: i32, what: u64) -> i32 = "ioctl";
-    fn leave(code: i32) = "_exit";
-    fn execvp(name: std.ffi.CStr, @ptr args: [u64]) -> i32 = "execvp";
-}
-
-/// Goes on as another program, with the same terminal and number. Returns only if it cannot be started.
-pub fn become(line: Vec<str>) needs { Kernel } {
+/// Goes on as another program, with the same terminal and number and some
+/// more variables. Returns only if it cannot be started.
+pub fn become(vars: Vec<(str, str)>, line: Vec<str>) needs { Kernel } {
     if std.os.target() is .Windows { return }
     provide { std.mem.Arena } {
+        for v in vars { let _ = Kernel.setenv(std.ffi.CStr.from_str(v.0) ?? return, std.ffi.CStr.from_str(v.1) ?? return, 1) }
         let all: Vec<std.ffi.CStr> = []
         for w in line { all.push(std.ffi.CStr.from_str(w) ?? return) }
         let at_: Vec<u64> = [c.as_ptr() for c in all]
@@ -51,29 +44,6 @@ pub fn close_to_children() needs { Kernel, std.sys.Fs } {
 /// Where the tools that run now are noted, by the numbers of their sessions.
 fn running_dir(root: str) -> str { "$root/.bloodtest/running" }
 
-/// The programs of this machine that can be seen, with their command lines.
-fn programs() -> Vec<(i32, str)> needs { std.sys.Fs, std.sys.Process } {
-    let out: Vec<(i32, str)> = []
-    if std.sys.Fs.exists("/proc/self/cmdline") ?? false {
-        let all = std.sys.Fs.list("/proc") ?? return out
-        for e in all {
-            let pid = std.num.parse_i64(e.name) ?? continue
-            out.push((pid.to_i32(), read_or_nothing("/proc/${e.name}/cmdline").replace("\0", " ")))
-        }
-        return out
-    }
-    let cmd = std.sys.argv_command(["ps", "-Axo", "pid=,command="])
-    cmd.stdout = std.sys.Stream.Capture
-    let done = std.sys.run_bytes(cmd, 67108864) ?? return out
-    for l in std.text.from_utf8_lossy(done.stdout).lines() {
-        let line = l.trim().clone()
-        let at = line.find(" ") ?? continue
-        let pid = std.num.parse_i64(line[0..at]) ?? continue
-        out.push((pid.to_i32(), line[at..line.len()].clone()))
-    }
-    out
-}
-
 /// Whether a command line is that of a program in which Blood runs tests: one made of them, or, on
 /// macOS, Blood itself as a worker.
 pub fn runs_tests(line: str) -> bool { line.contains("/.k2-cohort.") || line.contains(".blood-tmp-") || line.contains("--internal-arm64-test-worker") }
@@ -81,24 +51,9 @@ pub fn runs_tests(line: str) -> bool { line.contains("/.k2-cohort.") || line.con
 /// Ends the test programs that Blood has left behind in a session: one that loops goes on for ever
 /// when its `blood test` is stopped. Each is a group of its own, but
 /// the session stays the same.
-fn end_left(session: i32) needs { Kernel, std.sys.Fs, std.sys.Process } {
+fn end_left(session: i32) needs { Kernel, std.sys.Fs } {
     if std.os.target() is .Windows { return }
-    for p in programs() { if runs_tests(p.1) && Kernel.getsid(p.0) == session { let _ = Kernel.kill(p.0, SIGKILL) } }
-}
-
-/// When a program was started, as the system writes it: two that had the same number differ in that.
-fn born_at(pid: i32) -> str needs { std.sys.Fs, std.sys.Process } {
-    let stat = read_or_nothing("/proc/$pid/stat")
-    if !stat.is_empty() {
-        // The name, in brackets, can have spaces.
-        let rest = std.text.split_whitespace(stat[(stat.find(") ") ?? return "") + 2..stat.len()])
-        return if rest.len() > 19 { rest[19].clone() } else { "" }
-    }
-    let cmd = std.sys.argv_command(["ps", "-o", "lstart=", "-p", "$pid"])
-    cmd.stdout = std.sys.Stream.Capture
-    cmd.stderr = std.sys.Stream.Null
-    let done = std.sys.run_bytes(cmd, 65536) ?? return ""
-    std.text.from_utf8_lossy(done.stdout).trim().clone()
+    for p in numbers() { if Kernel.getsid(p) == session && runs_tests(words_by(p)) { let _ = Kernel.kill(p, SIGKILL) } }
 }
 
 /// Ends what an earlier bloodtest in this checkout had started and did not live to end.
@@ -209,28 +164,3 @@ pub fn run_tool(root: str, line: Vec<str>, dir: str, voice: Voice, limit_ns: u64
 
 /// Whether the call is one of Blood's, behind the variables it is given.
 fn made_programs(line: Vec<str>) -> bool { line.contains("blood") }
-
-/// How much memory can be had without taking it from others, if the system says so.
-pub fn free_memory() -> Option<u64> needs { std.sys.Fs, std.sys.Process } {
-    for l in read_or_nothing("/proc/meminfo").lines() {
-        if l.starts_with("MemAvailable:") { return .Some((std.num.parse_u64(std.text.split_whitespace(l)[1]) ?? return .None) * 1024) }
-    }
-    if !(std.os.target() is .MacOs) { return .None }
-    let cmd = std.sys.argv_command(["vm_stat"])
-    cmd.stdout = std.sys.Stream.Capture
-    let done = std.sys.run_bytes(cmd, 1048576) ?? return .None
-    vm_free(std.text.from_utf8_lossy(done.stdout))
-}
-
-/// The same from what vm_stat of macOS prints.
-pub fn vm_free(text: str) -> Option<u64> {
-    let page: u64 = 0
-    let pages: u64 = 0
-    for l in text.lines() {
-        if l.contains("page size of ") { page = std.num.parse_u64(l.split("page size of ")[1].split(" ")[0]) ?? 0 }
-        if ["Pages free:", "Pages inactive:", "Pages speculative:", "Pages purgeable:"].any({ w => l.starts_with(w) }) {
-            pages += std.num.parse_u64(l.split(":")[1].replace(".", "").trim()) ?? 0
-        }
-    }
-    if page == 0 { .None } else { .Some(page * pages) }
-}

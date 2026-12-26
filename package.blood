@@ -1,7 +1,11 @@
 Package {
     name: "bloodtest"
     entry: "bloodtest.main"
-    ffi: Ffi { symbols: ["getsid", "kill", "ioctl", "_exit", "execvp"] }
+    ffi: Ffi { symbols: [
+        "getsid", "kill", "ioctl", "_exit", "execvp", "setenv", "statvfs"
+        "proc_listallpids", "proc_pidinfo", "sysctl", "mach_host_self", "host_statistics64", "getpagesize"
+        "GlobalMemoryStatusEx", "GetDiskFreeSpaceExW", "CreateFile2", "CloseHandle", "GetLastError", "CreateIoCompletionPort", "GetQueuedCompletionStatus", "PostQueuedCompletionStatus", "DeviceIoControl", "LocalAlloc", "LocalFree"
+    ] }
     deps: [
         Dep { name: "xml", source: .Blood }
         Dep { name: "watch", source: .Blood, caps: [.Clock, .Env, .Fs], allow_ffi: true }

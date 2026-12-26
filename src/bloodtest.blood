@@ -48,53 +48,52 @@ struct Base { prints: Map<str, str>, hashes: Map<str, str> }
 
 fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$s\n") ?? () }
 
-/// Stands behind all that Git answers. Once in a great many calls a program's output was empty though
-/// the program ended well, and a list of files that is cut short would hide tests.
-const ANSWER_END: str = "\n-- all of it --"
-const WITH_END: str = "\"$@\" && printf '\\n-- all of it --'"
-
-/// What Git answers, or `.None` with its complaint in `why`.
-fn ask_git(args: Vec<str>, dir: str, mut why: str) -> Option<Vec<u8>> needs { std.sys.Process } {
-    // There is no such shell on Windows, nor has it been seen there.
-    let marked = !std.os.windows()
-    let line: Vec<str> = if marked { ["sh", "-c", WITH_END, "sh", "git"] } else { ["git"] }
+/// What Git answers, or `.None` with its complaint in `why`. It writes into a file: once in a great
+/// many calls what came through a pipe was empty though the program ended well, and a list of files
+/// that is cut short would hide tests.
+fn ask_git(args: Vec<str>, dir: str, mut why: str) -> Option<Vec<u8>> needs { std.sys.Clock, std.os.Libc, Vars, std.sys.Fs, std.sys.Process } {
+    let line: Vec<str> = ["git"]
     line.append_cloned(args)
-    for _ in 0..3 {
-        let cmd = std.sys.argv_command(line)
-        cmd.stdout = std.sys.Stream.Capture
-        cmd.stderr = std.sys.Stream.Capture
-        if !dir.is_empty() { std.sys.in_dir(mut cmd, dir) }
-        let done = std.sys.run_bytes(cmd, 1073741824) ?? {
-            why = "cannot start git"
+    let base = temp_in(Vars.all())
+    // A new folder that is only for this user.
+    let pid = std.os.current_pid().to_i32()
+    let to = ""
+    let n: u64 = 0
+    while to.is_empty() {
+        let name = std.os.temp_name(base, "bloodtest", pid, std.sys.Clock.now() + n)
+        // Refuses one that is there.
+        if (try std.os.mkdir(name, 448)).is_ok() { to = name } else { n += 1 }
+        if n > 64 {
+            why = "cannot write to $base, where what git answers is kept meanwhile"
             return .None
         }
-        if done.status != (std.sys.Exit.Code { code: 0 }) {
-            why = "git: ${std.text.from_utf8_lossy(done.stderr).trim()}"
-            return .None
-        }
-        if !marked { return .Some(done.stdout.clone()) }
-        if without_end(done.stdout) is .Some(all) { return .Some(all) }
     }
-    why = "git ended well, but its answer was cut short"
-    .None
+    defer { std.sys.Fs.remove_tree(to) ?? () }
+    let cmd = std.sys.argv_command(line)
+    cmd.stdout = .File { path: "$to/answer" }
+    cmd.stderr = std.sys.Stream.Capture
+    if !dir.is_empty() { std.sys.in_dir(mut cmd, dir) }
+    let done = std.sys.run_bytes(cmd, 1073741824) ?? {
+        why = "cannot start git"
+        return .None
+    }
+    if done.status != (std.sys.Exit.Code { code: 0 }) {
+        why = "git: ${std.text.from_utf8_lossy(done.stderr).trim()}"
+        return .None
+    }
+    .Some(std.sys.Fs.read("$to/answer") ?? {
+        why = "cannot read what git answered"
+        return .None
+    })
 }
 
-/// An answer without the mark at its end; `.None` if that is not there.
-pub fn without_end(d: Vec<u8>) -> Option<Vec<u8>> {
-    let mark = std.bytes.of_str(ANSWER_END)
-    if d.len() < mark.len() { return .None }
-    let at = d.len() - mark.len()
-    if d.slice(at, d.len()) != mark { return .None }
-    .Some(d.slice(0, at))
-}
-
-fn git(args: Vec<str>, dir: str) -> str needs { std.sys.Process } fails { Failed } {
+fn git(args: Vec<str>, dir: str) -> str needs { std.sys.Clock, std.os.Libc, Vars, std.sys.Fs, std.sys.Process } fails { Failed } {
     let why = ""
     let all = ask_git(args, dir, mut why) ?? fail Failed { why }
     std.text.from_utf8_lossy(all)
 }
 
-fn listed(root: str, kind: Vec<str>) -> Vec<str> needs { std.sys.Process } fails { Failed } {
+fn listed(root: str, kind: Vec<str>) -> Vec<str> needs { std.sys.Clock, std.os.Libc, Vars, std.sys.Fs, std.sys.Process } fails { Failed } {
     let paths: Vec<str> = []
     let args: Vec<str> = ["ls-files", "-z"]
     args.append_cloned(kind)
@@ -224,7 +223,7 @@ fn ordered(text: str) -> Vec<str> {
     out
 }
 
-fn look(place: Place, move local: Local) -> World needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Failed, std.sys.IoError } {
+fn look(place: Place, move local: Local) -> World needs { std.os.Libc, Vars, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Failed, std.sys.IoError } {
     let root = place.root.clone()
     let old = read_or_empty("$root/$GRAPH_FILE")
     // Git takes the longest to look for files that it does not know, so that goes on beside the rest.
@@ -263,12 +262,12 @@ fn look(place: Place, move local: Local) -> World needs { std.sys.Env, std.sys.F
     World { place: place.clone(), root, prefix: place.prefix.clone(), fresh, mode, nodes, man, plan, local, work, base: .None, notes: [], cores: std.tasks.Tasks.width() }
 }
 
-fn find_place() -> Place needs { std.sys.Process } fails { Failed } {
+fn find_place() -> Place needs { std.sys.Clock, std.os.Libc, Vars, std.sys.Fs, std.sys.Process } fails { Failed } {
     let at = git(["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--show-prefix"], "")?.lines()
     Place { root: at[0].clone(), common: at[1].clone(), prefix: if at.len() > 2 { norm(at[2]) ?? "" } else { "" } }
 }
 
-fn open_world(place: Place) -> World needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Failed, std.sys.IoError } {
+fn open_world(place: Place) -> World needs { std.os.Libc, Vars, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Failed, std.sys.IoError } {
     look(place, parse_local(read_or_empty("${place.root}/$LOCAL_DIR/local")))?
 }
 
@@ -292,7 +291,7 @@ fn busy(root: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
 
 /// One run in a checkout at a time: two would build into the same folders and mix up their reports.
 /// Who has waited looks afresh, and passes over what the other has just run.
-fn run_alone(place: Place, move base: Option<Base>, ask: Ask) -> u8 needs { Kernel, Vars, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+fn run_alone(place: Place, move base: Option<Base>, ask: Ask) -> u8 needs { std.os.Libc, Kernel, Vars, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     if busy(place.root)? { say("waiting for another bloodtest in this checkout") }
     std.sys.Fs.with_lock("${place.root}/$LOCAL_DIR/lock", .Exclusive) {
         // One that was killed could not end what it had started.
@@ -355,13 +354,13 @@ fn share(place: Place, good: Vec<(str, str)>, bad: Vec<(str, str)>, picks: Vec<(
     let _ = done
 }
 
-fn git_bytes(args: Vec<str>, dir: str) -> Option<Vec<u8>> needs { std.sys.Process } {
+fn git_bytes(args: Vec<str>, dir: str) -> Option<Vec<u8>> needs { std.sys.Clock, std.os.Libc, Vars, std.sys.Fs, std.sys.Process } {
     let why = ""
     ask_git(args, dir, mut why)
 }
 
 /// The state at the commit where this branch left `ref`. Only files that differ are read from Git.
-fn base_at(w: World, ref_: str) -> Base needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Failed } {
+fn base_at(w: World, ref_: str) -> Base needs { std.sys.Clock, std.os.Libc, Vars, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Failed } {
     let commit = (git(["merge-base", ref_.clone(), "HEAD"], w.root) catch { Failed { .. } => fail Failed { why: "no common commit of $ref_ and this branch is here: a CI checkout may have to fetch more history" } }).trim().clone()
     let there: Set<str> = Set.new()
     for p in git(["ls-tree", "-r", "--name-only", "-z", commit.clone()], w.root)?.split("\0") { if !p.is_empty() && p != GRAPH_FILE && p != TIMES_FILE { there.insert(p.clone()) } }
@@ -626,7 +625,7 @@ fn keep_said(mut t: Tally, root: str, b: Batch, said: str) -> str needs { std.sy
     path
 }
 
-fn Tally.note(mut t: Tally, units: Vec<Unit>, prints: Map<u64, str>, b: Batch, v: Verdict, ours: bool, end: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+fn Tally.note(mut t: Tally, units: Vec<Unit>, prints: Map<u64, str>, b: Batch, v: Verdict, ours: bool, end: bool) needs { std.os.Libc, Vars, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let root = t.w.root.clone()
     let lost = [i for i in b.units if !v.passed.contains(i) && !v.failed.contains(i)]
     let path = if v.failed.is_empty() && lost.is_empty() { "" } else { keep_said(mut t, root, b, v.said) }
@@ -668,7 +667,7 @@ fn Tally.note(mut t: Tally, units: Vec<Unit>, prints: Map<u64, str>, b: Batch, v
 /// Paths that were asked for and that have no tests at all.
 fn untested(w: World, ask: Ask) -> Vec<str> { [p.clone() for p in ask.within if !w.plan.units.any({ u => lies_at(u, p) })] }
 
-fn run(move w: World, ask: Ask) -> u8 needs { Kernel, Vars, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+fn run(move w: World, ask: Ask) -> u8 needs { std.os.Libc, Kernel, Vars, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let none = untested(w, ask)
     if !none.is_empty() { fail Failed { why: "no tests at ${std.text.join(none, ", ")}" } }
     let picked: Set<u64> = Set.new()
@@ -851,7 +850,7 @@ fn blood_one(how: How, units: Vec<Unit>, all: Vec<Batch>, k: u64, on: std.sync.A
 }
 
 /// Takes down how the packages of Blood went, in the order in which they end.
-fn hear(mut t: Tally, units: Vec<Unit>, prints: Map<u64, str>, all: Vec<Batch>, ends: std.sync.Channel<(u64, Option<Verdict>)>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { Failed } {
+fn hear(mut t: Tally, units: Vec<Unit>, prints: Map<u64, str>, all: Vec<Batch>, ends: std.sync.Channel<(u64, Option<Verdict>)>) needs { std.os.Libc, Vars, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { Failed } {
     for n in 0..all.len() {
         let (k, got) = ends.recv() ?? return
         let v = got ?? {
@@ -872,19 +871,18 @@ fn run_browser(place: Place, how: How, units: Vec<Unit>, b: Batch) -> Verdict ne
     std.sys.Fs.with_lock("${place.common}/bloodtest/browser", .Exclusive) { run_apart(how, units, b, "${place.root}/$LOCAL_DIR/report")? }?
 }
 
-/// Exits with 3 if something listens at one of the ports.
-const PORTS_TAKEN: str = r"const net = require('net')
-let left = 0
-for (const p of process.argv.slice(1)) for (const host of ['127.0.0.1', '::1']) {
-  left++
-  const s = net.connect({ port: +p, host })
-  s.setTimeout(1000, () => s.destroy())
-  s.on('connect', () => process.exit(3)).on('error', () => {}).on('close', () => { if (!--left) process.exit(0) })
+/// Whether something listens at a port of this machine.
+fn is_taken(port: u16) -> bool needs { std.os.Libc } {
+    for a in [std.sys.SocketAddr.localhost(port), std.sys.SocketAddr.localhost_v6(port)] {
+        let line = std.os.tcp_connect_addr(a, .Some(std.os.Timespec { sec: 0, nsec: 500000000 })) ?? continue
+        std.os.close(move line) ?? ()
+        return true
+    }
+    false
 }
-"
 
 /// Whether Playwright starts the application from this checkout for sure.
-fn serves_itself(root: str, units: Vec<Unit>, b: Batch, man: Map<str, str>) -> bool needs { std.sys.Env, std.sys.Process } {
+fn serves_itself(root: str, units: Vec<Unit>, b: Batch, man: Map<str, str>) -> bool needs { std.os.Libc, std.sys.Env, std.sys.Process } {
     for m in man.keys_view() {
         if !is_browser_config(m) || dir_name(m) != b.dir { continue }
         let text = man.get(m) ?? ""
@@ -892,12 +890,7 @@ fn serves_itself(root: str, units: Vec<Unit>, b: Batch, man: Map<str, str>) -> b
         if c.servers.is_empty() { return false }
         if !c.reuses || (std.sys.Env.var("CI").is_some() && text.contains("process.env.CI")) { return true }
         if !c.ports_clear { return false }
-        let line: Vec<str> = ["node", "-e", PORTS_TAKEN, "--"]
-        for p in c.ports { line.push("$p") }
-        let cmd = std.sys.argv_command(line)
-        std.sys.in_dir(mut cmd, root)
-        let done = std.sys.Process.run_status(cmd) ?? return false
-        return done.status == (std.sys.Exit.Code { code: 0 })
+        return !c.ports.any({ p => is_taken(p.to_u16()) })
     }
     false
 }
@@ -905,7 +898,7 @@ fn serves_itself(root: str, units: Vec<Unit>, b: Batch, man: Map<str, str>) -> b
 /// Writes down how units went. A pass is one of the files as they were before and after: what was
 /// edited, or written by the tests, in the meantime was perhaps not what ran.
 /// Of `v`, `late` are here those that passed with what Blood had kept.
-fn settle(mut w: World, units: Vec<Unit>, prints: Map<u64, str>, v: Verdict, asked: Map<u64, Vec<str>>, programs: Map<u64, str>, mut moved: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Failed, std.sys.IoError } {
+fn settle(mut w: World, units: Vec<Unit>, prints: Map<u64, str>, v: Verdict, asked: Map<u64, Vec<str>>, programs: Map<u64, str>, mut moved: u64) needs { std.os.Libc, Vars, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Failed, std.sys.IoError } {
     let after = look(w.place, w.local.clone())?
     after.notes = w.notes.clone()
     let apps: Map<u64, App> = Map.new()
@@ -976,7 +969,7 @@ fn keep_watch(place: Place, ask: Ask) needs { Kernel, Vars, std.os.Libc, std.sys
     }
 }
 
-fn rounds(place: Place, ask: Ask, rest: u64 -> ()) needs { Kernel, Vars, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+fn rounds(place: Place, ask: Ask, rest: u64 -> ()) needs { std.os.Libc, Kernel, Vars, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let now = ask.clone()
     let on = true
     while on {
@@ -1031,9 +1024,9 @@ fn reads(place: Place, ask: Ask) -> u8 needs { Kernel, Vars, std.os.Libc, std.sy
         let (chosen, _, _) = choose(mut w, all)
         let units = w.plan.units.clone()
         let own = own_dir(root)?
-        if !tells_reads(own) { fail Failed { why: "this file system does not say when files are read (it may be mounted with noatime)" } }
+        if !tells_reads(own) { fail Failed { why: if std.os.windows() { "this file system does not say when files are opened (it may be that of another machine)" } else { "this file system does not say when files are read (it may be mounted with noatime)" } } }
         let how = How { root: root.clone(), man: w.man.clone(), seconds: if ask.seconds > 0 { ask.seconds } else { BLOOD_SECONDS }, fresh: false, ci: false, jobs: 0, straight: false, kept: stores_dir(root), stores: stores_limit(), floor: disk_floor(), watched: true }
-        let mark = "$own/read-mark"
+        let files: Vec<str> = [f.path.clone() for f in w.nodes]
         let rules: Map<str, Set<str>> = Map.new()
         let bad: u64 = 0
         for c in chosen {
@@ -1041,19 +1034,15 @@ fn reads(place: Place, ask: Ask) -> u8 needs { Kernel, Vars, std.os.Libc, std.sy
             let b = Batch { runner: u.runner, dir: u.dir.clone(), units: [c.unit], whole: false, settings: if u.runner == .Pytest { std.text.join(py_line(root, u.dir), "\t") } else { u.settings.clone() } }
             // Compilers read what the tests do not, so it is built before.
             let twice = u.runner == .Cargo || u.runner == .Dotnet || u.runner == .Go
-            let went = Verdict { passed: [], failed: [] }
-            for n in 0..2u64 {
-                if n == 0 && !twice { continue }
-                for f in w.nodes { put_back("$root/${f.path}") }
-                set_mark(mark)
-                went = if u.runner == .Blood { run_blood(how, u, c.unit)? } else { run_apart(how, units, b, "$own/report")? }
-            }
-            let seen = read_since(root, mark)
+            if twice { let _ = run_apart(how, units, b, "$own/report")? }
+            let (how_it_went, seen, blind) = while_watched(root, files) { try { if u.runner == .Blood { run_blood(how, u, c.unit)? } else { run_apart(how, units, b, "$own/report")? } } }
+            let went = how_it_went?
             // Blood reads all packages of a workspace.
             let found = compared(w.plan.graph, u.node, seen, if u.runner == .Blood { "blood" } else { "" })
             say("")
             say("${u.key}: ${[f.clone() for f in seen.items_view() if w.plan.graph.index.contains(f)].len()} files read, of ${found.known} that it is taken to use${if went.passed.is_empty() { ". It did not pass, so that may not be all" } else { "" }}")
             for f in found.gaps { say("  not in the graph: $f") }
+            if blind > 0 { say("  $blind files could not be watched, as another program has them open") }
             bad += found.gaps.len()
             if went.passed.is_empty() { continue }
             for r in found.rules {
@@ -1219,7 +1208,7 @@ fn act_or_say() -> u8 needs { Kernel, Vars, std.os.Libc, std.sys.Env, std.sys.Fs
 }
 
 /// Waits to be told to end, by Ctrl-C or otherwise, and ends the tools first.
-fn mind() needs { Kernel, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals } {
+fn mind() needs { std.os.Libc, Vars, Kernel, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals } {
     let own = std.sys.Signals.open([.Int, .Term, .Hup]) ?? return
     loop {
         if (std.sys.Signals.wait(own, .None) ?? .None) is .Some(_) { break }
@@ -1235,7 +1224,7 @@ const ENTERED: str = "BLOODTEST_SHELL"
 
 /// A repository can bring its tools in a flake. Outside of its shell they are missing, so then all of
 /// this happens inside of it.
-fn enter_shell() needs { Kernel, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } {
+fn enter_shell() needs { std.os.Libc, Vars, Kernel, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } {
     if std.sys.Env.var("IN_NIX_SHELL").is_some() || std.sys.Env.var(ENTERED).is_some() || in_path("nix").is_none() { return }
     if std.os.args().any({ a => ["--help", "-h", "help", "--version", "update"].any({ n => n == a }) }) { return }
     // Whatever is wrong here is said later, where it matters.
@@ -1247,9 +1236,9 @@ fn enter_shell() needs { Kernel, std.sys.Env, std.sys.Fs, std.sys.Process, std.s
     // Not among what is printed for programs.
     std.sys.Stdio.eprintln("${std.text.join(none, ", ")} not found here, so this runs in nix develop")
     let me = own_name() ?? return
-    let line: Vec<str> = ["env", "$ENTERED=1", "nix", "--extra-experimental-features", "nix-command flakes", "develop", place.root.clone(), "--command", me]
+    let line: Vec<str> = ["nix", "--extra-experimental-features", "nix-command flakes", "develop", place.root.clone(), "--command", me]
     line.append_cloned(std.os.args())
-    become(line)
+    become([(ENTERED, "1")], line)
 }
 
 /// 0: all passed or nothing to do. 1: a test failed or gave no result. 2: bloodtest could not work.

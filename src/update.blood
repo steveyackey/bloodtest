@@ -134,10 +134,9 @@ fn update(check: bool) -> u8 needs { Kernel, std.sys.Env, std.sys.Fs, std.sys.Pr
         let done = std.sys.Process.run_status(cmd)?
         return if done.status == (std.sys.Exit.Code { code: 0 }) { 0 } else { 2 }
     }
-    let line: Vec<str> = ["env", "BLOODTEST_HAVE=$VERSION", "BLOODTEST_DIR=${dir_name(path)}"]
-    if check { line.push("BLOODTEST_CHECK=1") }
-    line.append_cloned(["sh", "-c", INSTALL])
-    become(line)
+    let vars: Vec<(str, str)> = [("BLOODTEST_HAVE", VERSION), ("BLOODTEST_DIR", dir_name(path))]
+    if check { vars.push(("BLOODTEST_CHECK", "1")) }
+    become(vars, ["sh", "-c", INSTALL])
     fail Failed { why: "cannot start sh" }
 }
 

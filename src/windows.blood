@@ -58,9 +58,11 @@ pub fn shim_paths(text: str) -> str {
 /// An argument for cmd.exe.
 pub fn cmd_word(w: str) -> str { "\"${w.replace("\"", "\"\"")}\"" }
 
+/// Whether two names are those of one variable.
+fn same_name(a: str, b: str) -> bool { a == b || (std.os.windows() && std.text.ascii_lower_str(a) == std.text.ascii_lower_str(b)) }
+
 fn set_in(mut env: Vec<(str, str)>, key: str, value: str) {
-    let low = std.text.ascii_lower_str(key)
-    env = [e.clone() for e in env if std.text.ascii_lower_str(e.0) != low]
+    env = [e.clone() for e in env if !same_name(e.0, key)]
     env.push((key.clone(), value.clone()))
 }
 
@@ -70,9 +72,15 @@ pub shareable service Vars { fn all() -> Vec<(str, str)>; }
 layer Taken(move vars: Vec<(str, str)>): Vars { fn all() -> Vec<(str, str)> { vars.clone() } }
 
 fn var_in(env: Vec<(str, str)>, key: str) -> Option<str> {
-    let low = std.text.ascii_lower_str(key)
-    for e in env { if std.text.ascii_lower_str(e.0) == low { return .Some(e.1.clone()) } }
+    for e in env { if same_name(e.0, key) { return .Some(e.1.clone()) } }
     .None
+}
+
+/// The folder for what is needed for a moment only.
+fn temp_in(vars: Vec<(str, str)>) -> str needs { std.sys.Fs } {
+    let names: Vec<str> = if std.os.windows() { ["TEMP", "TMP"] } else { ["TMPDIR"] }
+    for n in names { if var_in(vars, n) is .Some(d) { if !d.is_empty() { return slashed(std.sys.Fs.resolve(d) ?? continue) } } }
+    std.sys.Fs.resolve(if std.os.windows() { "C:/Windows/Temp" } else { "/tmp" }) ?? "/tmp"
 }
 
 /// The file of a program in PATH.
@@ -86,28 +94,41 @@ pub fn in_path_of(path: str, name: str) -> Option<str> needs { std.sys.Fs } {
     if name == "python3" { in_path_of(path, "python") } else { .None }
 }
 
-/// The call of a tool as this system starts it, with these variables.
-pub fn tool_command(line: Vec<str>, vars: Vec<(str, str)>) -> std.sys.Command needs { std.sys.Fs } {
-    if !std.os.windows() { return std.sys.argv_command(line) }
-    let words = line.clone()
-    let env = vars.clone()
-    let places = var_in(vars, "PATH") ?? ""
-    let changed = false
-    // The one script for a shell that is among them: it lets Node load a file first.
-    if words.len() > 4 && words[0] == "sh" && words[2] == RECORDED {
-        set_in(mut env, "NODE_OPTIONS", "${var_in(vars, "NODE_OPTIONS") ?? ""} --require=\"${words[4]}\"")
-        changed = true
-        words = words.slice(5, words.len())
-    }
-    while words.len() > 1 && words[0] == "env" {
+/// Takes the variables off the front of a call, where they stand behind `env`, and gives them to
+/// `env`. With `NAME+=` a word is added to what the variable holds. Says whether there were any.
+pub fn take_vars(mut words: Vec<str>, mut env: Vec<(str, str)>) -> bool {
+    let any = false
+    while words.len() > 2 && words[0] == "env" && is_setting(words[1]) {
         words = words.slice(1, words.len())
-        while words.len() > 1 && words[0].contains("=") {
+        while words.len() > 1 && is_setting(words[0]) {
             let at = words[0].find("=") ?? 0
-            set_in(mut env, words[0][0..at].clone(), words[0][at + 1..words[0].len()].clone())
-            changed = true
+            let name = words[0][0..at].clone()
+            let value = words[0][at + 1..words[0].len()].clone()
+            if name.ends_with("+") {
+                name = name[0..at - 1].clone()
+                value = "${var_in(env, name) ?? ""} $value".trim().clone()
+            }
+            set_in(mut env, name, value)
+            any = true
             words = words.slice(1, words.len())
         }
     }
+    any
+}
+
+fn is_setting(word: str) -> bool { !word.starts_with("-") && (word.find("=") ?? 0) > 0 }
+
+/// The call of a tool as this system starts it, with these variables.
+pub fn tool_command(line: Vec<str>, vars: Vec<(str, str)>) -> std.sys.Command needs { std.sys.Fs } {
+    let words = line.clone()
+    let env = vars.clone()
+    let changed = take_vars(mut words, mut env)
+    if !std.os.windows() {
+        let cmd = std.sys.argv_command(words)
+        if changed { cmd.env = .Some(["${e.0}=${e.1}" for e in env]) }
+        return cmd
+    }
+    let places = var_in(vars, "PATH") ?? ""
     let path = if words[0].contains("/") || words[0].contains("\\") { with_end(words[0]) ?? words[0].clone() } else { in_path_of(places, words[0]) ?? words[0].clone() }
     let cmd = std.sys.argv_command(words)
     if path.ends_with(".cmd") || path.ends_with(".bat") {

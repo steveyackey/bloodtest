@@ -267,9 +267,8 @@ pub fn command_line(root: str, units: Vec<Unit>, b: Batch, report: str, man: Map
         .Tlapm => { cmd = ["tlapm", targets[0].clone()] }
         .Playwright => {
             // Older versions know the first name only.
-            if b.record { cmd = ["sh", "-c", RECORDED, "sh", "$report.record.cjs"] }
-            cmd.append_cloned(["env", "PLAYWRIGHT_JSON_OUTPUT_NAME=$report", "PLAYWRIGHT_JSON_OUTPUT_FILE=$report"])
-            if b.record { cmd.push("BLOODTEST_RECORD=$report.record") }
+            cmd = ["env", "PLAYWRIGHT_JSON_OUTPUT_NAME=$report", "PLAYWRIGHT_JSON_OUTPUT_FILE=$report"]
+            if b.record { cmd.append_cloned(["BLOODTEST_RECORD=$report.record", "NODE_OPTIONS+=--require=\"$report.record.cjs\""]) }
             cmd.append_cloned(js_tool(root, b.dir, "playwright"))
             cmd.append_cloned(["test", "--reporter=list,json"])
             for t in targets { cmd.push(exactly(t)) }
@@ -660,7 +659,7 @@ pub fn run_batch(how: How, units: Vec<Unit>, b: Batch, name: str) -> Verdict nee
         .Late => Verdict { passed: [], failed: b.units.clone(), late: b.units.clone() },
         .Signal { number } => Verdict { passed: [], failed: [], lost: if number == 0 { 255 } else { number.to_u64() } },
         // What a shell or a wrapper says when a signal ended what it started.
-        .Code { code } => if code == 137 { Verdict { passed: [], failed: [], lost: 9 } } else if code == 127 && line[0] == "env" { fail std.sys.io(.NotFound, line[0]) } else { read_verdict(units, b, code, text, done.said, how.man) },
+        .Code { code } => if code == 137 { Verdict { passed: [], failed: [], lost: 9 } } else { read_verdict(units, b, code, text, done.said, how.man) },
     }
     for n in late_names(b.runner, text, done.said) {
         for i in v.failed { if !v.late.contains(i) && (same_file(units[i], n) || (b.runner == .Go && n.ends_with(units[i].target.replace("./", "/")))) { v.late.push(i) } }
@@ -819,6 +818,3 @@ pub fn run_apart(how: How, units: Vec<Unit>, b: Batch, name: str) -> Verdict nee
     }
     all
 }
-
-/// Loads a file into Node, beside what is loaded already.
-const RECORDED: str = "r=\"$$1\"; shift; NODE_OPTIONS=\"$${NODE_OPTIONS:-} --require=\\\"$$r\\\"\" exec \"$$@\""

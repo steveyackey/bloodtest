@@ -77,6 +77,10 @@ jobs:
           export BLOODTEST="$PWD/out/bloodtest.exe"
           bash test/ci.sh
           bash test/worktrees.sh
+      - name: what tests read
+        if: success() || failure()
+        shell: bash
+        run: bash test/reads.sh "$PWD/out/bloodtest.exe"
       - name: limits, and the end of what was started
         if: success() || failure()
         shell: pwsh

@@ -27,7 +27,7 @@ bloodtest update             # put the newest release in its place; --check only
 
 [install.sh](install.sh) puts one program into `~/.local/bin` (or `BLOODTEST_DIR`), for macOS on Apple chips and Linux on x86-64 and arm64, after comparing it with the checksum of the release. `BLOODTEST_VERSION=0.2.0` takes that one. With Nix: `nix profile install github:steveyackey/bloodtest`.
 
-On Windows, in PowerShell: `irm https://raw.githubusercontent.com/steveyackey/bloodtest/main/install.ps1 | iex`. That puts it into `%LOCALAPPDATA%\Programs\bloodtest` and that folder into your PATH. It is for x86-64 and new. Every language but Lean and TLA+ is tested there; `bloodtest reads` is not for Windows, and Rust tests also run again when only their source and not the program they make has changed.
+On Windows, in PowerShell: `irm https://raw.githubusercontent.com/steveyackey/bloodtest/main/install.ps1 | iex`. That puts it into `%LOCALAPPDATA%\Programs\bloodtest` and that folder into your PATH. It is for x86-64 and new. Every language but Lean and TLA+ is tested there. Rust tests also run again when only their source and not the program they make has changed.
 
 There is nothing to set up. It finds the tests by the names and settings that their own tools go by, and starts each tool as the project means it:
 
@@ -142,7 +142,7 @@ What a test really reads can be measured:
     bloodtest reads                 # all tests, one by one, so this takes a while
     bloodtest reads scripts tests/looks.rs
 
-It runs each test alone and looks which files of the repository were read meanwhile, by the test or by anything it started. A file that the graph does not link to the test is named, and the exit status is then 1: this is a test that picking could miss, and a `link` rule mends it. Where the graph had only a wide guess, a narrower `reads` rule is printed. Look at such a rule before you take it: it says what was read this time, on this machine. A guess can also come from a file further on, so a second run may print more. It needs a file system that keeps the times of reading (not one mounted with `noatime`).
+It runs each test alone and looks which files of the repository were read meanwhile, by the test or by anything it started. A file that the graph does not link to the test is named, and the exit status is then 1: this is a test that picking could miss, and a `link` rule mends it. Where the graph had only a wide guess, a narrower `reads` rule is printed. Look at such a rule before you take it: it says what was read this time, on this machine. A guess can also come from a file further on, so a second run may print more. On Linux and macOS it goes by the times of reading, so it needs a file system that keeps them (not one mounted with `noatime`). On Windows it goes by locks that end when somebody opens a file, so a file that was opened counts as read, and one that another program has open is not watched, which it then says.
 
 ### Front end and back end
 

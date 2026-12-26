@@ -1,7 +1,9 @@
 namespace bloodtest;
 
-// What tests really read, to hold against the graph: the times at which files were last read are put
-// back, a test runs, and those that are new say it. That sees whatever a test starts, in any language.
+// What tests really read, to hold against the graph. On Linux and macOS the times at which files were
+// last read are put back, a test runs, and those that are new say it. Windows often does not keep such
+// times. There each file gets a lock of the kind that a file system takes back as soon as somebody else
+// opens the file, and that says so. Both see whatever a test starts, in any language.
 
 /// Long ago, in seconds, so that a file system that is sparing with these times writes the next one.
 const LONG_AGO: i64 = 1000000000
@@ -15,35 +17,115 @@ fn put_back(path: str) needs { std.os.Libc } {
     std.os.utimens(path, std.os.FileTimes { access: old, modified: std.os.Timespec { sec: 0, nsec: std.os.UTIME_OMIT } }, 0) ?? ()
 }
 
-/// Files below the root that were read since their times were put back. `mark` is a file written then.
-fn read_since(root: str, mark: str) -> Set<str> needs { std.sys.Process } {
-    let out: Set<str> = Set.new()
-    let cmd = std.sys.argv_command(["find", root.clone(), "(", "-name", ".git", "-o", "-name", "node_modules", "-o", "-name", ".bloodtest", ")", "-prune", "-o", "-type", "f", "-anewer", mark.clone(), "-print0"])
-    cmd.stdout = std.sys.Stream.Capture
-    cmd.stderr = std.sys.Stream.Null
-    let done = std.sys.run_bytes(cmd, 1073741824) ?? return out
-    for p in std.text.from_utf8_lossy(done.stdout).split("\0") { if p.starts_with("$root/") { out.insert(below(p, root)) } }
+/// Whether a file was read since its time was put back. A link has a time of its own, which says nothing.
+fn was_read(path: str) -> bool needs { std.os.Libc } {
+    let st = std.os.lstat(path) ?? return false
+    std.sys.stat_mode(st) & 0xF000 == 0x8000 && std.sys.stat_atime(st).sec > LONG_AGO
+}
+
+/// Does something and says which of these files were read meanwhile, and how many could not be watched.
+fn while_watched<T>(root: str, paths: Vec<str>, body: || -> T from { body }) -> (T, Set<str>, u64) needs { Kernel, std.os.Libc, std.tasks.Tasks } {
+    let seen: Set<str> = Set.new()
+    if std.os.target() is .Windows {
+        let locks = Locks.new(root, paths)
+        let (got, opened) = scope {
+            let listener = fork { locks.listen() }
+            let got = body()
+            // Says that it was all.
+            let _ = Kernel.post_to_port(locks.port, 0, 0, 0)
+            (got, listener.join_ok())
+        }
+        locks.free(opened)
+        for i in opened { seen.insert(paths[i].clone()) }
+        return (got, seen, locks.open_elsewhere)
+    }
+    for p in paths { put_back("$root/$p") }
+    let got = body()
+    for p in paths { if was_read("$root/$p") { seen.insert(p.clone()) } }
+    (got, seen, 0)
+}
+
+const NO_HANDLE: u64 = 18446744073709551615
+/// FSCTL_REQUEST_BATCH_OPLOCK
+const ASK_LOCK: u32 = 0x90008
+/// ERROR_IO_PENDING: the lock is there, and the answer comes when it is taken back.
+const HELD: u32 = 997
+
+/// A lock on each of many files of Windows, or `NO_HANDLE` where there is none.
+struct Locks { port: u64, files: Vec<u64>, notes: u64, open_elsewhere: u64 }
+
+fn Locks.new(root: str, paths: Vec<str>) -> Locks needs { Kernel } {
+    let port = Kernel.create_port(NO_HANDLE, 0, 0, 1)
+    // An OVERLAPPED of 32 bytes for each, which has to stay where it is.
+    let notes = Kernel.local_alloc(0x40, 32 * (paths.len() + 1))
+    let files: Vec<u64> = []
+    let open_elsewhere: u64 = 0
+    // Overlapped, and a link itself instead of what it leads to.
+    let how = Opening { size: 32, attributes: 0, flags: 0x40200000, quality: 0, security: 0, template: 0 }
+    for i in 0..paths.len() {
+        // To look at its attributes only, which is in nobody's way.
+        let file = Kernel.create_file(std.sys.to_win32_wide_path("$root/${paths[i]}"), 0x80, 7, 3, how)
+        if file == NO_HANDLE {
+            files.push(NO_HANDLE)
+            continue
+        }
+        let held = Kernel.create_port(file, port, i, 0) == port && Kernel.ask_file_system(file, ASK_LOCK, 0, 0, 0, 0, 0, notes + 32 * i) == 0 && Kernel.get_last_error() == HELD
+        if !held {
+            open_elsewhere += 1
+            let _ = Kernel.close_handle(file)
+        }
+        files.push(if held { file } else { NO_HANDLE })
+    }
+    Locks { port, files, notes, open_elsewhere }
+}
+
+/// Lets go of each file that somebody opens, who waits for that, until it is told to end. Answers which
+/// they were.
+fn Locks.listen(l: Locks) -> Vec<u64> needs { Kernel } {
+    let out: Vec<u64> = []
+    loop {
+        let bytes: u32 = 0
+        let key: u64 = 0
+        let what: u64 = 0
+        let _ = Kernel.next_of_port(l.port, mut bytes, mut key, mut what, 0xFFFFFFFF)
+        if what == 0 { break }
+        out.push(key)
+        let _ = Kernel.close_handle(l.files[key])
+    }
     out
 }
 
-/// Whether this file system says when files are read.
-fn tells_reads(dir: str) -> bool needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
-    let one = "$dir/times/read-me"
-    let mark = "$dir/read-mark"
-    std.sys.Fs.make_dir_all("$dir/times") ?? return false
-    std.sys.write_text(mark, "") ?? return false
-    std.sys.write_text(one, "x") ?? return false
-    set_mark(mark)
-    put_back(one)
-    if read_since("$dir/times", mark).contains("read-me") { return false }
-    let _ = std.sys.Fs.read(one) ?? return false
-    read_since("$dir/times", mark).contains("read-me")
+/// Lets go of all others.
+fn Locks.free(l: Locks, opened: Vec<u64>) needs { Kernel } {
+    let gone: Set<u64> = Set.new()
+    for i in opened { gone.insert(i) }
+    let left: u64 = 0
+    for i in 0..l.files.len() {
+        if l.files[i] == NO_HANDLE || gone.contains(i) { continue }
+        let _ = Kernel.close_handle(l.files[i])
+        left += 1
+    }
+    // The system writes a last word into each note, and only then may they go.
+    while left > 0 {
+        let bytes: u32 = 0
+        let key: u64 = 0
+        let what: u64 = 0
+        let _ = Kernel.next_of_port(l.port, mut bytes, mut key, mut what, 5000)
+        if what == 0 { return }
+        left -= 1
+    }
+    let _ = Kernel.close_handle(l.port)
+    let _ = Kernel.local_free(l.notes)
 }
 
-/// A mark between long ago and now.
-fn set_mark(path: str) needs { std.os.Libc } {
-    let t = std.os.Timespec { sec: LONG_AGO + 86400, nsec: 0 }
-    std.os.utimens(path, std.os.FileTimes { access: t, modified: t }, 0) ?? ()
+/// Whether it can be seen here when files are read.
+fn tells_reads(dir: str) -> bool needs { Kernel, std.os.Libc, std.sys.Fs, std.tasks.Tasks } {
+    let own = "$dir/times"
+    std.sys.Fs.make_dir_all(own) ?? return false
+    let both: Vec<str> = ["read-me", "leave-me"]
+    for n in both { std.sys.write_text("$own/$n", "x") ?? return false }
+    let (_, seen, _) = while_watched(own, both) { std.sys.Fs.read("$own/read-me") ?? [] }
+    seen.contains("read-me") && !seen.contains("leave-me")
 }
 
 /// All that can be reached from a node.
