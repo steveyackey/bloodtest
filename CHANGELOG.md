@@ -1,3 +1,9 @@
+## 0.4.0 (2026-12-26)
+
+### New
+
+- Bloodtest reads on Windows, and no outside programs for what the system knows
+
 ## 0.3.0 (2026-12-26)
 
 ### New
