@@ -142,6 +142,8 @@ If the client is generated, generate it before `bloodtest`: a client that Git ig
 
 **Rust** is picked by the program, too. After an edit Cargo builds the tests that the graph names, and those whose program came out as it was when it passed, with the same data, do not run again: so an edit of one function runs the tests that hold it, and a comment mostly runs none. What only debuggers and linkers read does not count. The programs of the test's own crate do, as it may start them. `--all` runs them all the same. It takes Cargo's `runner`, so where a repository or `~/.cargo` sets one, and for crates with examples in comments, it is left out.
 
+**.NET** is picked by the method. After an edit the test project is built, and a small reader looks up in the compiled code what each test class can reach: the methods it calls, what those call, and every class that is made or handed on along the way. A class whose reachable code and data are as they were when it passed does not run again, so an edit of one method in a file that everything uses runs the tests that get to it. Where the code looks through whole assemblies, or uses a library that may (ASP.NET, EF Core and any other that is not known to leave that alone), it counts as reaching everything, and nothing is saved. It needs the SDK of .NET 8 or later. The reader is built once, into `~/.cache/bloodtest`. Not seen is a class that only a setting names as text.
+
 **Blood** runs package by package, side by side, as many as half the cores and the free memory allow (1.3 GB for each); `--jobs N` sets it. A package with more than 60 files of tests runs in up to four parts. Each has its own store in `.bloodtest/blood/`, up to 4 GB together, or `BLOODTEST_STORES_GB`. What does not fit, or leaves less than 10 GB on the disk, is dropped as soon as its package is done. If you set `BLOODTEST_STORES_GB`, only that limit counts, and the 10 GB no longer do.
 
 Blood 0.0.22 can run old code from its store: after `g(a, b)` became `g(b, a)`, with two values of one type, the test may run what was there before. So a test that fails with a store in use is run again from nothing before it is said to have failed, and a pass counts for everybody only if the store was empty. One with a store in use counts in this checkout alone, not in other worktrees and not in CI. `bloodtest --fresh` runs those from nothing; with `CI` set, that is always so.
@@ -224,6 +226,8 @@ The first row says little, as nearly everything was picked, and the second rests
 | `test/blood.sh` | Blood packages side by side, old code in their stores, limits, signals, what killed runs leave, parts and shards |
 | `test/ci.sh` | `--since`, `watch`, interrupted runs |
 | `test/same.sh` | Rust: programs that are as they were when they passed |
+| `test/reach.sh` | .NET: test classes that reach only code that is as it was |
+| `test/reads.sh` | `bloodtest reads` |
 | `test/worktrees.sh` | ten worktrees that watch at once, two runs in one |
 | `nix flake check` | the package, `grow.sh`, `ci.sh`, `worktrees.sh` and `blood.sh`, on Linux too |
 

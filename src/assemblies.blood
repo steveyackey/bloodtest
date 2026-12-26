@@ -1,0 +1,342 @@
+namespace bloodtest;
+
+// Tests of .NET that need not run after an edit, as nothing that they can reach is another than when
+// they passed. Text only says which files name each other. What the compiler made says it for single
+// methods, and .NET itself has what reads that, so this part is a small program in C#.
+
+const READER_PROJECT: str = r#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>netVERSION.0</TargetFramework><LangVersion>latest</LangVersion><ImplicitUsings>enable</ImplicitUsings><UseAppHost>false</UseAppHost><InvariantGlobalization>true</InvariantGlobalization><AssemblyName>reader</AssemblyName></PropertyGroup></Project>"#
+
+const READER: str = r#"// For each class of a built .NET test project: a print of all code of this repository that it can reach.
+// Usage: dotnet reader.dll TEST.dll  ->  lines of "class<TAB>print<TAB>methods<TAB>why it is wide".
+// Wide is a class that can reach all, as something looks through whole assemblies: its print is of all.
+using System.Reflection;
+using System.Reflection.Emit;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
+using System.Security.Cryptography;
+using System.Text;
+
+var main = Path.GetFullPath(args[0]);
+var dir = Path.GetDirectoryName(main);
+var world = new World();
+var deps = Path.ChangeExtension(main, ".deps.json");
+var ours = new HashSet<string> { Path.GetFileNameWithoutExtension(main) };
+var settings = new StringBuilder();
+if (File.Exists(deps)) {
+    using var j = System.Text.Json.JsonDocument.Parse(File.ReadAllText(deps));
+    foreach (var l in j.RootElement.GetProperty("libraries").EnumerateObject())
+        if (l.Value.GetProperty("type").GetString() == "project") ours.Add(l.Name.Split('/')[0]);
+        else settings.Append(l.Name).Append('\n');
+}
+foreach (var f in Directory.GetFiles(dir, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal)) {
+    var name = Path.GetFileNameWithoutExtension(f); var ext = Path.GetExtension(f);
+    if (ext is ".dll" or ".exe") { if (ours.Contains(name) && Path.GetDirectoryName(f) == dir && ext == ".dll") world.Add(f); }
+    else if (ext is not ".pdb" and not ".xml" and not ".cache" && !f.EndsWith(".deps.json") && !f.Contains("/TestResults/")) settings.Append(Path.GetRelativePath(dir, f)).Append(' ').Append(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(f)))).Append('\n');
+}
+world.Link();
+var all = world.PrintOfAll(settings.ToString());
+foreach (var c in world.TestClasses(Path.GetFileNameWithoutExtension(main))) {
+    var r = world.Reach(c, false);
+    if (r.Members && !r.Wide) r = world.Reach(c, true);
+    var print = r.Wide ? all : world.Print(r, settings.ToString());
+    foreach (var n in World.Within(c)) Console.WriteLine(n + "\t" + print + "\t" + r.Done.Count + "\t" + r.Why);
+}
+
+class Ty {
+    public Mod M; public TypeDefinitionHandle H; public string Name; public string Head; public bool Interface;
+    public List<string> Up = [], Mentions = [], Data = []; public List<Me> Methods = []; public List<Ty> Nested = []; public Ty Outer;
+}
+class Me {
+    public Ty T; public string Key, Slot, Name, Print; public bool Virtual, Accessor, Ctor, Static;
+    // What it names: called methods, types that it makes, hands on or only touches.
+    public List<string> Calls = [], Makes = [], Hands = [], Touches = []; public bool Read, Members; public string Wide;
+    public MethodDefinitionHandle H;
+}
+class Mod { public string Name; public MetadataReader R; public PEReader Pe; public string Attrs = ""; public List<string> Mentions = []; }
+class Reached { public HashSet<Me> Done = []; public HashSet<Ty> Types = []; public bool Wide, Members; public string Why = ""; }
+
+class Names : ISignatureTypeProvider<string, object> {
+    public Action<string> See = _ => { };
+    public string GetArrayType(string e, ArrayShape s) => e + "[" + new string(',', s.Rank - 1) + "]";
+    public string GetByReferenceType(string e) => e + "&";
+    public string GetFunctionPointerType(MethodSignature<string> s) => "fn*";
+    public string GetGenericInstantiation(string g, System.Collections.Immutable.ImmutableArray<string> a) => g + "<" + string.Join(",", a) + ">";
+    public string GetGenericMethodParameter(object c, int i) => "!!" + i;
+    public string GetGenericTypeParameter(object c, int i) => "!" + i;
+    public string GetModifiedType(string m, string u, bool r) => u + " mod " + m;
+    public string GetPinnedType(string e) => e + " pinned";
+    public string GetPointerType(string e) => e + "*";
+    public string GetPrimitiveType(PrimitiveTypeCode t) => t.ToString();
+    public string GetSZArrayType(string e) => e + "[]";
+    public string GetTypeFromDefinition(MetadataReader r, TypeDefinitionHandle h, byte k) { var n = Of(r, h); See(n); return n; }
+    public string GetTypeFromReference(MetadataReader r, TypeReferenceHandle h, byte k) { var n = Of(r, h); See(n); return n; }
+    public string GetTypeFromSpecification(MetadataReader r, object c, TypeSpecificationHandle h, byte k) => r.GetTypeSpecification(h).DecodeSignature(this, c);
+    public static string Of(MetadataReader r, TypeDefinitionHandle h) {
+        var d = r.GetTypeDefinition(h); var o = d.GetDeclaringType();
+        if (!o.IsNil) return Of(r, o) + "+" + r.GetString(d.Name);
+        var n = r.GetString(d.Namespace); return n == "" ? r.GetString(d.Name) : n + "." + r.GetString(d.Name);
+    }
+    // Which assembly a type of others comes from.
+    public static readonly Dictionary<string, string> From = [];
+    public static string Of(MetadataReader r, TypeReferenceHandle h) {
+        var name = Plain(r, h); var s = r.GetTypeReference(h).ResolutionScope;
+        while (s.Kind == HandleKind.TypeReference) s = r.GetTypeReference((TypeReferenceHandle)s).ResolutionScope;
+        if (s.Kind == HandleKind.AssemblyReference) From[name] = r.GetString(r.GetAssemblyReference((AssemblyReferenceHandle)s).Name);
+        return name;
+    }
+    static string Plain(MetadataReader r, TypeReferenceHandle h) {
+        var d = r.GetTypeReference(h);
+        if (d.ResolutionScope.Kind == HandleKind.TypeReference) return Plain(r, (TypeReferenceHandle)d.ResolutionScope) + "+" + r.GetString(d.Name);
+        var n = r.GetString(d.Namespace); return n == "" ? r.GetString(d.Name) : n + "." + r.GetString(d.Name);
+    }
+}
+
+class World {
+    static readonly OpCode[] one = new OpCode[256], two = new OpCode[256];
+    static World() { foreach (var f in typeof(OpCodes).GetFields()) { var o = (OpCode)f.GetValue(null); var v = (ushort)o.Value; if (o.Size == 1) one[v] = o; else two[v & 255] = o; } }
+    readonly List<Mod> mods = []; readonly Dictionary<string, List<Ty>> types = []; readonly Dictionary<string, List<Me>> methods = [];
+    string resources = "";
+    public void Add(string f) {
+        var pe = new PEReader(new MemoryStream(File.ReadAllBytes(f)));
+        if (!pe.HasMetadata) return;
+        mods.Add(new Mod { Name = Path.GetFileNameWithoutExtension(f), Pe = pe, R = pe.GetMetadataReader() });
+    }
+    static string Hash(string s) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(s)));
+    // The name without what it is filled with.
+    static string Bare(string s) { var i = s.IndexOf('<', 0); return i > 0 && s.EndsWith('>') && s[i - 1] != '+' && s[i-1] != '.' ? s[..i] : s; }
+    string TypeName(MetadataReader r, EntityHandle h, Names n) => h.IsNil ? "" : h.Kind switch {
+        HandleKind.TypeDefinition => n.GetTypeFromDefinition(r, (TypeDefinitionHandle)h, 0),
+        HandleKind.TypeReference => n.GetTypeFromReference(r, (TypeReferenceHandle)h, 0),
+        HandleKind.TypeSpecification => r.GetTypeSpecification((TypeSpecificationHandle)h).DecodeSignature(n, null), _ => "" };
+    string Attributes(MetadataReader r, CustomAttributeHandleCollection hs, List<string> mentions) {
+        var all = new List<string>();
+        foreach (var h in hs) {
+            var a = r.GetCustomAttribute(h); var blob = r.GetBlobBytes(a.Value);
+            var type = a.Constructor.Kind == HandleKind.MemberReference ? TypeName(r, r.GetMemberReference((MemberReferenceHandle)a.Constructor).Parent, new Names()) : Names.Of(r, r.GetMethodDefinition((MethodDefinitionHandle)a.Constructor).GetDeclaringType());
+            mentions.Add(type);
+            // typeof(X) stands in it as text.
+            var word = new StringBuilder();
+            foreach (var b in blob.Append((byte)0)) { if (b > 32 && b < 127 && b != ',' && b != '[' && b != ']') word.Append((char)b); else { if (word.Length > 2) { var w = word.ToString(); mentions.Add(w); mentions.Add(w[1..]); } word.Clear(); } }
+            all.Add(type + " " + Convert.ToHexString(blob));
+        }
+        all.Sort(StringComparer.Ordinal); return string.Join(";", all);
+    }
+    public void Link() {
+        foreach (var m in mods) {
+            var r = m.R;
+            m.Attrs = string.Join("|", r.GetAssemblyDefinition().GetCustomAttributes().Select(h => h).Where(h => { var c = r.GetCustomAttribute(h).Constructor; var t = c.Kind == HandleKind.MemberReference ? TypeName(r, r.GetMemberReference((MemberReferenceHandle)c).Parent, new Names()) : ""; return !t.StartsWith("System.Reflection.Assembly"); }).Select(h => { var a = r.GetCustomAttribute(h); return Convert.ToHexString(r.GetBlobBytes(a.Value)); }));
+            Attributes(r, r.GetAssemblyDefinition().GetCustomAttributes(), m.Mentions);
+            foreach (var h in r.ManifestResources) {
+                var x = r.GetManifestResource(h); if (!x.Implementation.IsNil) continue;
+                var at = m.Pe.GetSectionData(m.Pe.PEHeaders.CorHeader.ResourcesDirectory.RelativeVirtualAddress + (int)x.Offset); var br = at.GetReader(); var n = br.ReadInt32();
+                resources += r.GetString(x.Name) + Convert.ToHexString(SHA256.HashData(br.ReadBytes(n)));
+            }
+            var by = new Dictionary<TypeDefinitionHandle, Ty>();
+            foreach (var h in r.TypeDefinitions) {
+                var d = r.GetTypeDefinition(h); var t = new Ty { M = m, H = h, Name = Names.Of(r, h), Interface = (d.Attributes & TypeAttributes.Interface) != 0 };
+                by[h] = t; if (!types.TryGetValue(t.Name, out var l)) types[t.Name] = l = []; l.Add(t);
+            }
+            foreach (var (h, t) in by) {
+                var d = r.GetTypeDefinition(h); var s = new StringBuilder(t.Name + d.Attributes);
+                if (!d.GetDeclaringType().IsNil) { t.Outer = by[d.GetDeclaringType()]; t.Outer.Nested.Add(t); }
+                var n = new Names { See = x => t.Mentions.Add(x) };
+                if (!d.BaseType.IsNil) t.Up.Add(TypeName(r, d.BaseType, n));
+                foreach (var i in d.GetInterfaceImplementations()) t.Up.Add(TypeName(r, r.GetInterfaceImplementation(i).Interface, n));
+                s.Append(string.Join(",", t.Up)); s.Append(Attributes(r, d.GetCustomAttributes(), t.Mentions));
+                var dn = new Names { See = x => t.Data.Add(x) };
+                foreach (var fh in d.GetFields()) { var f = r.GetFieldDefinition(fh); s.Append(r.GetString(f.Name)).Append(f.Attributes).Append(f.DecodeSignature(dn, null)).Append(Attributes(r, f.GetCustomAttributes(), t.Mentions)); var c = f.GetDefaultValue(); if (!c.IsNil) s.Append(Convert.ToHexString(r.GetBlobBytes(r.GetConstant(c).Value))); }
+                var accessors = new HashSet<MethodDefinitionHandle>();
+                foreach (var ph in d.GetProperties()) { var p = r.GetPropertyDefinition(ph); s.Append(r.GetString(p.Name)).Append(Attributes(r, p.GetCustomAttributes(), t.Mentions)); var a = p.GetAccessors(); accessors.Add(a.Getter); accessors.Add(a.Setter); p.DecodeSignature(dn, null); }
+                t.Head = Hash(s.ToString());
+                foreach (var mh in d.GetMethods()) {
+                    var md = r.GetMethodDefinition(mh); var name = r.GetString(md.Name); var sig = md.DecodeSignature(name == ".ctor" ? dn : new Names(), null);
+                    var me = new Me { T = t, H = mh, Name = name, Slot = name + "/" + sig.ParameterTypes.Length, Key = t.Name + "::" + name + "/" + sig.ParameterTypes.Length, Virtual = (md.Attributes & MethodAttributes.Virtual) != 0, Accessor = accessors.Contains(mh), Ctor = name == ".ctor", Static = (md.Attributes & MethodAttributes.Static) != 0 };
+                    me.Print = name + md.Attributes + sig.ReturnType + "(" + string.Join(",", sig.ParameterTypes) + ")";
+                    t.Methods.Add(me); if (!methods.TryGetValue(me.Key, out var l)) methods[me.Key] = l = []; l.Add(me);
+                }
+            }
+        }
+    }
+    static readonly HashSet<string> wide = ["System.Reflection.Assembly", "System.AppDomain", "System.Runtime.Loader.AssemblyLoadContext", "Microsoft.CSharp.RuntimeBinder.Binder"];
+    static readonly string[] looks = ["GetMethod", "GetMethods", "GetProperty", "GetProperties", "GetField", "GetFields", "GetMember", "GetMembers", "GetConstructor", "GetConstructors", "GetRuntimeMethods", "GetRuntimeMethod", "GetRuntimeProperties", "GetRuntimeProperty", "GetNestedTypes", "GetNestedType", "InvokeMember", "GetDeclaredMethod", "GetDeclaredMethods", "get_DeclaredMethods", "get_DeclaredProperties", "GetInterfaceMap"];
+    static readonly string[] finds = ["get_Assembly", "GetType/1", "GetType/2", "GetType/3"];
+    void Read(Me me) {
+        me.Read = true; var r = me.T.M.R; var md = r.GetMethodDefinition(me.H); var s = new StringBuilder(me.Print);
+        s.Append(Attributes(r, md.GetCustomAttributes(), me.Hands));
+        foreach (var p in md.GetParameters()) { var x = r.GetParameter(p); s.Append(r.GetString(x.Name)).Append(Attributes(r, x.GetCustomAttributes(), me.Hands)); var c = x.GetDefaultValue(); if (!c.IsNil) s.Append(Convert.ToHexString(r.GetBlobBytes(r.GetConstant(c).Value))); }
+        // An attribute of a library can make what a test is given.
+        foreach (var a in me.Hands) if (!Known(a)) me.Wide = "[" + a + "]";
+        if (md.RelativeVirtualAddress != 0) {
+            var body = me.T.M.Pe.GetMethodBody(md.RelativeVirtualAddress);
+            if (!body.LocalSignature.IsNil) s.Append(string.Join(",", r.GetStandaloneSignature(body.LocalSignature).DecodeLocalSignature(new Names { See = me.Touches.Add }, null)));
+            foreach (var e in body.ExceptionRegions) s.Append(e.Kind).Append(e.TryOffset).Append(e.TryLength).Append(e.HandlerOffset).Append(e.FilterOffset).Append(TypeName(r, e.CatchType, new Names { See = me.Touches.Add }));
+            var b = body.GetILReader();
+            while (b.RemainingBytes > 0) {
+                int v = b.ReadByte(); var op = v == 0xFE ? two[b.ReadByte()] : one[v]; s.Append(' ').Append(op.Value);
+                switch (op.OperandType) {
+                    case OperandType.InlineNone: break;
+                    case OperandType.ShortInlineBrTarget: case OperandType.ShortInlineI: case OperandType.ShortInlineVar: s.Append(b.ReadByte()); break;
+                    case OperandType.InlineVar: s.Append(b.ReadUInt16()); break;
+                    case OperandType.InlineI8: case OperandType.InlineR: s.Append(b.ReadInt64()); break;
+                    case OperandType.InlineSwitch: var k = b.ReadInt32(); while (k-- > 0) s.Append(b.ReadInt32()).Append(','); break;
+                    case OperandType.InlineString: s.Append(r.GetUserString((UserStringHandle)MetadataTokens.Handle(b.ReadInt32()))); break;
+                    case OperandType.InlineSig: b.ReadInt32(); break;
+                    case OperandType.InlineField: case OperandType.InlineMethod: case OperandType.InlineTok: case OperandType.InlineType: s.Append(Token(me, r, MetadataTokens.EntityHandle(b.ReadInt32()), op)); break;
+                    default: s.Append(b.ReadInt32()); break;
+                }
+            }
+        }
+        me.Print = Hash(s.ToString());
+    }
+    string Token(Me me, MetadataReader r, EntityHandle h, OpCode op) {
+        var hands = new Names { See = me.Hands.Add }; var touches = new Names { See = me.Touches.Add };
+        switch (h.Kind) {
+            case HandleKind.MethodSpecification: { var x = r.GetMethodSpecification((MethodSpecificationHandle)h); return Token(me, r, x.Method, op) + "<" + string.Join(",", x.DecodeSignature(hands, null)) + ">"; }
+            case HandleKind.MethodDefinition: { var d = r.GetMethodDefinition((MethodDefinitionHandle)h); return Method(me, Names.Of(r, d.GetDeclaringType()), r.GetString(d.Name), d.DecodeSignature(new Names(), null), op); }
+            case HandleKind.FieldDefinition: { var d = r.GetFieldDefinition((FieldDefinitionHandle)h); var t = Names.Of(r, d.GetDeclaringType()); me.Touches.Add(t); return t + "." + r.GetString(d.Name); }
+            case HandleKind.MemberReference: {
+                var d = r.GetMemberReference((MemberReferenceHandle)h); var name = r.GetString(d.Name);
+                // What a generic type is filled with is handed on, the type itself only used.
+                var t = TypeName(r, d.Parent, d.Parent.Kind == HandleKind.TypeSpecification ? hands : touches); if (d.Parent.Kind == HandleKind.MethodDefinition) t = Names.Of(r, r.GetMethodDefinition((MethodDefinitionHandle)d.Parent).GetDeclaringType());
+                if (d.GetKind() == MemberReferenceKind.Field) { me.Touches.Add(Bare(t)); return t + "." + name + d.DecodeFieldSignature(touches, null); }
+                return Method(me, t, name, d.DecodeMethodSignature(new Names(), null), op);
+            }
+            default: { var t = TypeName(r, h, op.Value == OpCodes.Castclass.Value || op.Value == OpCodes.Isinst.Value ? touches : hands); return t; }
+        }
+    }
+    string Method(Me me, string type, string name, MethodSignature<string> s, OpCode op) {
+        var t = Bare(type); var n = s.ParameterTypes.Length;
+        me.Calls.Add(t + "::" + name + "/" + n); me.Touches.Add(t);
+        if (op.Value == OpCodes.Newobj.Value) me.Makes.Add(t);
+        if (!Known(t)) me.Wide = t + "." + name + " of " + Names.From[t];
+        if (me.Name != "get_ResourceManager" && (wide.Contains(t) || (t is "System.Type" or "System.Reflection.MemberInfo") && (finds.Contains(name) || name == "GetType" && n > 0) || t == "System.Reflection.Module")) me.Wide = t + "." + name;
+        if (t.StartsWith("System.") && looks.Contains(name) || t == "System.Reflection.TypeInfo") me.Members = true;
+        return type + "::" + name + s.ReturnType + "(" + string.Join(",", s.ParameterTypes) + ")";
+    }
+    // Libraries that call what they are given and do not go looking for classes. Of any other nobody knows.
+    static readonly string[] known = ["mscorlib", "netstandard", "Microsoft.CSharp", "Microsoft.VisualBasic", "Microsoft.Extensions.DependencyInjection", "Microsoft.Extensions.Logging", "Microsoft.Extensions.Options", "Microsoft.Extensions.Configuration", "Microsoft.Extensions.Primitives", "Microsoft.Extensions.Caching", "Microsoft.Extensions.TimeProvider", "Microsoft.Extensions.Diagnostics.Testing", "Microsoft.Bcl", "Microsoft.VisualStudio.TestPlatform", "Microsoft.VisualStudio.TestTools", "MSTest", "xunit", "nunit", "Moq", "NSubstitute", "FakeItEasy", "Shouldly", "FluentAssertions", "AwesomeAssertions", "Newtonsoft.Json", "Bogus"];
+    bool Known(string type) {
+        if (types.ContainsKey(type) || !Names.From.TryGetValue(type, out var a)) return true;
+        if (a == "System" || a.StartsWith("System.")) return !a.Contains("Composition") && !a.StartsWith("System.Web");
+        return known.Any(k => a.Equals(k, StringComparison.OrdinalIgnoreCase) || a.StartsWith(k + ".", StringComparison.OrdinalIgnoreCase));
+    }
+    // The names of a class and of those in it, without their namespace.
+    public static IEnumerable<string> Within(Ty t) { var n = t.Name[(t.Name.LastIndexOfAny(['.', '+']) + 1)..]; if (!n.StartsWith('<')) yield return n.Split('`')[0]; foreach (var x in t.Nested) foreach (var y in Within(x)) yield return y; }
+    static readonly string[] marks = ["CollectionDefinition", "AssemblyFixture", "SetUpFixture", "AssemblyInitialize", "AssemblyCleanup", "ModuleInitializer"];
+    public IEnumerable<Ty> TestClasses(string mod) => types.Values.SelectMany(l => l).Where(t => t.M.Name == mod && t.Outer == null && !t.Name.StartsWith('<')).OrderBy(t => t.Name, StringComparer.Ordinal);
+    bool Marked(Ty t) { var r = t.M.R; var d = r.GetTypeDefinition(t.H); return d.GetCustomAttributes().Concat(d.GetMethods().SelectMany(m => r.GetMethodDefinition(m).GetCustomAttributes())).Any(h => { var c = r.GetCustomAttribute(h).Constructor; return c.Kind == HandleKind.MemberReference && TypeName(r, r.GetMemberReference((MemberReferenceHandle)c).Parent, new Names()) is var n && marks.Any(n.Contains); }); }
+    List<Ty> always;
+    public Reached Reach(Ty root, bool members) {
+        var got = new Reached { Members = members }; var made = new HashSet<Ty>(); var handed = new HashSet<Ty>(); var next = new Stack<Me>();
+        void Go(Me m) { if (got.Done.Add(m)) { if (!m.Read) Read(m); next.Push(m); } }
+        void Touch(string n) { if (types.TryGetValue(Bare(n), out var l)) foreach (var t in l) TouchT(t); }
+        void TouchT(Ty t) {
+            if (!got.Types.Add(t)) return;
+            foreach (var m in t.Methods) if (m.Name == ".cctor") Go(m);
+            foreach (var u in t.Up) Touch(u); foreach (var u in t.Mentions) Hand(u);
+            if (members) HandT(t);
+        }
+        void Make(string n) { if (types.TryGetValue(Bare(n), out var l)) foreach (var t in l) MakeT(t); }
+        void MakeT(Ty t) {
+            if (!made.Add(t)) return; TouchT(t);
+            // All that others can call on it without naming it here.
+            foreach (var m in t.Methods) if (m.Virtual || m.Accessor) Go(m);
+            foreach (var u in t.Up) Make(u);
+        }
+        void Hand(string n) { if (types.TryGetValue(Bare(n), out var l)) foreach (var t in l) HandT(t); }
+        void HandT(Ty t) { if (!handed.Add(t)) return; MakeT(t); foreach (var m in t.Methods) Go(m); foreach (var d in t.Data) Hand(d); foreach (var u in t.Up) Hand(u); }
+        void Whole(Ty t) { HandT(t); foreach (var n in t.Nested) Whole(n); }
+        always ??= types.Values.SelectMany(l => l).Where(Marked).ToList();
+        Whole(root); foreach (var t in always) Whole(t);
+        foreach (var m in mods) foreach (var a in m.Mentions) Hand(a);
+        while (next.Count > 0) {
+            var m = next.Pop();
+            if (m.Wide != null) { got.Wide = true; got.Why = m.Key + " > " + m.Wide; }
+            if (m.Members) got.Members = true;
+            TouchT(m.T);
+            foreach (var c in m.Calls) if (methods.TryGetValue(c, out var l)) foreach (var x in l) Go(x); else if (types.ContainsKey(c[..c.IndexOf("::")])) Inherited(c);
+            foreach (var x in m.Makes) Make(x); foreach (var x in m.Hands) Hand(x); foreach (var x in m.Touches) Touch(x);
+        }
+        // A call by the name of a class of what stands in one above it.
+        void Inherited(string c) { var i = c.IndexOf("::"); foreach (var t in types[c[..i]]) foreach (var u in t.Up) { var k = Bare(u) + c[i..]; if (methods.TryGetValue(k, out var l)) foreach (var x in l) Go(x); else if (types.ContainsKey(Bare(u))) Inherited(k); } }
+        return got;
+    }
+    public string Print(Reached r, string more) => Hash(string.Join("\n", r.Done.Select(m => m.T.Name + " " + m.Print).Concat(r.Types.Select(t => t.Head)).Concat(mods.Select(m => m.Attrs)).Append(resources).Append(more).Order(StringComparer.Ordinal)));
+    public string PrintOfAll(string more) { var r = new Reached(); foreach (var t in types.Values.SelectMany(l => l)) { r.Types.Add(t); foreach (var m in t.Methods) { if (!m.Read) Read(m); r.Done.Add(m); } } return Print(r, more); }
+}
+"#
+
+/// Runs a tool and gives what it says, if it went well.
+fn said_by(root: str, line: Vec<str>, dir: str) -> Option<str> needs { Kernel, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let done = run_tool(root, line, dir, .Kept, 600000000000) ?? return .None
+    if done.end is .Code { code: 0 } { .Some(done.said.clone()) } else { .None }
+}
+
+/// The program that reads assemblies, built once for each version of itself and of .NET.
+fn reader(root: str, dir: str) -> Option<str> needs { Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let version = (said_by(root, ["dotnet", "--version"], dir) ?? return .None).trim().split(".")[0].clone()
+    // It is written in the C# of .NET 8.
+    if (std.num.parse_u64(version) ?? 0) < 8 { return .None }
+    let home = std.sys.Env.var("XDG_CACHE_HOME") ?? "${std.sys.Env.var("HOME") ?? return .None}/.cache"
+    let at_ = "$home/bloodtest/reader-${hash_of(std.bytes.of_str(READER))[0..12]}-$version"
+    let made = "$at_/out/reader.dll"
+    std.sys.Fs.make_dir_all(at_) ?? return .None
+    let there = try { std.sys.Fs.with_lock("$at_/lock", .Exclusive) {
+        if !(std.sys.Fs.exists("$at_/done") ?? false) {
+            std.sys.write_text("$at_/reader.csproj", READER_PROJECT.replace("VERSION", version))?
+            std.sys.write_text("$at_/Program.cs", READER)?
+            if said_by(root, ["dotnet", "build", "reader.csproj", "-c", "Release", "-o", "out", "--nologo", "-v", "q"], at_).is_some() { std.sys.write_text("$at_/done", "")? }
+        }
+        std.sys.Fs.exists("$at_/done")?
+    }? } catch { std.sys.IoError { .. } => false }
+    if there { .Some(made) } else { .None }
+}
+
+/// The assemblies of a test project, one for each framework that it is built for.
+fn assemblies_of(root: str, project: str, dir: str) -> Vec<str> needs { Kernel, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let ask: Vec<str> = ["dotnet", "msbuild", project.clone(), "-getProperty:TargetPath", "-getProperty:TargetFrameworks"]
+    let v = std.json.Value.parse(said_by(root, ask, dir) ?? return []) ?? return []
+    let told = v.get_view("Properties") ?? return []
+    let path = if told.get_view("TargetPath") is .Some(x) { x.as_str() ?? "" } else { "" }
+    let many = if told.get_view("TargetFrameworks") is .Some(x) { x.as_str() ?? "" } else { "" }
+    if many.is_empty() { return if path.is_empty() { [] } else { [path] } }
+    let out: Vec<str> = []
+    for f in many.split(";") {
+        if f.trim().is_empty() { continue }
+        out.push((said_by(root, ["dotnet", "msbuild", project.clone(), "-p:TargetFramework=${f.trim()}", "-getProperty:TargetPath"], dir) ?? return []).trim().clone())
+    }
+    out
+}
+
+/// For each class that the reader names its prints. Those of classes with the same name stand together.
+pub fn class_prints(said: str) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for l in said.lines() {
+        let p = l.split("\t")
+        if p.len() < 3 { continue }
+        out.insert(p[0].clone(), "${out.get(p[0]) ?? ""} ${p[1]}")
+    }
+    out
+}
+
+/// Builds a test project as its run would, and gives for each unit a hash of the code that its tests can
+/// reach. Units of which nothing can be said are left out.
+pub fn reached_code(how: How, units: Vec<Unit>, b: Batch) -> Map<u64, str> needs { Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let out: Map<u64, str> = Map.new()
+    let dir = start_dir(how.root, b)
+    let project = base_name(b.dir)
+    // The run says it better what does not compile.
+    if said_by(how.root, ["dotnet", "build", project.clone(), "--nologo", "-v", "q"], dir).is_none() { return out }
+    let tool = reader(how.root, dir) ?? return out
+    let all: Vec<Map<str, str>> = []
+    for a in assemblies_of(how.root, project, dir) { all.push(class_prints(said_by(how.root, ["dotnet", tool.clone(), a.clone()], dir) ?? return out)) }
+    if all.is_empty() { return out }
+    for i in b.units {
+        let lines: Vec<str> = []
+        let known = true
+        for c in units[i].target.split("|") { for m in all { if m.get_cloned(c) is .Some(print) { lines.push("$c$print") } else { known = false } } }
+        if known { out.insert(i, hash_of(std.bytes.of_str(std.text.join(lines, "\n")))) }
+    }
+    out
+}

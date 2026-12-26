@@ -44,7 +44,7 @@ edit() { perl -0pi -e "$1" "$2"; }
 expect "at first all run" "bin data one two" "$(ran)"
 edit 's/x \+ 2\.0/x + 2.5/' base/src/lib.rs
 expect "a function that one of them uses" "two" "$(ran)"
-expect "and it says so" "1" "$(grep -c '3 are the same programs' "$dir/out")"
+expect "and it says so" "1" "$(grep -c '3 can reach only' "$dir/out")"
 expect "all of them count as passed" "4 passed, 0 failed, 0 unchanged" "$(tail -1 "$dir/out")"
 expect "and need not run again" "" "$(ran)"
 edit 's/^pub fn second/\/\/ A word.\npub fn second/m' base/src/lib.rs

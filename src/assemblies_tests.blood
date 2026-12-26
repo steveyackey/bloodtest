@@ -1,0 +1,6 @@
+namespace bloodtest;
+
+test "prints of classes" {
+    let p = class_prints("A\tx\t3\t\nB\ty\t1\twhy\nA\tz\t2\t\nwarning: no\n")
+    assert (p.get("A") ?? "") == " x z" && (p.get("B") ?? "") == " y" && p.len() == 2
+}

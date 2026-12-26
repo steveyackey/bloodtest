@@ -43,6 +43,7 @@ jobs:
       - run: nix develop -c bash test/e2e.sh "$BLOODTEST"
       - run: nix develop -c bash test/same.sh "$BLOODTEST"
       - run: nix develop -c bash test/reads.sh "$BLOODTEST"
+      - run: nix develop -c bash test/reach.sh "$BLOODTEST"
       - run: nix develop -c bash test/dotnet.sh "$BLOODTEST"
       - run: nix develop -c bash test/vue_dotnet.sh "$BLOODTEST"
       - run: nix develop -c bash test/picks.sh "$BLOODTEST"

@@ -243,6 +243,7 @@ pub fn command_line(root: str, units: Vec<Unit>, b: Batch, report: str, man: Map
             for t in targets { for c in t.split("|") { classes.push(c.clone()) } }
             if new_platform(b.dir, man) { return platform_line(b.dir, classes, b.whole, report, man) }
             cmd = ["dotnet", "test", base_name(b.dir), "--logger", "trx;LogFileName=$report"]
+            if b.settings == BUILT { cmd.push("--no-build") }
             if !b.whole { cmd.append_cloned(["--filter", std.text.join([ "FullyQualifiedName~$c" for c in classes ], "|")]) }
         }
         .Go => {
@@ -691,6 +692,9 @@ fn watched_line(line: Vec<str>) -> Vec<str> {
     out.append_cloned(line)
     out
 }
+
+/// In the place of settings: the project of a batch of .NET has just been built.
+pub const BUILT: str = "built"
 
 /// More failed tests than this are not checked one by one.
 const CHECKED_MOST: u64 = 20

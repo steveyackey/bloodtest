@@ -813,6 +813,8 @@ fn cs_projects(man: Map<str, str>) -> Projects {
         for c in includes(text, "Compile") {
             // A list that the build itself makes.
             if c.starts_with("@(") { continue }
+            // What the build writes, which is not in the repository.
+            if [r"$(IntermediateOutputPath)", r"$(BaseIntermediateOutputPath)", r"$(OutputPath)", r"$(OutDir)", "obj/"].any({ x => c.starts_with(x) }) { continue }
             let c = c.replace(r"$(MSBuildThisFileDirectory)", "").replace(r"$(MSBuildProjectDirectory)/", "")
             if own && !c.contains("..") && !c.contains(r"$(") { continue }
             if norm("$dir/$c") is .Some(to) { if !c.contains(r"$(") { out.shared.push(to) } else { open = true } } else { open = true }

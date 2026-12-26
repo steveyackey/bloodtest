@@ -682,7 +682,7 @@ fn run(move w: World, ask: Ask) -> u8 needs { Kernel, std.sys.Env, std.sys.Fs, s
     let prints: Map<u64, str> = Map.new()
     for c in chosen { prints.insert(c.unit, c.print.clone()) }
     w.local.ran = move hashes
-    let data: Vec<str> = if chosen.any({ c => units[c.unit].runner == .Cargo }) { data_prints(w.plan) } else { [] }
+    let data: Vec<str> = if chosen.any({ c => units[c.unit].runner == .Cargo || units[c.unit].runner == .Dotnet }) { data_prints(w.plan) } else { [] }
     let before = w.local.programs.clone()
     let times = w.local.ms.clone()
     let cores = w.cores
@@ -709,8 +709,22 @@ fn run(move w: World, ask: Ask) -> u8 needs { Kernel, std.sys.Env, std.sys.Fs, s
                 b.same.append_cloned(made.paths.get_cloned(i) ?? [])
             }
             t.same += same.len()
+        } else if b.runner == .Dotnet && (!how.ci || b.units.any({ i => before.contains(units[i].key) })) {
+            say("dotnet test: building")
+            let made = reached_code(how, units, b)
+            for i in b.units {
+                let one = "${made.get_cloned(i) ?? continue}-${data[i]}"
+                t.programs.insert(i, one.clone())
+                if !ask.all && (before.get_cloned(units[i].key) ?? []).contains(one) { same.push(i) }
+            }
+            t.same += same.len()
+            if made.len() > 0 { b.settings = BUILT }
+            if same.len() > 0 {
+                b.units = [i for i in b.units if !same.contains(i)]
+                b.whole = false
+            }
         }
-        let v = try { if same.len() == b.units.len() { Verdict { passed: same.clone(), failed: [] } } else if b.runner == .Playwright { run_browser(place, how, units, b)? } else { run_apart(how, units, b, "$root/$LOCAL_DIR/report")? } } catch { std.sys.IoError { .. } => {
+        let v = try { if same.len() == b.units.len() && b.runner == .Cargo || b.units.is_empty() { Verdict { passed: same.clone(), failed: [] } } else if b.runner == .Playwright { run_browser(place, how, units, b)? } else { run_apart(how, units, b, "$root/$LOCAL_DIR/report")? } } catch { std.sys.IoError { .. } => {
             say("cannot start ${b.runner.tag()} in ${start_dir(root, b)}: is it installed?")
             Verdict { passed: [], failed: [] }
         } }
@@ -745,7 +759,7 @@ fn run(move w: World, ask: Ask) -> u8 needs { Kernel, std.sys.Env, std.sys.Fs, s
     for n in t.w.notes { say(n) }
     if t.moved > 0 { say("${t.moved} passed, but files they use changed meanwhile, so they will run again") }
     if t.silent.len() > 0 { say("${t.silent.len()} gave no result, so they will run again") }
-    if t.same > 0 { say("${t.same} are the same programs, with the same data, as when they passed, so they did not run again") }
+    if t.same > 0 { say("${t.same} can reach only code and data that is the same as when they passed, so they did not run again") }
     if t.loose > 0 { say("${t.loose} passed against a server that Playwright did not start itself. It can be another checkout's, so that is not kept") }
     if t.warm > 0 { say("${t.warm} passed with what Blood had kept, which can be old code, so that counts in this checkout only: bloodtest --fresh runs them from nothing") }
     if later.len() > 0 { say("${later.len()} browser tests are affected too: bloodtest --e2e") }

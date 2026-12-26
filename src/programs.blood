@@ -155,8 +155,8 @@ pub fn pass_over(mut line: Vec<str>, name: str, paths: Vec<str>) needs { std.sys
     line.append_cloned(["--config", "target.'cfg(all())'.runner=[\"sh\",\"$name.runner\"]"])
 }
 
-/// The same as `fingerprints`, but of what the tests of Rust read, not of what they are compiled from.
+/// The same as `fingerprints`, but of what the tests of Rust and C# read, not of what they are compiled from.
 pub fn data_prints(p: Plan) -> Vec<str> needs { std.tasks.Tasks } {
     let g = p.graph
-    prints_with(p, [ if i < g.files && g.names[i].ends_with(".rs") && base_name(g.names[i]) != "build.rs" { "" } else { leaf(g, i) } for i in 0..g.names.len() ])
+    prints_with(p, [ if i < g.files && (g.names[i].ends_with(".cs") || g.names[i].ends_with(".rs") && base_name(g.names[i]) != "build.rs") { "" } else { leaf(g, i) } for i in 0..g.names.len() ])
 }
