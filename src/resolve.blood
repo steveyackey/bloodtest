@@ -1061,10 +1061,24 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
         let h = p.graph.home[i]
         if !view.on || !nodes[i].facts.opaque || !nodes[i].facts.refs.contains("!own") || h == 0 || view.free[h] || view.loads[i] { continue }
         p.found.insert(i)
-        let known = p.graph.names.len()
-        let set = p.graph.set("any cs file for ${nearest(dir_name(nodes[i].path), dirs) ?? ""}")
-        p.graph.link(i, set)
-        if set == known { for j in 0..nodes.len() { if nodes[j].lang == .Cs && !test_name(nodes[j].path, .Cs) && view.can(p.graph.home, i, j) { p.graph.link(set, j) } } }
+        // It looks in its own project, or in those of the types that it names for that.
+        let from: Vec<u64> = []
+        for r in nodes[i].facts.refs {
+            if !r.starts_with("!of ") { continue }
+            let held = [j for j in declared.get(r[4..r.len()]) ?? [] if view.can(p.graph.home, i, j)]
+            if held.is_empty() || held.any({ j => p.graph.home[j] == 0 || view.free[p.graph.home[j]] || view.lost[j] || view.loads[j] }) {
+                from = [i]
+                break
+            }
+            for j in held { from.push(j) }
+        }
+        if from.is_empty() { from.push(i) }
+        for k in from {
+            let known = p.graph.names.len()
+            let set = p.graph.set("any cs file for ${nearest(dir_name(nodes[k].path), dirs) ?? ""}")
+            p.graph.link(i, set)
+            if set == known { for j in 0..nodes.len() { if nodes[j].lang == .Cs && !test_name(nodes[j].path, .Cs) && view.can(p.graph.home, k, j) { p.graph.link(set, j) } } }
+        }
     }
     for i in 0..nodes.len() { if view.lost[i] { p.lost.insert(i) } }
     // What a call finds by reflection: every class of a kind, also by way of another class.

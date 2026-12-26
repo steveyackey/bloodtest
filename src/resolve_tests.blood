@@ -630,3 +630,23 @@ test "c#: an interface that tests have too still gets what has it" {
     ]
     assert uses(plan_of(files), "T/BTests.cs").contains("T/Fake.cs")
 }
+
+fn scan_repo(of: str) -> Vec<Src> {
+    [
+        Src { path: "L/L.csproj", text: "<Project />" },
+        Src { path: "L/X.cs", text: "public class X { }" },
+        Src { path: "L/New.cs", text: "public class New { }" },
+        Src { path: "T/T.csproj", text: "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../L/L.csproj\" /></Project>" },
+        Src { path: "T/Fake.cs", text: "public class Fake { }" },
+        Src { path: "T/ATests.cs", text: "public class ATests { [Test] public void A() { var a = typeof($of).Assembly.GetTypes(); } }" },
+    ]
+}
+
+test "c#: types of another project are found there, and in its own when that is not known" {
+    let used = uses(plan_of(scan_repo("X")), "T/ATests.cs")
+    assert used.contains("L/New.cs") && !used.contains("T/Fake.cs")
+    for of in ["ATests", "Elsewhere"] {
+        let used = uses(plan_of(scan_repo(of)), "T/ATests.cs")
+        assert used.contains("L/New.cs") && used.contains("T/Fake.cs")
+    }
+}

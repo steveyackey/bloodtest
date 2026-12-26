@@ -669,6 +669,17 @@ fn cs_finds_all(d: [u8], w: Tok) -> bool {
     false
 }
 
+/// The X of `typeof(X).Assembly`, without its namespace, or nothing.
+fn cs_type_before(d: [u8], w: Tok) -> str {
+    if w.word != "Assembly" || w.from < 2 || d[w.from - 1] != '.' || d[w.from - 2] != ')' { return "" }
+    let s = w.from - 2
+    while s > 0 && d[s] != '(' { s -= 1 }
+    if s < 6 || !word_at(d, s - 6, "typeof") { return "" }
+    let name = text(d[s + 1..w.from - 2]).trim().split(".")
+    let last = name[name.len() - 1].trim().clone()
+    if last.is_empty() || !std.bytes.of_str(last).all({ c => is_word(c) }) { "" } else { last }
+}
+
 /// `T` and `TEntity` are for whoever calls to choose.
 fn cs_type_parameter(name: str) -> bool {
     let b = std.bytes.of_str(name)
@@ -750,6 +761,8 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
     let extends_all = false
     let more = false
     let wide = false
+    let here = false
+    let owners: Vec<str> = []
     let known: u64 = 0
     let past: u64 = 0
     let bound: u64 = 0
@@ -773,11 +786,16 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
         if finders.contains(w) || (w.contains("Assembl") && seeks.is_empty() && words[i].from >= known && !marks.contains(words[i].from) && cs_reflects(d, words[i], if i > 0 { words[i - 1].word.clone() } else { "" })) {
             f.opaque = true
             if cs_finds_all(d, words[i]) { wide = true }
+            // `typeof(X).Assembly.GetTypes()` finds those of the project of X, not of its own.
+            let of = cs_type_before(d, words[i])
+            // With `using X = ..` it is the project of another type.
+            if !of.is_empty() && !has(d, "using $of=") && !has(d, "using $of =") { owners.push(of) } else if !(i > 0 && words[i].from == words[i - 1].to + 1 && before == '.' && !cs_type_before(d, words[i - 1]).is_empty()) { here = true }
             if !finds_answers(w) { more = true }
         }
         if w == "GetType" && at(d, words[i].to) == '(' && at(d, words[i].to + 1) != ')' {
             f.opaque = true
             wide = true
+            here = true
             more = true
         }
         if w == "extension" && at(d, skip_space(d, words[i].to)) == '(' { extends_all = true }
@@ -823,6 +841,7 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
     }
     if f.opaque && !more { f.web.push("M") }
     if f.opaque && !wide { f.refs.push("!own") }
+    if f.opaque && !wide && !here { for o in owners { f.refs.push("!of $o") } }
     if extends_all { for t in words { if at(d, t.to) == '(' || at(d, t.to) == '{' || at(d, t.to) == ' ' { f.defs.push(t.word.clone()) } } }
     f.defs = [x.clone() for x in f.defs if upper(at(std.bytes.of_str(x), 0))]
 }

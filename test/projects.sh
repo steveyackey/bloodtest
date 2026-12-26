@@ -52,6 +52,15 @@ put A.Tests/TwoKitTests.cs <<<$'using NUnit.Framework;\npublic class TwoKitTests
 put A.Tests/TempTests.cs <<<$'using NUnit.Framework;\npublic class TempTests { [Test] public void T() { var d = Directory.CreateTempSubdirectory("nasty").FullName; File.WriteAllText(Path.Combine(d, "a"), "1"); Assert.That(Directory.GetFiles(d).Length, Is.EqualTo(new Core.Greeting().N - 10)); } }'
 put B.Tests/GreetTests.cs <<<$'using Core;\npublic class GreetTests { [global::NUnit.Framework.Test] public void T() => global::NUnit.Framework.Assert.That(new Greeting().Twice() + (1, 2).Both(), global::NUnit.Framework.Is.EqualTo(28)); }'
 put B.Tests/ThisTests.cs <<<$'using NUnit.Framework;\npublic class ThisTests { int F(ThisTests o) => 1; [Test] public void T() => Assert.That(F(this), Is.EqualTo(1)); }'
+# Finds the types of Core alone; Greeting is also the name of a class that is not compiled.
+put A.Tests/ShapeTests.cs <<<$'using NUnit.Framework; using Core;\npublic class ShapeTests { [Test] public void T() => Assert.That(typeof(Greeting).Assembly.GetTypes().Where(t => t.IsClass && typeof(IPart).IsAssignableFrom(t)).Sum(t => ((IPart)Activator.CreateInstance(t)!).Size()), Is.EqualTo(21)); }'
+# By another name, so it is this project after all.
+put A.Tests/AliasTests.cs <<<$'using NUnit.Framework; using Core; using Greeting = Marker;\npublic class AliasTests { [Test] public void T() => Assert.That(typeof(Greeting).Assembly.GetTypes().Where(t => t.IsClass && typeof(IPart).IsAssignableFrom(t)).Sum(t => ((IPart)Activator.CreateInstance(t)!).Size()), Is.EqualTo(5)); }'
+# Bases without tests, one on the other.
+put B.Tests/DbBase.cs <<<'public abstract class DbBase { protected int One => 1; }'
+put B.Tests/ChatBase.cs <<<'public abstract class ChatBase : DbBase { protected Fake Fake => new(); protected int Ten => 10; }'
+put B.Tests/ChatTests.cs <<<$'using NUnit.Framework;\npublic class ChatTests : ChatBase { [Test] public void T() => Assert.That(Fake.N + Ten + One, Is.EqualTo(13)); }\npublic class Fake { public int N => 2; }'
+put B.Tests/UserTests.cs <<<$'using NUnit.Framework;\npublic class UserTests : DbBase { [Test] public void T() => Assert.That(One, Is.EqualTo(1)); }'
 "$bin" graph >/dev/null
 git add -A
 git -c user.name=a -c user.email=a@a commit -qm x
@@ -72,8 +81,10 @@ breaks() {
     expect "$1: and it does fail" "$([ "$some" -gt 0 ] && echo yes)" yes
     git checkout -q "$1"
 }
-breaks A.Tests/FakeTests.cs 'Size() => 5' 'Size() => 6' "FakeTests AllScanTests GenericScanTests HandedScanTests OneKitTests"
-breaks Core/PartOne.cs 21 22 OwnScanTests
+breaks A.Tests/FakeTests.cs 'Size() => 5' 'Size() => 6' "FakeTests AllScanTests GenericScanTests HandedScanTests OneKitTests AliasTests"
+breaks Core/PartOne.cs 21 22 "OwnScanTests ShapeTests"
+breaks B.Tests/DbBase.cs '=> 1' '=> 3' "ChatTests UserTests"
+breaks B.Tests/ChatBase.cs 10 11 ChatTests
 breaks Infra/Store.cs 31 32 StoreTests
 breaks shared/Rate.cs 7 8 StoreTests
 breaks Core/Greeting.cs 11 12 "GreetTests TempTests"
@@ -91,6 +102,11 @@ only() {
 only samples/Greeting.cs 100 101 ""
 only B.Tests/ThisTests.cs '=> 1' '=> 2' ThisTests
 only B.Tests/GreetTests.cs 28 29 GreetTests
+only B.Tests/ChatTests.cs '=> 2' '=> 3' ChatTests
+only B.Tests/ChatBase.cs 10 11 ChatTests
+swap A.Tests/FakeTests.cs 'Size() => 5' 'Size() => 6'
+expect "reflection on Core does not find the classes of a test" "$(picked | tr ' ' '\n' | grep -c ShapeTests || true)" 0
+git checkout -q A.Tests/FakeTests.cs
 echo more >README.md
 git add README.md
 expect "a listed temporary folder is not the repository" "$(picked)" ""

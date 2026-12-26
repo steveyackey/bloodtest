@@ -201,3 +201,9 @@ test "c#: a name of a project loads nothing unless something is started" {
         assert facts_of("T/A.cs", .Cs, std.bytes.of_str("class A { void T() { Process.Start(\"x\", $name); } }"), false).refs.contains("!loads")
     }
 }
+
+test "c#: whose types a call of reflection finds" {
+    for s in ["typeof(X).Assembly.GetTypes()", "typeof(A.X).Assembly.GetTypes()", "typeof(X).Assembly"] { assert facts("a.cs", "var a = $s;").refs.contains("!of X") }
+    for s in ["Assembly.GetExecutingAssembly().GetTypes()", "typeof(T).Assembly.GetTypes()", "x.GetType().Assembly.GetTypes()", "typeof(X).Assembly.GetTypes(); s.AddControllers()", "typeof(X).Assembly; a.GetTypes()", "typeof(X<int>).Assembly.GetTypes()"] { assert !facts("a.cs", "var a = $s;").refs.contains("!of X") }
+    assert !facts("a.cs", "using X = Other.Y; class A { object a = typeof(X).Assembly.GetTypes(); }").refs.contains("!of X")
+}
