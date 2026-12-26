@@ -462,7 +462,7 @@ pub fn dotnet_results(text: str) -> Vec<(str, bool)> {
     let all = tags(text)
     for t in all {
         if t.0 == "UnitTest" { id = t.1.get("id") ?? "" }
-        if t.0 == "TestMethod" { class_of.insert(id.clone(), t.1.get("className") ?? "") }
+        if t.0 == "TestMethod" { class_of.insert(id.clone(), unfiled(t.1.get("className") ?? "")) }
     }
     for t in all {
         if t.0 != "UnitTestResult" { continue }
@@ -482,6 +482,16 @@ pub fn go_results(text: str) -> Vec<(str, bool)> {
         if first == "FAIL" { out.push((std.text.split_whitespace(w[1])[0].clone(), false)) }
     }
     out
+}
+
+/// The name of a class that is `file`, for which the compiler writes `<ATests>F0123..__ATests`.
+fn unfiled(full: str) -> str {
+    let from = std.text.find(full, "<") ?? return full.clone()
+    let mid = std.text.find(full, ">F") ?? return full.clone()
+    // A hash of 64 digits stands between.
+    let to = mid + 2 + 64
+    if mid < from || to + 2 > full.len() || full[to..to + 2] != "__" { return full.clone() }
+    "${full[0..from]}${full[to + 2..full.len()]}"
 }
 
 fn class_name(full: str) -> str {
@@ -532,7 +542,7 @@ pub fn ran_names(r: Runner, report: str, out: str) -> Set<str> {
             let all = tags(report)
             for t in all {
                 if t.0 == "UnitTest" { id = t.1.get("id") ?? "" }
-                if t.0 == "TestMethod" { class_of.insert(id.clone(), class_name(t.1.get("className") ?? "")) }
+                if t.0 == "TestMethod" { class_of.insert(id.clone(), class_name(unfiled(t.1.get("className") ?? ""))) }
             }
             for t in all { if t.0 == "UnitTestResult" && (t.1.get("outcome") ?? "") != "NotExecuted" { names.insert(class_of.get(t.1.get("testId") ?? "") ?? "") } }
         }

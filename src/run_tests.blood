@@ -107,3 +107,9 @@ test "what a tool ran no test of has not passed" {
     let net: Vec<Unit> = [unit_of(.Dotnet, "FooTests", "FooTests.cs"), unit_of(.Dotnet, "BarTests|Bar", "BarTests.cs"), unit_of(.Dotnet, "Base", "Base.cs")]
     assert went(net, "<TestRun><Results><UnitTestResult testId=\"1\" outcome=\"Passed\"/><UnitTestResult testId=\"2\" outcome=\"NotExecuted\"/></Results><TestDefinitions><UnitTest id=\"1\"><TestMethod className=\"N.FooTests\" name=\"A\"/></UnitTest><UnitTest id=\"2\"><TestMethod className=\"N.BarTests\" name=\"B\"/></UnitTest></TestDefinitions></TestRun>", "", Map.new()) == "0, 1 2, 0"
 }
+
+test "a class that is of its file alone has the name that the source gives it" {
+    let hash = "CC17168D87F11046EECA56ABAFA899A6A8E2E241D12E55C0E79C124B4A49BCD5"
+    assert unfiled("N.<A_b>F${hash}__ATests") == "N.ATests"
+    for s in ["N.ATests", "N.ATests<int>", "ATests<System.Func>F__x", "<"] { assert unfiled(s) == s }
+}

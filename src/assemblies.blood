@@ -247,7 +247,7 @@ class World {
         void Hand(string n) { if (types.TryGetValue(Bare(n), out var l)) foreach (var t in l) HandT(t); }
         void HandT(Ty t) { if (!handed.Add(t)) return; MakeT(t); foreach (var m in t.Methods) Go(m); foreach (var d in t.Data) Hand(d); foreach (var u in t.Up) Hand(u); }
         void Whole(Ty t) { HandT(t); foreach (var n in t.Nested) Whole(n); }
-        always ??= types.Values.SelectMany(l => l).Where(Marked).ToList();
+        always ??= types.Values.SelectMany(l => l).Where(t => Marked(t) || t.M.Name == root.M.Name && (t.Name == "Startup" || t.Name.EndsWith(".Startup"))).ToList();
         Whole(root); foreach (var t in always) Whole(t);
         foreach (var m in mods) foreach (var a in m.Mentions) Hand(a);
         while (next.Count > 0) {
