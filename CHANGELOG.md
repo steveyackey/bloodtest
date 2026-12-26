@@ -1,3 +1,13 @@
+## 0.2.0 (2026-12-26)
+
+### New
+
+- Programs to download, an install script, and bloodtest update
+
+### Fixed
+
+- release: Leave a line between versions in the changelog
+
 ## 0.1.1 (2026-12-26)
 
 ### Fixed
