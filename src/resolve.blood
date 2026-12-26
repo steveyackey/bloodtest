@@ -67,6 +67,10 @@ pub struct Graph {
 }
 
 pub struct Plan {
+    /// Files of C# of which what they find by reflection is linked already.
+    found: Set<u64>
+    /// Files of C# that no project takes in.
+    lost: Set<u64>
     pub graph: Graph
     pub units: Vec<Unit>
     /// Files that look like tests and that no tool here would run.
@@ -846,11 +850,12 @@ fn includes(text: str, tag: str) -> Vec<str> {
 /// `known`: the project files say all there is to say. `shared`: files that a project takes in from
 /// outside of its folder, as paths that may have a `*`.
 /// `unsure`: projects of which only the build knows what they take in.
-struct Projects { known: bool, unsure: Set<str>, refers: Map<str, Vec<str>>, shared: Vec<str> }
+/// `listed`: what is compiled can be in a list that is made elsewhere in a project file.
+struct Projects { known: bool, listed: bool, unsure: Set<str>, refers: Map<str, Vec<str>>, shared: Vec<str> }
 
 /// What each project refers to, by folder.
 fn cs_projects(man: Map<str, str>) -> Projects {
-    let out = Projects { known: true, unsure: Set.new(), refers: Map.new(), shared: [] }
+    let out = Projects { known: true, listed: false, unsure: Set.new(), refers: Map.new(), shared: [] }
     let by_name: Map<str, Vec<str>> = Map.new()
     for m in man.keys_view() {
         if !m.ends_with(".csproj") { continue }
@@ -867,7 +872,10 @@ fn cs_projects(man: Map<str, str>) -> Projects {
         let open = text.contains(".projitems")
         for c in includes(text, "Compile") {
             // A list that the build itself makes.
-            if c.starts_with("@(") { continue }
+            if c.starts_with("@(") {
+                out.listed = true
+                continue
+            }
             // What the build writes, which is not in the repository.
             if [r"$(IntermediateOutputPath)", r"$(BaseIntermediateOutputPath)", r"$(OutputPath)", r"$(OutDir)", "obj/"].any({ x => c.starts_with(x) }) { continue }
             let c = c.replace(r"$(MSBuildThisFileDirectory)", "").replace(r"$(MSBuildProjectDirectory)/", "")
@@ -905,6 +913,37 @@ fn shared_file(path: str, shared: Vec<str>) -> bool {
     false
 }
 
+/// Which files of C# another can refer to: those of its own project and of what that refers to.
+/// `sees` and `free` go by the number of a project; `free` ones can take in anything.
+struct CsView { on: bool, sees: Vec<Vec<bool>>, free: Vec<bool>, lost: Vec<bool>, loads: Vec<bool> }
+
+fn CsView.can(v: CsView, home: Vec<u64>, i: u64, j: u64) -> bool {
+    if !v.on || i == j || v.lost[i] || v.loads[i] || v.free[home[i]] { return true }
+    // In no project, so it is not compiled.
+    if v.lost[j] { return false }
+    home[i] == 0 || home[j] == 0 || v.sees[home[i]][home[j]]
+}
+
+/// Links a file to those of `held` that it can refer to, or with `up` those to it. Many go by a node of
+/// their own, or the links would be as many as the files on one side times those on the other.
+fn Plan.cs_link(mut p: Plan, v: CsView, held: Vec<u64>, i: u64, name: str, up: bool, few: u64, mut whole: Map<str, bool>) {
+    if held.len() < few {
+        for j in held { if v.can(p.graph.home, i, j) { if up { p.graph.link(j, i) } else { p.graph.link(i, j) } } }
+        return
+    }
+    // What can be referred to is the same for all files of a project.
+    let from = if !v.on || v.lost[i] || v.loads[i] { "" } else { "|${p.graph.home[i]}" }
+    let all = whole.get("$name$from") ?? {
+        let a = held.all { j => v.can(p.graph.home, i, j) }
+        whole.insert("$name$from", a)
+        a
+    }
+    let known = p.graph.names.len()
+    let set = p.graph.set("$CS_NAME$name${if all { "" } else { from }}")
+    if set == known { for j in held { if all || v.can(p.graph.home, i, j) { if up { p.graph.link(j, set) } else { p.graph.link(set, j) } } } }
+    if up { p.graph.link(set, i) } else { p.graph.link(i, set) }
+}
+
 fn cs(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
     let declared: Map<str, Vec<u64>> = Map.new()
     let ambient: Vec<u64> = []
@@ -919,36 +958,82 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
             declared.insert(d.clone(), move held)
         }
     }
+    let projects: Map<str, str> = Map.new()
+    let dirs: Set<str> = Set.new()
+    for m in man.keys_view() {
+        if m.ends_with(".csproj") {
+            projects.insert(dir_name(m), m.clone())
+            dirs.insert(dir_name(m))
+        }
+    }
+    // A test's process loads its project and those that this refers to, and no others.
+    let told = cs_projects(man)
+    let number: Map<str, u64> = Map.new()
+    for d in dirs.items_view() { number.insert(d.clone(), number.len() + 1) }
+    for h in projects.keys_view() {
+        let text = std.text.ascii_lower_str(man.get(projects.get(h) ?? "") ?? "")
+        let k = number.get(h) ?? 0
+        if text.contains("include=\"testcontainers") { p.boxed.insert(k) }
+        if text.contains("include=\"microsoft.playwright") || text.contains("include=\"selenium.") { p.browsed.insert(k) }
+    }
+    let fence_of: Map<str, u64> = Map.new()
+    let view = CsView { on: told.known, sees: Vec.filled(number.len() + 1, []), free: Vec.filled(number.len() + 1, false), lost: Vec.filled(nodes.len(), false), loads: Vec.filled(nodes.len(), false) }
+    let named: Map<str, Vec<str>> = Map.new()
     for i in 0..nodes.len() {
         if nodes[i].lang != .Cs { continue }
-        for r in nodes[i].facts.refs {
-            if declared.get_view(r) is .Some(held) {
-                // Names that many files declare go by a node of their own, or the links would be as
-                // many as the files that use one times those that declare it.
-                if held.len() < 3 {
-                    for j in held.view_of() { p.graph.link(i, j) }
-                    continue
-                }
-                let known = p.graph.names.len()
-                let set = p.graph.set("$CS_NAME$r")
-                if set == known { for j in held.view_of() { p.graph.link(set, j) } }
-                p.graph.link(i, set)
-            }
+        let home = nearest(dir_name(nodes[i].path), dirs) ?? {
+            if told.known && !told.listed && dirs.len() > 0 && !shared_file(nodes[i].path, told.shared) { view.lost[i] = true }
+            continue
         }
-        // Who uses IStore gets Store at run time and never names it.
-        for b in nodes[i].facts.bases {
-            if declared.get_view(b) is .Some(held) {
-                if held.len() == 1 {
-                    p.graph.link(held[0], i)
-                    continue
-                }
-                let known = p.graph.names.len()
-                let set = p.graph.set("${CS_NAME}below $b")
-                if set == known { for j in held.view_of() { p.graph.link(j, set) } }
-                p.graph.link(set, i)
+        if !shared_file(nodes[i].path, told.shared) { p.graph.home[i] = number.get(home) ?? 0 }
+        for r in nodes[i].facts.refs {
+            if r == "!loads" {
+                p.loaders.push(i)
+                view.loads[i] = true
+            }
+            if !r.starts_with("!project ") { continue }
+            for m in projects.keys_view() {
+                if base_name(projects.get(m) ?? "") != r[9..r.len()] { continue }
+                let held = named.remove(home) ?? []
+                held.push(m.clone())
+                named.insert(home.clone(), move held)
             }
         }
     }
+    for home in projects.keys_view() {
+        let seen: Vec<bool> = Vec.filled(number.len() + 1, false)
+        let next: Vec<str> = [home.clone()]
+        let free = false
+        while next.len() > 0 {
+            let h = next.pop() ?? break
+            let k = number.get(h) ?? 0
+            if seen[k] { continue }
+            seen[k] = true
+            if told.unsure.contains(h) { free = true }
+            next.append_cloned(told.refers.get(h) ?? [])
+            next.append_cloned(named.get(h) ?? [])
+        }
+        let k = number.get(home) ?? 0
+        view.sees[k] = move seen
+        view.free[k] = free
+    }
+    let whole: Map<str, bool> = Map.new()
+    for i in 0..nodes.len() {
+        if nodes[i].lang != .Cs { continue }
+        for r in nodes[i].facts.refs { if declared.get_view(r) is .Some(held) { p.cs_link(view, held.clone(), i, r, false, 3, mut whole) } }
+        // Who uses IStore gets Store at run time and never names it. Nothing gets a class with tests by
+        // asking for its base.
+        if !nodes[i].facts.tests { for b in nodes[i].facts.bases { if declared.get_view(b) is .Some(held) { p.cs_link(view, held.clone(), i, "below $b", true, 2, mut whole) } } }
+        // What it finds by reflection in its own project and those that this refers to.
+        let h = p.graph.home[i]
+        if !view.on || !nodes[i].facts.opaque || !nodes[i].facts.refs.contains("!own") || h == 0 || view.free[h] || view.loads[i] { continue }
+        p.found.insert(i)
+        let known = p.graph.names.len()
+        let set = p.graph.set("any cs file for ${nearest(dir_name(nodes[i].path), dirs) ?? ""}")
+        p.graph.link(i, set)
+        if set == known { for j in 0..nodes.len() { if nodes[j].lang == .Cs && !test_name(nodes[j].path, .Cs) && view.can(p.graph.home, i, j) { p.graph.link(set, j) } } }
+    }
+    for i in 0..nodes.len() { if view.lost[i] { p.lost.insert(i) } }
     // What a call finds by reflection: every class of a kind, also by way of another class.
     let of_base: Map<str, Vec<u64>> = Map.new()
     for i in 0..nodes.len() {
@@ -997,41 +1082,6 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
         }
         if !more { break }
     }
-    let projects: Map<str, str> = Map.new()
-    let dirs: Set<str> = Set.new()
-    for m in man.keys_view() {
-        if m.ends_with(".csproj") {
-            projects.insert(dir_name(m), m.clone())
-            dirs.insert(dir_name(m))
-        }
-    }
-    // A test's process loads its project and those that this refers to, and no others.
-    let told = cs_projects(man)
-    let number: Map<str, u64> = Map.new()
-    for d in dirs.items_view() { number.insert(d.clone(), number.len() + 1) }
-    for h in projects.keys_view() {
-        let text = std.text.ascii_lower_str(man.get(projects.get(h) ?? "") ?? "")
-        let k = number.get(h) ?? 0
-        if text.contains("include=\"testcontainers") { p.boxed.insert(k) }
-        if text.contains("include=\"microsoft.playwright") || text.contains("include=\"selenium.") { p.browsed.insert(k) }
-    }
-    let fence_of: Map<str, u64> = Map.new()
-    let named: Map<str, Vec<str>> = Map.new()
-    for i in 0..nodes.len() {
-        if nodes[i].lang != .Cs { continue }
-        let home = nearest(dir_name(nodes[i].path), dirs) ?? continue
-        if !shared_file(nodes[i].path, told.shared) { p.graph.home[i] = number.get(home) ?? 0 }
-        for r in nodes[i].facts.refs {
-            if r == "!loads" { p.loaders.push(i) }
-            if !r.starts_with("!project ") { continue }
-            for m in projects.keys_view() {
-                if base_name(projects.get(m) ?? "") != r[9..r.len()] { continue }
-                let held = named.remove(home) ?? []
-                held.push(m.clone())
-                named.insert(home.clone(), move held)
-            }
-        }
-    }
     // Set-up for all tests of a project.
     let setups: Vec<(u64, str)> = []
     for i in 0..nodes.len() {
@@ -1056,20 +1106,10 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
         p.graph.link(u, i)
         if told.known {
             if !fence_of.contains(home) {
-                let seen: Vec<bool> = Vec.filled(number.len() + 1, false)
-                let next: Vec<str> = [home.clone()]
-                let free = false
-                while next.len() > 0 {
-                    let h = next.pop() ?? break
-                    let k = number.get(h) ?? 0
-                    if seen[k] { continue }
-                    seen[k] = true
-                    if told.unsure.contains(h) { free = true }
-                    next.append_cloned(told.refers.get(h) ?? [])
-                    next.append_cloned(named.get(h) ?? [])
-                }
+                let k = number.get(home) ?? 0
+                let free = view.free[k]
                 fence_of.insert(home.clone(), if free { 0 } else { p.graph.fences.len() })
-                if !free { p.graph.fences.push(move seen) }
+                if !free { p.graph.fences.push(view.sees[k].clone()) }
             }
             p.graph.fence.insert(u, fence_of.get(home) ?? 0)
         }
@@ -1891,7 +1931,7 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
     g.js_tests = js_tests(nodes, man, packages, mut skipped)
     jest_tests(nodes, man, packages, mut g)
     py_tests(nodes, man, mut g.js_tests)
-    let p = Plan { graph: g, units: [], orphans: [], left: 0, idle: [], wrong: [], apps: Map.new(), skipped }
+    let p = Plan { graph: g, units: [], orphans: [], left: 0, idle: [], wrong: [], apps: Map.new(), skipped, found: Set.new(), lost: Set.new() }
     let rules = parse_rules(man.get(RULES_FILE) ?? "") ?? []
     let inert: Map<str, Vec<u64>> = Map.new()
     for r in rules {
@@ -1917,9 +1957,10 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
             for x in inert_exts() { if (r.ends_with(x) || r.contains("$x?")) && !loads.contains(x) { loads.push(x.clone()) } }
         }
     }
+    cs(nodes, man, mut p)
     for l in code_langs() {
         let any = p.graph.set(any_of(l))
-        for i in 0..nodes.len() { if (nodes[i].lang == l && !test_name(nodes[i].path, l) && !p.graph.js_tests.contains(nodes[i].path)) || (nodes[i].lang == .Inert && l == .Ts && ends_with_any(nodes[i].path, loads)) { p.graph.link(any, i) } }
+        for i in 0..nodes.len() { if (nodes[i].lang == l && !p.lost.contains(i) && !test_name(nodes[i].path, l) && !p.graph.js_tests.contains(nodes[i].path)) || (nodes[i].lang == .Inert && l == .Ts && ends_with_any(nodes[i].path, loads)) { p.graph.link(any, i) } }
     }
     for i in 0..nodes.len() {
         if nodes[i].lang == .Inert {
@@ -1971,7 +2012,7 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
         }
     }
     for i in 0..nodes.len() {
-        if nodes[i].facts.opaque {
+        if nodes[i].facts.opaque && !p.found.contains(i) {
             let any = p.graph.set(any_of(nodes[i].lang))
             p.graph.link(i, any)
         }
@@ -1999,7 +2040,6 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
     js(nodes, man, packages, mut p)
     py(nodes, mut p)
     readers(nodes, man, rules, mut p)
-    cs(nodes, man, mut p)
     go(nodes, man, mut p)
     packs(nodes, man, .Rust, "Cargo.toml", .Cargo, mut p)
     packs(nodes, man, .Blood, "package.blood", .Blood, mut p)

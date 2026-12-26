@@ -286,7 +286,10 @@ pub fn app_of(nodes: Vec<Node>, p: Plan, node: u64) -> App {
 fn by_bracket(from: str, defs: Vec<str>, to: Node) -> bool {
     if to.lang != .Cs { return false }
     let below = "${CS_NAME}below "
-    if from.starts_with(below) { return marked(to, "A\t${from[below.len()..from.len()]}") }
+    if from.starts_with(below) {
+        let base = from[below.len()..from.len()].clone()
+        return marked(to, "A\t${base.split("|")[0]}")
+    }
     defs.any { d => marked(to, "A\t$d") }
 }
 

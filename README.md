@@ -68,9 +68,9 @@ What a failed run printed is kept in `.bloodtest/said/` until the next run, and 
 
 Comments and layout count in no language, also not between the tags of JSX or in the `<script>` of a Vue component. In a Vue `<template>` they do, and so they do in the rare file where it is not certain what is a comment. `import type` is not followed, as compiled code has none, but for `.d.ts` files, in `.vue` files and with ts-jest.
 
-When it cannot tell, it runs more. Code that computes an import or uses reflection depends on all files of its language. A manifest or lock file reruns its language, and a file of unknown kind reruns everything. Markdown, pictures, styles and SQL count only where code names them or speaks of a database. Files without an ending in `scripts/`, `bin/` and the like, and those of a shell, count for the tests that name them, with what they read; if no test names one, for all.
+When it cannot tell, it runs more. Code that computes an import or uses reflection depends on all files of its language; in C#, `typeof(Order).Assembly` and the like only on those of its own project and of what that refers to. A C# file in no project counts only as text. A manifest or lock file reruns its language, so another version of a package runs all that use it, and a file of unknown kind reruns everything. Markdown, pictures, styles and SQL count only where code names them or speaks of a database. Files without an ending in `scripts/`, `bin/` and the like, and those of a shell, count for the tests that name them, with what they read; if no test names one, for all.
 
-A test that opens a file or lists a folder depends on that, as text. Its path is followed from `CARGO_MANIFEST_DIR`, `__dirname`, `import.meta.url` or `__file__` through what is joined to it, variables and helper functions. Temporary folders and `/proc` do not count. Where the path cannot be told, the test depends on every file; [a comment or a rule](#what-a-test-reads) can say better. A test that reads an environment variable depends on its value, and every test on the version of its tool: Blood, `rustc`, Go, .NET, Node, Bun, Python, Lean or Java.
+A test that opens a file or lists a folder depends on that, as text. Its path is followed from `CARGO_MANIFEST_DIR`, `__dirname`, `import.meta.url` or `__file__` through what is joined to it, variables and helper functions; in C#, a listed folder from the loop that goes up to `App.sln` or `.git`, within one file. Temporary folders and `/proc` do not count. Where the path cannot be told, the test depends on every file; [a comment or a rule](#what-a-test-reads) can say better. A test that reads an environment variable depends on its value, and every test on the version of its tool: Blood, `rustc`, Go, .NET, Node, Bun, Python, Lean or Java.
 
 A `.cfg` is a check of the module beside it whose name it begins with, the longest if there are several: `Lock.cfg` and `LockSmall.cfg` are of `Lock.tla`. If it needs names that this module does not define (`Limit <- MCLimit`), it is of a module there that extends it and does. A comment settles it: `\* bloodtest: module MC_Lock`.
 
@@ -250,6 +250,8 @@ Before that, old commits of one large repository were put back under their later
 | `test/grow.sh` | an application grown step by step, each file changed once, against what a person says has to run |
 | `test/e2e.sh` | every language with its real tools |
 | `test/unrun.sh` | tests that a tool leaves out, and which kind a test is |
+| `test/projects.sh` | projects of .NET that refer to each other, each broken in turn: what fails in a run of all has to have been picked |
+| `test/packages.sh` | another version of a package, in each language |
 | `test/dotnet.sh` | EF Core, MediatR, NUnit, xunit v3 |
 | `test/vue_dotnet.sh` | Vue with automatic imports and ASP.NET in one repository |
 | `test/browser.sh` | Playwright in front of a back end in C#, without a browser |

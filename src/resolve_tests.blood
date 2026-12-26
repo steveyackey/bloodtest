@@ -65,7 +65,8 @@ fn uses(p: Plan, name: str) -> str {
 
 test "c#: a test that knows an interface depends on what implements it" {
     let p = plan_of([
-        Src { path: "T/T.csproj", text: "<PackageReference Include=\"xunit\" />" },
+        Src { path: "T/T.csproj", text: "<PackageReference Include=\"xunit\" /><ProjectReference Include=\"../S/S.csproj\" />" },
+        Src { path: "S/S.csproj", text: "" },
         Src { path: "T/T.cs", text: "class T { [Fact] void A(IStore s) {} }" },
         Src { path: "T/Sub.cs", text: "class Sub : T { }" },
         Src { path: "S/IStore.cs", text: "interface IStore { }" },
@@ -221,7 +222,8 @@ test "vue: components and composables without an import, and an alias of vite's 
 
 test "c#: a test of the whole app reaches it through Program" {
     let p = plan_of([
-        Src { path: "T/T.csproj", text: "<PackageReference Include=\"xunit\" />" },
+        Src { path: "T/T.csproj", text: "<PackageReference Include=\"xunit\" /><ProjectReference Include=\"../Api/Api.csproj\" />" },
+        Src { path: "Api/Api.csproj", text: "" },
         Src { path: "T/ApiTests.cs", text: "class ApiTests(WebApplicationFactory<Program> f) { [Fact] void A() {} }" },
         Src { path: "Api/Program.cs", text: "var b = WebApplication.CreateBuilder(args); b.Services.AddScoped<Store>();" },
         Src { path: "Api/Store.cs", text: "class Store { }" },
@@ -296,7 +298,8 @@ test "sql matters to code that speaks of a database" {
 
 test "c#: a call that finds classes by reflection depends on classes of that kind" {
     let p = plan_of([
-        Src { path: "T/T.csproj", text: "<PackageReference Include=\"xunit\" />" },
+        Src { path: "T/T.csproj", text: "<PackageReference Include=\"xunit\" /><ProjectReference Include=\"../S/S.csproj\" />" },
+        Src { path: "S/S.csproj", text: "" },
         Src { path: "T/DbTests.cs", text: "public class DbTests { [Fact] public void A() { new ShopDb().Database.Migrate(); } }" },
         Src { path: "T/SendTests.cs", text: "public class SendTests { [Fact] public void A() { s.AddMediatR(c => c.RegisterServicesFromAssembly(typeof(Ask).Assembly)); } }" },
         Src { path: "S/ShopDb.cs", text: "public class ShopDb : DbContext { void M(ModelBuilder b) { b.ApplyConfigurationsFromAssembly(typeof(ShopDb).Assembly); } }" },
@@ -328,8 +331,8 @@ fn two_shops(more: str, code: str) -> str {
 }
 
 test "c#: a test sees only the projects that its own refers to, when that is certain" {
-    let own = "a/S/Log.cs a/S/Price.cs a/T/PriceTests.cs loose/Log.cs"
-    let all = "a/S/Log.cs a/S/Price.cs a/T/PriceTests.cs b/S/Price.cs loose/Log.cs"
+    let own = "a/S/Log.cs a/S/Price.cs a/T/PriceTests.cs"
+    let all = "a/S/Log.cs a/S/Price.cs a/T/PriceTests.cs b/S/Price.cs"
     assert two_shops("", "") == own
     assert two_shops("<Compile Include=\"../../b/S/Price.cs\" />", "") == all
     assert two_shops("<Compile Include=\"../../b/S/*.cs\" />", "") == all
@@ -516,4 +519,85 @@ test "vitest: include decides alone, and exclude takes off" {
     assert vitest_units("export default { test: { exclude: ['fixtures/**'] } }") == "test/a.test.ts"
     assert vitest_units("export default { test: { include: ['test/*.check.ts'] } }") == "test/c.check.ts"
     assert vitest_units("export default { test: { include: wanted } }") == "fixtures/b.test.ts test/a.test.ts"
+}
+
+/// What a test of `T` uses, with these files beside it.
+fn price_uses(files: Vec<Src>) -> str {
+    let all: Vec<Src> = [
+        Src { path: "T/T.csproj", text: "<PackageReference Include=\"xunit\" /><ProjectReference Include=\"../S/S.csproj\" />" },
+        Src { path: "T/PriceTests.cs", text: "public class PriceTests { [Fact] public void A() { new Order(); } }" },
+        Src { path: "S/S.csproj", text: "" },
+    ]
+    all.append_cloned(files)
+    uses(plan_of(all), "T/PriceTests.cs")
+}
+
+test "c#: a library does not refer to the tests of it" {
+    let other = Src { path: "T/OtherTests.cs", text: "public class OtherTests { record Lookup(int A); [Fact] public void A() { } }" }
+    let lookup = Src { path: "S/Lookup.cs", text: "public class Lookup { }" }
+    assert price_uses([other.clone(), lookup.clone(), Src { path: "S/Order.cs", text: "public class Order { Lookup l; }" }]) == "S/Lookup.cs S/Order.cs T/PriceTests.cs"
+    assert price_uses([other.clone(), lookup.clone(), Src { path: "S/Order.cs", text: "public class Order { int N => typeof(Order).Assembly.GetTypes().Length; }" }]) == "S/Lookup.cs S/Order.cs T/PriceTests.cs"
+    // Another can choose the type, such as one of the tests.
+    assert price_uses([other.clone(), lookup.clone(), Src { path: "S/Order.cs", text: "public class Order { int N<T>() => typeof(T).Assembly.GetTypes().Length; }" }]).contains("T/OtherTests.cs")
+    // Names that many declare.
+    let many: Vec<Src> = [Src { path: "S/$n.cs", text: "public class Lookup { }" } for n in ["A", "B", "C"]]
+    many.push(other)
+    many.push(Src { path: "S/Order.cs", text: "public class Order { Lookup l; }" })
+    assert price_uses(many) == "S/A.cs S/B.cs S/C.cs S/Order.cs T/PriceTests.cs"
+}
+
+test "c#: what implements an interface can be in a project that refers to it" {
+    let p = plan_of([
+        Src { path: "T/T.csproj", text: "<PackageReference Include=\"xunit\" /><ProjectReference Include=\"../I/I.csproj\" />" },
+        Src { path: "T/ATests.cs", text: "public class ATests { [Fact] public void A(IStore s) { } }" },
+        Src { path: "C/C.csproj", text: "" },
+        Src { path: "C/IStore.cs", text: "public interface IStore { }" },
+        Src { path: "I/I.csproj", text: "<ProjectReference Include=\"../C/C.csproj\" />" },
+        Src { path: "I/Store.cs", text: "public class Store : IStore { }" },
+    ])
+    assert uses(p, "T/ATests.cs") == "C/IStore.cs I/Store.cs T/ATests.cs"
+}
+
+test "c#: a file in no project is not compiled" {
+    let order = Src { path: "S/Order.cs", text: "public class Order { }" }
+    let sample = Src { path: "samples/Order.cs", text: "public class Order { object a = Assembly.Load(n); }" }
+    assert price_uses([order.clone(), sample.clone()]) == "S/Order.cs T/PriceTests.cs"
+    for more in ["<Compile Include=\"../../samples/**/*.cs\" />", "<Compile Include=\"@(Samples)\" />", "<Import Project=\"../x.projitems\" />"] {
+        let with = Src { path: "S/In/In.csproj", text: more.clone() }
+        assert price_uses([order.clone(), sample.clone(), with]).contains("samples/Order.cs")
+    }
+}
+
+test "c#: tests with the same base class do not depend on each other" {
+    let files: Vec<Src> = [
+        Src { path: "S/Order.cs", text: "public class Order { }" },
+        Src { path: "T/Base.cs", text: "public abstract class Base { Thing t; }" },
+        Src { path: "T/Thing.cs", text: "public abstract class Thing { }" },
+        Src { path: "T/Real.cs", text: "public class Real : Thing { }" },
+        Src { path: "T/OtherTests.cs", text: "public class OtherTests : Base { [Fact] public void A() { } }" },
+    ]
+    files.push(Src { path: "T/P.cs", text: "public partial class PriceTests : Base { }" })
+    files.push(Src { path: "S/Use.cs", text: "" })
+    let p = price_uses(files)
+    assert !p.contains("OtherTests") && p.contains("S/Order.cs")
+}
+
+fn docs_repo(mark: str) -> Vec<Src> {
+    let code = "using NUnit.Framework; public class ATests { static string Root() { var dir = new DirectoryInfo(AppContext.BaseDirectory); while (!File.Exists(Path.Combine(dir.FullName, \"$mark\"))) dir = dir.Parent; return dir.FullName; } [Test] public void T() { foreach (var f in Directory.GetFiles(Path.Combine(Root(), \"docs\"))) File.ReadAllText(f); } }"
+    [
+        Src { path: "App.sln", text: "x" },
+        Src { path: "tests/T/T.csproj", text: "<Project><PackageReference Include=\"NUnit\" /></Project>" },
+        Src { path: "tests/T/ATests.cs", text: code },
+        Src { path: "docs/a.md", text: "a" },
+        Src { path: "web/b.ts", text: "export const b = 1" },
+    ]
+}
+
+test "c#: a test that lists one folder from the root does not depend on the rest" {
+    let one = texts(plan_of(docs_repo("App.sln")), "tests/T/ATests.cs")
+    assert one.contains("docs/a.md") && !one.contains("web/b.ts")
+    let git = texts(plan_of(docs_repo(".git")), "tests/T/ATests.cs")
+    assert git.contains("docs/a.md") && !git.contains("web/b.ts")
+    // A mark that is nowhere: it can be any folder.
+    assert texts(plan_of(docs_repo("Gone.sln")), "tests/T/ATests.cs").contains("web/b.ts")
 }

@@ -56,7 +56,7 @@ all='AOne BTwo CSquare DCircle ELater FLimit GFound HTable ICard JKind'
 expect "all run at first" "$all" "$(ran)"
 expect "then none" "" "$(ran)"
 change() { sed -i.x "$2" lib/All.cs; rm lib/All.cs.x; expect "$1" "$3" "$(ran)"; }
-# GFound looks through the whole assembly, so it always runs.
+# GFound looks through the whole assembly of the library, so it runs for any edit there.
 change "a method runs who calls it" 's/One() => 1/One() => 11/' 'AOne GFound'
 expect "and it says so" "1" "$(grep -c '8 can reach only' "$dir/out")"
 change "also through another" 's/Three() => 2/Three() => 22/' 'BTwo GFound'
@@ -69,7 +69,7 @@ change "names of an enum" 's/Big, Small/Big, Small, Tiny/' 'GFound JKind'
 change "a comment runs nothing" 's/^namespace Lib;/namespace Lib; \/\/ x/' ''
 sed -i.x 's/One() => 11/One() => 1/' lib/All.cs; rm lib/All.cs.x
 "$bin" > /dev/null 2>&1; sed -i.x 's/> 0/> 100/' t/BTwo.cs; rm t/BTwo.cs.x
-expect "a test that changed runs, and fails" 'BTwo GFound' "$(ran)"
+expect "a test that changed runs, and fails" 'BTwo' "$(ran)"
 expect "a failure runs again" 'BTwo' "$(ran)"
 [ $wrong = 0 ] && echo "all as expected"
 exit $wrong

@@ -133,7 +133,7 @@ test "files as a rule says them" {
 }
 
 test "c#: attributes in a list, with their namespace and with a target" {
-    for a in ["[Category(\"x\"), Test]", "[NUnit.Framework.Test]", "[Trait(\"a\", \"b, ]\"), Fact]", "[method: Test]", "[Test, Category(\"x\")]", "[TestAttribute]", "[Xunit.FactAttribute]", "[InlineData<int>(1), Theory]"] { assert facts("a.cs", "class A { $a public void B() { } }").tests }
+    for a in ["[Category(\"x\"), Test]", "[NUnit.Framework.Test]", "[Trait(\"a\", \"b, ]\"), Fact]", "[method: Test]", "[Test, Category(\"x\")]", "[TestAttribute]", "[Xunit.FactAttribute]", "[global::NUnit.Framework.Test]", "[Category(\"x\"), global::Xunit.Fact]", "[InlineData<int>(1), Theory]"] { assert facts("a.cs", "class A { $a public void B() { } }").tests }
     for a in ["[Category(\"Test\")]", "[assembly: TestFramework(\"x\")]", "[Obsolete]"] { assert !facts("a.cs", "$a class A { int[] b = [Red, TestBlue]; int c = d[1, TestRed]; }").tests }
     assert facts("a.cs", "[Category(\"x\"), SetUpFixture] class A { }").refs.contains("!setup")
     assert facts("a.cs", "class A { [Obsolete, ModuleInitializer] static void B() { } }").ambient
@@ -145,9 +145,27 @@ test "c#: a name that says assembly is not yet reflection" {
     for s in ["var a = typeof(X).Assembly;", "var a = x.GetType().Assembly;", "var a = type.Assembly;", "Assembly.GetExecutingAssembly();", "AppDomain.CurrentDomain.GetAssemblies();", "new AssemblyLoadContext(x);", "s.AddServicesFromAssemblyOf<A>();", "s.AddServicesFromAssembly(a);", "Types.InAssembly(a);"] { assert facts("a.cs", s).opaque }
 }
 
+test "c#: what is only said of an assembly finds no types" {
+    for s in ["typeof(X).Assembly.GetName().Version", "typeof(X).Assembly\n  .GetName()", "typeof(X).Assembly.Location", "x.GetType().Assembly.GetManifestResourceStream(n)", "typeof(X).Assembly!.FullName", "Assembly.GetExecutingAssembly().GetName().Name", "Assembly.GetEntryAssembly()?.GetName()"] { assert !facts("a.cs", "var a = $s;").opaque }
+    for s in ["typeof(X).Assembly.GetTypes()", "Assembly.GetExecutingAssembly()", "MetadataReference.CreateFromFile(typeof(X).Assembly.Location)", "Assembly.Load(typeof(X).Assembly.GetName())"] { assert facts("a.cs", "var a = $s;").opaque }
+}
+
+test "c#: whose types reflection can find" {
+    for s in ["typeof(X).Assembly.GetTypes()", "Assembly.GetExecutingAssembly().GetTypes()", "s.AddServicesFromAssemblyOf<Order>()", "s.AddControllers()"] { assert facts("a.cs", "var a = $s;").refs.contains("!own") }
+    for s in ["typeof(T).Assembly", "typeof(TEntity).Assembly", "x.GetType().Assembly", "AppDomain.CurrentDomain.GetAssemblies()", "Assembly.GetCallingAssembly()", "Assembly.GetEntryAssembly()", "Assembly.Load(n)", "s.AddServicesFromAssemblyOf<T>()", "Type.GetType(n)"] {
+        assert facts("a.cs", "var a = $s;").opaque
+        assert !facts("a.cs", "var a = $s; var b = typeof(X).Assembly;").refs.contains("!own")
+    }
+}
+
+test "c#: an extension method is declared with a type after this" {
+    for s in ["That(this Order o)", "That(this (int, int) o)", "That<T>(this T o)"] { assert facts("a.cs", "static class A { static int $s => 1; }").defs.contains("That") }
+    for s in ["That(F(this), 1)", "That(this)", "That(this, 1)", "That(this.X)", "That(this is A)"] { assert !facts("a.cs", "class A { void B() { Assert.$s; } }").defs.contains("That") }
+}
+
 test "c#: what loads other projects, and what only looks at names" {
     for s in ["p.EndsWith(\".csproj\")", "Directory.GetFiles(d, \"*.csproj\")", "[DllImport(\"kernel32.dll\")] extern int F(); Process.Start(x);", "e is \".csproj\""] { assert !facts("a.cs", s).refs.contains("!loads") }
-    for s in ["Open($\"{n}.csproj\")", "Open(n + \".csproj\")", "Process.Start(\"dotnet\", a)", "Process.Start(Find(\"*.csproj\"))", "Assembly.LoadFrom(a)"] { assert facts("a.cs", s).refs.contains("!loads") }
+    for s in ["Process.Start(\"dotnet\", a)", "Process.Start(Find(\"*.csproj\"))", "Assembly.LoadFrom(a)", "MSBuildWorkspace.Create().OpenProjectAsync(n + \".csproj\")", "Cli.Wrap(\"dotnet\").WithArguments($\"{n}.csproj\")"] { assert facts("a.cs", s).refs.contains("!loads") }
     assert facts("a.cs", "Run(\"S.csproj\")").refs.contains("!project S.csproj")
 }
 
@@ -169,4 +187,17 @@ test "vitest: which files its settings mean" {
 
 test "tla+: what a module defines" {
     assert facts("A.tla", "Init == x = 0\nF(a, b) == a\nG[x \\in S] == x\nLOCAL H == 1\n  /\\ y = 2\n").defs == ["F", "G", "H", "Init"]
+}
+
+test "c#: words of a text declare no class" {
+    let of = facts_of("T/ATests.cs", .Cs, std.bytes.of_str("class ATests { string s = \"each class fitted, so the record holds\"; }"), false)
+    assert !of.ambient && of.defs.contains("ATests") && !of.defs.contains("fitted")
+    for code in ["class a { }", "class a : B { }", "record a(int X);", "class a<T> where T : B { }", "struct a\n{ }", "class a;"] { assert facts_of("T/A.cs", .Cs, std.bytes.of_str(code), false).ambient }
+}
+
+test "c#: a name of a project loads nothing unless something is started" {
+    for name in ["$\"src/P{i}/P{i}.csproj\"", "n + \".csproj\""] {
+        assert !facts_of("T/A.cs", .Cs, std.bytes.of_str("class A { void T() { F($name); } }"), false).refs.contains("!loads")
+        assert facts_of("T/A.cs", .Cs, std.bytes.of_str("class A { void T() { Process.Start(\"x\", $name); } }"), false).refs.contains("!loads")
+    }
 }
