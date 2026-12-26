@@ -488,7 +488,10 @@ fn class_name(full: str) -> str {
 }
 
 /// Whether `path`, which a tool gave in full or from its own folder, is the unit's file.
-fn same_file(u: Unit, path: str) -> bool { path == u.target || path.ends_with("/${u.name}") }
+fn same_file(u: Unit, path: str) -> bool {
+    let p = slashed(path)
+    p == u.target || p == u.name || p.ends_with("/${u.name}")
+}
 
 pub fn read_verdict(units: Vec<Unit>, b: Batch, code: u8, report: str, out: str, man: Map<str, str>) -> Verdict {
     // The proof system can end well with steps that it could not prove.
@@ -616,7 +619,7 @@ fn with_limit(r: Runner, seconds: u64, platform: bool, mut line: Vec<str>) -> bo
     true
 }
 
-pub fn run_batch(how: How, units: Vec<Unit>, b: Batch, name: str) -> Verdict needs { Kernel, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn run_batch(how: How, units: Vec<Unit>, b: Batch, name: str) -> Verdict needs { Kernel, Vars, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let root = how.root.clone()
     // Some .NET frameworks refuse any other ending.
     let report = if b.runner == .Dotnet { "$name.trx" } else { name.clone() }
@@ -698,7 +701,7 @@ const CHECKED_MOST: u64 = 20
 /// Tests one package of Blood, or a part of it, and prints nothing. What Blood had kept can make a good
 /// test fail as well as a bad one pass, so tests that fail with it are run once more from nothing. If
 /// they pass there, the store is no good, and all of the package runs without it.
-pub fn run_blood(how: How, u: Unit, i: u64) -> Verdict needs { Kernel, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn run_blood(how: How, u: Unit, i: u64) -> Verdict needs { Kernel, Vars, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let store = store_of(how.kept, u)
     let from = std.sys.Clock.now()
     let warm = open_store(store, how.fresh)?
@@ -724,7 +727,7 @@ pub fn run_blood(how: How, u: Unit, i: u64) -> Verdict needs { Kernel, std.sys.C
 /// What Blood says where the packages of the lock file are not on this machine yet.
 const UNFETCHED: str = "run blood pkg fetch"
 
-fn blood_once(how: How, u: Unit, i: u64, store: str, targets: Vec<str>) -> Verdict needs { Kernel, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+fn blood_once(how: How, u: Unit, i: u64, store: str, targets: Vec<str>) -> Verdict needs { Kernel, Vars, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let line = blood_line(targets, store, how.jobs, how.seconds)
     if how.watched { line = watched_line(line) }
     let dir = if u.dir.is_empty() { how.root.clone() } else { "${how.root}/${u.dir}" }
@@ -761,7 +764,7 @@ fn has_nextest() -> bool needs { std.sys.Process } {
 
 /// Runs a call and, when it fails without saying which of several packages did, each by itself:
 /// one that cannot be built takes the others with it.
-pub fn run_apart(how: How, units: Vec<Unit>, b: Batch, name: str) -> Verdict needs { Kernel, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn run_apart(how: How, units: Vec<Unit>, b: Batch, name: str) -> Verdict needs { Kernel, Vars, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let v = run_batch(how, units, b, name)?
     if v.lost > 0 || (v.late.len() > 0 && v.late.len() == b.units.len()) { return v }
     if b.runner == .Mocha || b.runner == .Bun || b.runner == .Node || b.runner == .Tsx {

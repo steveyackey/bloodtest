@@ -1,0 +1,27 @@
+namespace bloodtest;
+
+test "the script behind a stand-in" {
+    let npm = "@ECHO off\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n)\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\..\\vitest\\vitest.mjs\" %*\r\n"
+    assert shim_script(npm) == .Some("../vitest/vitest.mjs")
+    assert shim_paths(npm) == ""
+    let pnpm = "@SETLOCAL\r\n@IF NOT DEFINED NODE_PATH (\r\n  @SET \"NODE_PATH=D:\\a\\node_modules;D:\\b\"\r\n) ELSE (\r\n  @SET \"NODE_PATH=D:\\a\\node_modules;D:\\b;%NODE_PATH%\"\r\n)\r\n@IF EXIST \"%~dp0\\node.exe\" (\r\n  \"%~dp0\\node.exe\"  \"%~dp0\\..\\jest\\bin\\jest.js\" %*\r\n) ELSE (\r\n  node  \"%~dp0\\..\\jest\\bin\\jest.js\" %*\r\n)\r\n"
+    assert shim_script(pnpm) == .Some("../jest/bin/jest.js")
+    assert shim_paths(pnpm) == "D:\\a\\node_modules;D:\\b"
+    assert shim_script("@echo off\r\ncall other.exe %*\r\n") == .None
+}
+
+test "words for cmd.exe" {
+    assert cmd_word("a b") == "\"a b\""
+    assert cmd_word("say \"x\"") == "\"say \"\"x\"\"\""
+}
+
+test "line ends are those of Git" {
+    assert with_lf(std.bytes.of_str("a\r\nb\rc\r\n")) == std.bytes.of_str("a\nb\rc\n")
+    assert with_lf(std.bytes.of_str("a\nb")) == std.bytes.of_str("a\nb")
+    let bin: Vec<u8> = [0, '\r', '\n']
+    assert with_lf(bin) == bin
+}
+
+test "paths of Windows in reports" {
+    assert slashed("C:\\x\\web\\a.test.ts") == "C:/x/web/a.test.ts"
+}

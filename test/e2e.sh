@@ -136,7 +136,8 @@ expect "only what failed runs again" "api/tests/test_cart.py net/Shop.Tests/Stor
 # A clone has the graph and need not take any file apart
 git add -A && git -c user.name=t -c user.email=t@example.com commit -qm one
 git clone -q . "$work.clone"
-(cd "$work.clone" && "$bin" list | tail -1) | tee /dev/stderr | grep -q ' 0 parsed' || { echo "WRONG a clone parses nothing"; fails=$((fails + 1)); }
+said=$(cd "$work.clone" && "$bin" list | tail -1); echo "$said"
+[[ $said == *' 0 parsed' ]] || { echo "WRONG a clone parses nothing"; fails=$((fails + 1)); }
 rm -rf "$work.clone" "$work.log"
 
 [ $fails = 0 ] && echo "all as expected" || { echo "$fails wrong"; exit 1; }

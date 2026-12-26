@@ -268,17 +268,17 @@ class World {
 "#
 
 /// Runs a tool and gives what it says, if it went well.
-fn said_by(root: str, line: Vec<str>, dir: str) -> Option<str> needs { Kernel, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+fn said_by(root: str, line: Vec<str>, dir: str) -> Option<str> needs { Kernel, Vars, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let done = run_tool(root, line, dir, .Kept, 600000000000) ?? return .None
     if done.end is .Code { code: 0 } { .Some(done.said.clone()) } else { .None }
 }
 
 /// The program that reads assemblies, built once for each version of itself and of .NET.
-fn reader(root: str, dir: str) -> Option<str> needs { Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+fn reader(root: str, dir: str) -> Option<str> needs { Kernel, Vars, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let version = (said_by(root, ["dotnet", "--version"], dir) ?? return .None).trim().split(".")[0].clone()
     // It is written in the C# of .NET 8.
     if (std.num.parse_u64(version) ?? 0) < 8 { return .None }
-    let home = std.sys.Env.var("XDG_CACHE_HOME") ?? "${std.sys.Env.var("HOME") ?? return .None}/.cache"
+    let home = cache_home() ?? return .None
     let at_ = "$home/bloodtest/reader-${hash_of(std.bytes.of_str(READER))[0..12]}-$version"
     let made = "$at_/out/reader.dll"
     std.sys.Fs.make_dir_all(at_) ?? return .None
@@ -294,7 +294,7 @@ fn reader(root: str, dir: str) -> Option<str> needs { Kernel, std.sys.Clock, std
 }
 
 /// The assemblies of a test project, one for each framework that it is built for.
-fn assemblies_of(root: str, project: str, dir: str) -> Vec<str> needs { Kernel, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+fn assemblies_of(root: str, project: str, dir: str) -> Vec<str> needs { Kernel, Vars, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let ask: Vec<str> = ["dotnet", "msbuild", project.clone(), "-getProperty:TargetPath", "-getProperty:TargetFrameworks"]
     let v = std.json.Value.parse(said_by(root, ask, dir) ?? return []) ?? return []
     let told = v.get_view("Properties") ?? return []
@@ -322,7 +322,7 @@ pub fn class_prints(said: str) -> Map<str, str> {
 
 /// Builds a test project as its run would, and gives for each unit a hash of the code that its tests can
 /// reach. Units of which nothing can be said are left out.
-pub fn reached_code(how: How, units: Vec<Unit>, b: Batch) -> Map<u64, str> needs { Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+pub fn reached_code(how: How, units: Vec<Unit>, b: Batch) -> Map<u64, str> needs { Kernel, Vars, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let out: Map<u64, str> = Map.new()
     let dir = start_dir(how.root, b)
     let project = base_name(b.dir)

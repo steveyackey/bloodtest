@@ -74,8 +74,8 @@ pub fn wants_python(text: str) -> Option<str> {
     .None
 }
 
-fn goes_well(line: Vec<str>, dir: str) -> bool needs { std.sys.Process } {
-    let cmd = std.sys.argv_command(line)
+fn goes_well(line: Vec<str>, dir: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let cmd = tool_command(line, std.sys.Env.vars())
     cmd.stdout = std.sys.Stream.Capture
     cmd.stderr = std.sys.Stream.Capture
     std.sys.in_dir(mut cmd, dir)
@@ -83,7 +83,7 @@ fn goes_well(line: Vec<str>, dir: str) -> bool needs { std.sys.Process } {
     done.status == (std.sys.Exit.Code { code: 0 })
 }
 
-fn has_uv(dir: str) -> bool needs { std.sys.Process } { goes_well(["uv", "--version"], dir) }
+fn has_uv(dir: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } { goes_well(["uv", "--version"], dir) }
 
 const PYTEST: [str; 3] = ["python", "-m", "pytest"]
 /// It takes the environment that it finds, if there is one, and lays pytest on top.
@@ -107,7 +107,7 @@ pub fn py_line(root: str, dir: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs,
         return followed(line, end)
     }
     if there("$here/poetry.lock") { return followed(["poetry", "run"], end) }
-    if tool_above(root, dir, ".venv/bin/python") is .Some(p) {
+    if tool_above(root, dir, venv_python()) is .Some(p) {
         return if goes_well([p.clone(), "-c", "import pytest"], here) || !has_uv(here) { [p.clone(), "-m", "pytest"] } else { quick }
     }
     let project = read_or_nothing("$here/pyproject.toml")
@@ -121,7 +121,7 @@ pub fn py_line(root: str, dir: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs,
 fn with_packages(root: str, dir: str, here: str, project: str) -> Option<Vec<str>> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let line: Vec<str> = []
     // Its own code is not installed, so where that lies has to be said.
-    if there("$here/src") { line.append_cloned(["env", "PYTHONPATH=$here/src${if std.sys.Env.var("PYTHONPATH") is .Some(p) { ":$p" } else { "" }}"]) }
+    if there("$here/src") { line.append_cloned(["env", "PYTHONPATH=$here/src${if std.sys.Env.var("PYTHONPATH") is .Some(p) { "${if std.os.windows() { ";" } else { ":" }}$p" } else { "" }}"]) }
     line.append_cloned(["uv", "run", "--no-project"])
     let wants = wants_python(project)
     if wants is .Some(v) { line.append_cloned(["--python", v.clone()]) }
@@ -164,10 +164,10 @@ pub fn pinned_pnpm(dir: str, man: Map<str, str>) -> Option<str> {
 
 /// The same command with the pnpm that the project asks for, where another one is installed. An older
 /// one cannot read the settings of a newer one.
-pub fn right_manager(root: str, dir: str, line: Vec<str>, man: Map<str, str>) -> Vec<str> needs { std.sys.Process } {
+pub fn right_manager(root: str, dir: str, line: Vec<str>, man: Map<str, str>) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     if line[0] != "pnpm" { return line.clone() }
     let want = pinned_pnpm(dir, man) ?? return line.clone()
-    let cmd = std.sys.argv_command(["pnpm", "--version"])
+    let cmd = tool_command(["pnpm", "--version"], std.sys.Env.vars())
     cmd.stdout = std.sys.Stream.Capture
     cmd.stderr = std.sys.Stream.Capture
     // Not in the project, where it could already refuse.
@@ -178,7 +178,7 @@ pub fn right_manager(root: str, dir: str, line: Vec<str>, man: Map<str, str>) ->
 }
 
 /// What has to run before a batch can, if anything.
-pub fn setup_for(root: str, b: Batch, man: Map<str, str>) -> Option<Setup> needs { std.sys.Fs, std.sys.Process } {
+pub fn setup_for(root: str, b: Batch, man: Map<str, str>) -> Option<Setup> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     if !is_js_tool(b.runner) { return .None }
     let s = js_setup(root, b.dir, man) ?? return .None
     .Some(Setup { dir: s.dir.clone(), line: right_manager(root, b.dir, s.line, man) })

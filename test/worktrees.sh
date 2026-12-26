@@ -5,8 +5,8 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 bin=${BLOODTEST:-$here/build/bloodtest}
 dir=$(cd "$(mktemp -d)" && pwd -P)
 watchers=()
-stop() { for p in ${watchers[@]+"${watchers[@]}"}; do kill "$p" 2> /dev/null || true; done; watchers=(); }
-trap 'stop; rm -rf "$dir"' EXIT
+stop() { for p in ${watchers[@]+"${watchers[@]}"}; do kill "$p" 2> /dev/null || true; done; for p in ${watchers[@]+"${watchers[@]}"}; do wait "$p" 2> /dev/null || true; done; watchers=(); }
+trap 'stop; cd /; rm -rf "$dir" || true' EXIT
 wrong=0
 expect() { if [ "$2" = "$3" ]; then echo "ok: $1"; else echo "WRONG: $1: expected '$2', got '$3'"; wrong=1; fi; }
 last() { tail -1 "$1"; }

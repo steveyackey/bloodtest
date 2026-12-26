@@ -78,8 +78,13 @@ jobs:
           path: ${{ runner.temp }}/archive/*.tar.gz
           if-no-files-found: error
 
+  windows:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    uses: ./.github/workflows/windows.yml
+
   publish:
-    needs: [plan, build]
+    needs: [plan, build, windows]
     if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 10
@@ -98,8 +103,8 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
           cd files
-          [ "$(ls bloodtest-*.tar.gz | wc -l)" = 3 ]
-          sha256sum bloodtest-*.tar.gz | tee SHA256SUMS
+          [ "$(ls bloodtest-*.tar.gz bloodtest-*.zip | wc -l)" = 4 ]
+          sha256sum bloodtest-* | tee SHA256SUMS
           awk -v head="## $VERSION " 'index($0, head) == 1 { on = 1; next } /^## / { on = 0 } on' ../CHANGELOG.md > ../notes.md
           # Seen only once every file is there.
           gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "v$VERSION" --notes-file ../notes.md ./*

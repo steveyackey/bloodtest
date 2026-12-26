@@ -20,8 +20,7 @@ const DISK_KB: u64 = 10485760
 
 /// Where all checkouts have their stores. From 0.0.23 on Blood refuses one that lies in the checkout.
 fn stores_home() -> str needs { std.sys.Env } {
-    let home = std.sys.Env.var("HOME") ?? std.sys.Env.var("TMPDIR") ?? "/tmp"
-    "${std.sys.Env.var("XDG_CACHE_HOME") ?? "$home/.cache"}/bloodtest/stores"
+    "${cache_home() ?? "${slashed(std.sys.temp_dir())}/.cache"}/bloodtest/stores"
 }
 
 /// The folder for the stores of one checkout.
@@ -115,6 +114,7 @@ fn sizes(line: Vec<str>, column: u64) -> Vec<(u64, str)> needs { std.sys.Process
 /// The size of each store by the name of its folder.
 fn store_sizes(dir: str) -> Vec<(u64, str)> needs { std.sys.Fs, std.sys.Process } {
     let all = std.sys.Fs.list(dir) ?? return []
+    if std.os.windows() { return [(size_below("$dir/${e.name}") / 1024, e.name.clone()) for e in all] }
     let line: Vec<str> = ["du", "-sk"]
     for e in all { line.push("$dir/${e.name}") }
     if line.len() == 2 { return [] }

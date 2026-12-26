@@ -4,8 +4,10 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 bin=${BLOODTEST:-$here/build/bloodtest}
 dir=$(mktemp -d)
+# There the audit speaks in another way.
+unset GITHUB_ACTIONS
 watcher=
-trap '[ -z "$watcher" ] || kill "$watcher" 2> /dev/null || true; rm -rf "$dir"' EXIT
+trap '[ -z "$watcher" ] || { kill "$watcher"; wait "$watcher"; } 2> /dev/null || true; cd /; rm -rf "$dir" || true' EXIT
 cd "$dir"
 wrong=0
 expect() { if [ "$2" = "$3" ]; then echo "ok: $1"; else echo "WRONG: $1: expected '$2', got '$3'"; wrong=1; fi; }

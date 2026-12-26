@@ -1,0 +1,94 @@
+name: windows
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      BLOOD: 0.0.22
+      BLOOD_SHA256: 52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Blood
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\blood.zip"
+          Invoke-WebRequest "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD/blood-$env:BLOOD-windows-x86_64.zip" -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne $env:BLOOD_SHA256) { throw 'not the Blood that is asked for' }
+          Expand-Archive $zip "$env:RUNNER_TEMP\blood"
+          $exe = Get-ChildItem "$env:RUNNER_TEMP\blood" -Recurse -Filter blood.exe | Select-Object -First 1
+          $exe.DirectoryName | Add-Content $env:GITHUB_PATH
+          'C:\Program Files\LLVM\bin' | Add-Content $env:GITHUB_PATH
+      - run: blood --version && blood pkg fetch
+        shell: cmd
+      - name: build
+        shell: pwsh
+        env:
+          BLOOD_CPU: x86-64
+        run: |
+          mkdir out | Out-Null
+          # Blood asks for the C++ runtime of Visual Studio, which a new Windows does not have. The one to
+          # link in goes under its names here, as the linker looks into this folder first. The C library
+          # stays that of Windows.
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $lib = (Get-ChildItem "$vs\VC\Tools\MSVC\*\lib\x64\libvcruntime.lib" | Sort-Object FullName | Select-Object -Last 1).DirectoryName
+          Copy-Item "$lib\libvcruntime.lib" vcruntime.lib
+          Copy-Item "$lib\libcmt.lib" msvcrt.lib
+          $sdk = "${env:ProgramFiles(x86)}\Windows Kits\10\Lib\*\ucrt\x64\ucrt.lib"
+          Copy-Item (Get-ChildItem $sdk | Sort-Object FullName | Select-Object -Last 1).FullName libucrt.lib
+          blood build bloodtest.main --release -o out\bloodtest.exe
+          $code = $LASTEXITCODE
+          Remove-Item vcruntime.lib, msvcrt.lib, libucrt.lib
+          if ($code) { exit 1 }
+          out\bloodtest.exe --version
+          if ($LASTEXITCODE) { exit 1 }
+          # Only what every Windows has.
+          $dlls = llvm-objdump -p out\bloodtest.exe | Select-String 'DLL Name: (.*)' | ForEach-Object { $_.Matches[0].Groups[1].Value }
+          "it needs: $dlls"
+          if ($dlls -match 'vcruntime|msvcp|libomp') { throw 'that is not on every Windows' }
+          Compress-Archive out\bloodtest.exe, LICENSE out\bloodtest-windows-x86_64.zip
+      - name: unit tests
+        if: success() || failure()
+        shell: pwsh
+        run: blood test
+      - name: install and update
+        if: success() || failure()
+        shell: pwsh
+        run: test\install.ps1 out\bloodtest.exe
+      - name: every language
+        if: success() || failure()
+        shell: bash
+        run: |
+          python -m pip install -q pytest
+          bash test/e2e.sh "$PWD/out/bloodtest.exe"
+      - name: CI, shards and worktrees
+        if: success() || failure()
+        shell: bash
+        run: |
+          export BLOODTEST="$PWD/out/bloodtest.exe"
+          bash test/ci.sh
+          bash test/worktrees.sh
+      - name: limits, and the end of what was started
+        if: success() || failure()
+        shell: pwsh
+        run: test\ends.ps1 out\bloodtest.exe
+      - name: npm, pnpm and a clone
+        if: success() || failure()
+        shell: bash
+        run: |
+          export MSYS=winsymlinks:nativestrict
+          bash test/dropin.sh "$PWD/out/bloodtest.exe"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-2022
+          path: out/bloodtest-windows-x86_64.zip
+          if-no-files-found: error

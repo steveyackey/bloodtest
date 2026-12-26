@@ -1,0 +1,160 @@
+namespace bloodtest;
+
+// What Windows does in another way. Calls of tools are written as for a Unix shell all over this
+// program, ${env A=b tool args}, and changed in one place here, just before they start.
+
+/// A path with the slashes that Git and this program use. Windows takes both.
+pub fn slashed(path: str) -> str { if path.contains("\\") { path.replace("\\", "/") } else { path.clone() } }
+
+/// Where a user's programs keep what they can make again.
+pub fn cache_home() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_CACHE_HOME") is .Some(p) { return .Some(slashed(p)) }
+    if std.os.windows() { if std.sys.Env.var("LOCALAPPDATA") is .Some(p) { return .Some(slashed(p)) } }
+    .Some("${home() ?? return .None}/.cache")
+}
+
+pub fn home() -> Option<str> needs { std.sys.Env } { .Some(slashed(std.sys.home_dir() ?? return .None)) }
+
+/// The endings by which Windows knows a program, in the order in which they are tried here.
+const PROGRAM_ENDS: [str; 4] = [".exe", ".cmd", ".bat", ""]
+
+/// The file of a program that is given without its ending.
+pub fn with_end(path: str) -> Option<str> needs { std.sys.Fs } {
+    for e in PROGRAM_ENDS {
+        // Without an ending lies a script for a Unix shell beside the others.
+        if e.is_empty() && !path.ends_with(".exe") && !path.ends_with(".cmd") && !path.ends_with(".bat") { continue }
+        if std.sys.Fs.exists("$path$e") ?? false { return .Some("$path$e") }
+    }
+    .None
+}
+
+/// Where the environment of a Python project has its program.
+pub fn venv_python() -> str { if std.os.windows() { ".venv/Scripts/python.exe" } else { ".venv/bin/python" } }
+
+/// The script that a stand-in of npm, pnpm or Yarn starts with Node, by its text; ${dp0} stands in it for
+/// the folder that it lies in.
+pub fn shim_script(text: str) -> Option<str> {
+    for l in text.lines() {
+        if !l.contains("%*") { continue }
+        for part in l.split("\"") {
+            let p = slashed(part)
+            for start in ["%dp0%/", "%~dp0/", "%~dp0"] {
+                if !p.starts_with(start) || p.ends_with(".exe") || p.ends_with(".cmd") { continue }
+                return .Some(p[start.len()..p.len()].clone())
+            }
+        }
+    }
+    .None
+}
+
+/// The folders in which such a stand-in lets Node look for more packages.
+pub fn shim_paths(text: str) -> str {
+    for l in text.lines() {
+        if l.contains("NODE_PATH=") && !l.contains("%NODE_PATH%") { return l.split("NODE_PATH=")[1].replace("\"", "").trim().clone() }
+    }
+    ""
+}
+
+/// An argument for cmd.exe.
+pub fn cmd_word(w: str) -> str { "\"${w.replace("\"", "\"\"")}\"" }
+
+fn set_in(mut env: Vec<(str, str)>, key: str, value: str) {
+    let low = std.text.ascii_lower_str(key)
+    env = [e.clone() for e in env if std.text.ascii_lower_str(e.0) != low]
+    env.push((key.clone(), value.clone()))
+}
+
+/// The variables as they were at the start, for threads too.
+pub shareable service Vars { fn all() -> Vec<(str, str)>; }
+
+layer Taken(move vars: Vec<(str, str)>): Vars { fn all() -> Vec<(str, str)> { vars.clone() } }
+
+fn var_in(env: Vec<(str, str)>, key: str) -> Option<str> {
+    let low = std.text.ascii_lower_str(key)
+    for e in env { if std.text.ascii_lower_str(e.0) == low { return .Some(e.1.clone()) } }
+    .None
+}
+
+/// The file of a program in PATH.
+pub fn in_path_of(path: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    for d in path.split(";") {
+        let dir = slashed(d.replace("\"", ""))
+        // What lies there under the names of Python only opens a shop.
+        if dir.is_empty() || (name.starts_with("python") && dir.contains("/WindowsApps")) { continue }
+        if with_end("$dir/$name") is .Some(p) { return .Some(p) }
+    }
+    if name == "python3" { in_path_of(path, "python") } else { .None }
+}
+
+/// The call of a tool as this system starts it, with these variables.
+pub fn tool_command(line: Vec<str>, vars: Vec<(str, str)>) -> std.sys.Command needs { std.sys.Fs } {
+    if !std.os.windows() { return std.sys.argv_command(line) }
+    let words = line.clone()
+    let env = vars.clone()
+    let places = var_in(vars, "PATH") ?? ""
+    let changed = false
+    // The one script for a shell that is among them: it lets Node load a file first.
+    if words.len() > 4 && words[0] == "sh" && words[2] == RECORDED {
+        set_in(mut env, "NODE_OPTIONS", "${var_in(vars, "NODE_OPTIONS") ?? ""} --require=\"${words[4]}\"")
+        changed = true
+        words = words.slice(5, words.len())
+    }
+    while words.len() > 1 && words[0] == "env" {
+        words = words.slice(1, words.len())
+        while words.len() > 1 && words[0].contains("=") {
+            let at = words[0].find("=") ?? 0
+            set_in(mut env, words[0][0..at].clone(), words[0][at + 1..words[0].len()].clone())
+            changed = true
+            words = words.slice(1, words.len())
+        }
+    }
+    let path = if words[0].contains("/") || words[0].contains("\\") { with_end(words[0]) ?? words[0].clone() } else { in_path_of(places, words[0]) ?? words[0].clone() }
+    let cmd = std.sys.argv_command(words)
+    if path.ends_with(".cmd") || path.ends_with(".bat") {
+        // cmd.exe reads some signs in its own way and takes 8191 of them at most, so it is passed by
+        // where that can be.
+        let text = std.text.from_utf8_lossy(std.sys.Fs.read(path) ?? [])
+        let script = if shim_script(text) is .Some(s) { "${dir_name(path)}/$s" } else { "" }
+        if !script.is_empty() && (std.sys.Fs.exists(script) ?? false) && in_path_of(places, "node").is_some() {
+            let all: Vec<str> = [in_path_of(places, "node") ?? "node", script]
+            all.append_cloned(words.slice(1, words.len()))
+            cmd = std.sys.argv_command(all)
+            let more = shim_paths(text)
+            if !more.is_empty() {
+                let old = var_in(vars, "NODE_PATH") ?? ""
+                set_in(mut env, "NODE_PATH", if old.is_empty() { more } else { "$more;$old" })
+                changed = true
+            }
+        } else {
+            let all: Vec<str> = [cmd_word(path.replace("/", "\\"))]
+            for w in words.slice(1, words.len()) { all.push(cmd_word(w)) }
+            cmd = std.sys.Command.win_shell(var_in(vars, "ComSpec") ?? "cmd.exe", std.text.join(all, " "))
+        }
+    } else { cmd.program = path }
+    if changed { cmd.env = .Some(["${e.0}=${e.1}" for e in env]) }
+    cmd
+}
+
+/// A text with the line ends that Git keeps. On Windows it often writes others into the checkout, and a
+/// fingerprint is to be the same everywhere. What holds a zero is no text.
+pub fn with_lf(d: Vec<u8>) -> Vec<u8> {
+    if std.bytes.find_byte(d, 0, d.len(), '\r') == d.len() || std.bytes.find_byte(d, 0, d.len(), 0) < d.len() { return d.clone() }
+    let out: Vec<u8> = Vec.with_capacity(d.len())
+    for i in 0..d.len() { if d[i] != '\r' || i + 1 == d.len() || d[i + 1] != '\n' { out.push(d[i]) } }
+    out
+}
+
+/// The size of all files below a folder.
+fn size_below(dir: str) -> u64 needs { std.sys.Fs } {
+    let sum: u64 = 0
+    let next: Vec<str> = [dir.clone()]
+    while next.len() > 0 {
+        let d = next.pop() ?? break
+        let all = std.sys.Fs.list(d) ?? continue
+        for e in all {
+            let st = std.sys.Fs.lstat("$d/${e.name}") ?? continue
+            if st.kind == .Dir { next.push("$d/${e.name}") } else { sum += st.len }
+        }
+    }
+    sum
+}

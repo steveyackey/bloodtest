@@ -27,6 +27,8 @@ bloodtest update             # put the newest release in its place; --check only
 
 [install.sh](install.sh) puts one program into `~/.local/bin` (or `BLOODTEST_DIR`), for macOS on Apple chips and Linux on x86-64 and arm64, after comparing it with the checksum of the release. `BLOODTEST_VERSION=0.2.0` takes that one. With Nix: `nix profile install github:steveyackey/bloodtest`.
 
+On Windows, in PowerShell: `irm https://raw.githubusercontent.com/steveyackey/bloodtest/main/install.ps1 | iex`. That puts it into `%LOCALAPPDATA%\Programs\bloodtest` and that folder into your PATH. It is for x86-64 and new. Every language but Lean and TLA+ is tested there; `bloodtest reads` is not for Windows, and Rust tests also run again when only their source and not the program they make has changed.
+
 There is nothing to set up. It finds the tests by the names and settings that their own tools go by, and starts each tool as the project means it:
 
 - **Python** runs in the project's `uv.lock`, `poetry.lock` or `.venv`. Without one, uv brings what `pyproject.toml` or `requirements.txt` names, into its own cache. Folders whose modules have the same names run apart.

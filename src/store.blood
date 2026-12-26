@@ -148,7 +148,7 @@ pub fn remember_pick(mut picks: Map<str, Vec<Pick>>, key: str, one: Pick) {
 pub fn local_text(l: Local) -> str {
     let out = "$LOCAL_HEAD\n"
     for k in l.seen.keys_view() {
-        if l.seen.get_view(k) is .Some(s) { out.push("s\t${enc(k)}\t${s.mtime}\t${s.ctime}\t${s.len}\t${s.raw}\n") }
+        if l.seen.get_view(k) is .Some(s) { out.push("q\t${enc(k)}\t${s.mtime}\t${s.ctime}\t${s.len}\t${s.raw}\n") }
     }
     for k in l.ran.keys_view() { if l.ran.get_view(k) is .Some(h) { out.push("r\t${enc(k)}\t${h}\n") } }
     for k in l.passes.keys_view() { if l.passes.get_view(k) is .Some(v) { out.push("p\t${enc(k)}\t${list(v)}\n") } }
@@ -169,7 +169,8 @@ pub fn parse_local(text: str) -> Local {
         let p = line.split("\t")
         if p.len() < 2 { continue }
         let key = dec(p[1])
-        if p[0] == "s" && p.len() == 6 {
+        // Under "s" older versions kept the same without regard to line ends.
+        if p[0] == "q" && p.len() == 6 {
             let mtime = std.num.parse_i64(p[2]) ?? continue
             let ctime = std.num.parse_i64(p[3]) ?? continue
             let len = std.num.parse_u64(p[4]) ?? continue
@@ -217,8 +218,9 @@ pub struct Work { pub files: u64, pub read: u64, pub parsed: u64 }
 const SETTLED_NS: i64 = 2000000000
 
 /// What is known of a file from its bytes.
-pub fn node_of(path: str, data: Vec<u8>, mode: Mode) -> Node {
+pub fn node_of(path: str, given: Vec<u8>, mode: Mode) -> Node {
     let lang = Lang.of(path)
+    let data = with_lf(given)
     let raw = hash_of(data)
     if lang == .Data || lang == .Inert { return Node { path: path.clone(), lang, code: raw.clone(), raw, facts: Facts.none() } }
     let code = strip(path, lang, data)
@@ -260,6 +262,7 @@ fn look_at(root: str, path: str, known: Map<str, Node>, mode: Mode, before: Map<
         data = try { std.sys.Fs.read(full)? } catch { std.sys.IoError { kind, .. } => {
             return if st.kind == .Symlink { .Gone } else { .Bad { kind, path: full.clone() } }
         } }
+        data = with_lf(data)
         raw = hash_of(data)
     }
     let settled = st.kind == .File && now - st.changed.ns > SETTLED_NS && now - st.modified.ns > SETTLED_NS

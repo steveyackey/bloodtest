@@ -114,13 +114,15 @@ pub struct Programs { pub hash: Map<u64, str>, pub paths: Map<u64, Vec<str>> }
 
 /// Builds the tests of a batch as its run would, and looks at the programs. Units of which nothing can
 /// be said are left out.
-pub fn programs_of(how: How, units: Vec<Unit>, b: Batch) -> Programs needs { Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+pub fn programs_of(how: How, units: Vec<Unit>, b: Batch) -> Programs needs { Kernel, Vars, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let out = Programs { hash: Map.new(), paths: Map.new() }
+    // The programs of Windows carry the time at which they were linked, and there is no `sh` to pass over them.
+    if std.os.windows() { return out }
     // Someone else's runner would have to give way to ours.
     let homes = [ in_dir(d, ".cargo") for d in upward(b.dir) ]
     let settings: Vec<str> = []
     for h in homes { for n in ["config.toml", "config"] { settings.push("${how.root}/$h/$n") } }
-    let home = std.sys.Env.var("CARGO_HOME") ?? "${std.sys.Env.var("HOME") ?? ""}/.cargo"
+    let home = std.sys.Env.var("CARGO_HOME") ?? "${home() ?? ""}/.cargo"
     for n in ["config.toml", "config"] { settings.push("$home/$n") }
     for s in settings { if read_or_nothing(s).contains("runner") { return out } }
     let line = cargo_line(units, b, "")

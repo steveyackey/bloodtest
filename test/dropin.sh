@@ -25,8 +25,9 @@ expect 'and those tests count as not run' '^0 passed, 0 failed, 1 not run, 0 unc
 new built
 printf 'dist/\nnode_modules/\n' > .gitignore
 put package.json <<< '{"private":true,"workspaces":["shared","client","app"]}'
-for p in shared client; do put $p/package.json <<< '{"name":"@x/'$p'","type":"module","main":"dist/index.js","scripts":{"build":"mkdir -p dist && cp src/index.js dist/index.js"},"dependencies":{'"$([ $p = client ] && echo '"@x/shared":"*"' || true)"'}}'; done
+for p in shared client; do put $p/package.json <<< '{"name":"@x/'$p'","type":"module","main":"dist/index.js","scripts":{"build":"node ../build.mjs"},"dependencies":{'"$([ $p = client ] && echo '"@x/shared":"*"' || true)"'}}'; done
 put app/package.json <<< '{"name":"app","type":"module","scripts":{"test":"node --test"},"dependencies":{"@x/client":"*"}}'
+put build.mjs <<< $'import { cpSync, readFileSync } from "node:fs"\nif (readFileSync("src/index.js", "utf8").includes("broken")) process.exit(1)\ncpSync("src/index.js", "dist/index.js")'
 put shared/src/index.js <<< 'export const n = 1'
 put client/src/index.js <<< $'import { n } from "@x/shared"\nexport const m = n + 1'
 put app/a.test.js <<< $'import { test } from "node:test"\nimport assert from "node:assert"\nimport { m } from "@x/client"\ntest("m", () => assert.equal(m, 2))'
@@ -39,6 +40,13 @@ never 'what is built already is not built again' 'npm run build'
 put shared/src/index.js <<< 'export const n = 5'
 run
 expect 'a change below is built, so the test sees it' '^0 passed, 1 failed'
+put shared/src/index.js <<< 'export const n = 1 // fine again'
+run
+expect 'and is well again' '^1 passed, 0 failed'
+put shared/src/index.js <<< 'export const n = 1; export const broken = 1'
+run
+expect 'what cannot be built is named' '^shared could not be built, so 1 test files in app'
+expect 'and no test passes with an earlier build' '^0 passed, 0 failed, 1 not run'
 
 new py
 for p in one two; do
@@ -48,6 +56,9 @@ done
 put tools/speed_test.py <<< $'import sys\nif __name__ == "__main__": sys.exit(3)'
 run
 expect 'programs whose modules have the same name, and a script called a test' '^2 passed, 0 failed'
+
+# There is no Nix on Windows.
+case $(uname -s) in MINGW* | MSYS*) exit $wrong ;; esac
 
 new nix
 put go.mod <<< $'module x\n\ngo 1.21'

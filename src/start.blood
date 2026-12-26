@@ -11,6 +11,7 @@ pub shareable extern service Kernel {
 
 /// Goes on as another program, with the same terminal and number. Returns only if it cannot be started.
 pub fn become(line: Vec<str>) needs { Kernel } {
+    if std.os.target() is .Windows { return }
     provide { std.mem.Arena } {
         let all: Vec<std.ffi.CStr> = []
         for w in line { all.push(std.ffi.CStr.from_str(w) ?? return) }
@@ -37,6 +38,8 @@ const TICK_NS: u64 = 50000000
 /// Lets no program that is started from here have a file that whoever started us left open: there are
 /// tests that count their own.
 pub fn close_to_children() needs { Kernel, std.sys.Fs } {
+    // There a program gets only what it is handed.
+    if std.os.target() is .Windows { return }
     let what: u64 = if std.os.target() is .Linux { 0x5451 } else { 0x20006601 }
     let open = std.sys.Fs.list("/dev/fd") ?? return
     for e in open {
@@ -79,6 +82,7 @@ pub fn runs_tests(line: str) -> bool { line.contains("/.k2-cohort.") || line.con
 /// when its `blood test` is stopped. Each is a group of its own, but
 /// the session stays the same.
 fn end_left(session: i32) needs { Kernel, std.sys.Fs, std.sys.Process } {
+    if std.os.target() is .Windows { return }
     for p in programs() { if runs_tests(p.1) && Kernel.getsid(p.0) == session { let _ = Kernel.kill(p.0, SIGKILL) } }
 }
 
@@ -99,6 +103,8 @@ fn born_at(pid: i32) -> str needs { std.sys.Fs, std.sys.Process } {
 
 /// Ends what an earlier bloodtest in this checkout had started and did not live to end.
 pub fn end_earlier(root: str) needs { Kernel, std.sys.Fs, std.sys.Process } {
+    // On Windows all that a program starts ends with it.
+    if std.os.target() is .Windows { return }
     let notes = std.sys.Fs.list(running_dir(root)) ?? return
     for e in notes {
         let session = (std.num.parse_i64(e.name) ?? 0).to_i32()
@@ -117,6 +123,7 @@ fn stop_note(root: str) -> str { "${running_dir(root)}/stop" }
 
 /// Ends all that runs, as whoever watches asked for it: politely at first.
 pub fn end_all(root: str) needs { Kernel, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    if std.os.target() is .Windows { return }
     std.sys.write_text(stop_note(root), "") ?? return
     let sessions: Vec<i32> = []
     let notes = std.sys.Fs.list(running_dir(root)) ?? return
@@ -138,8 +145,8 @@ pub fn end_all(root: str) needs { Kernel, std.sys.Clock, std.sys.Fs, std.sys.Pro
 
 /// Starts a tool in a session of its own and waits for its end. `limit_ns` is how long it may take, 0
 /// for as long as it likes.
-pub fn run_tool(root: str, line: Vec<str>, dir: str, voice: Voice, limit_ns: u64) -> Told needs { Kernel, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
-    let cmd = std.sys.argv_command(line)
+pub fn run_tool(root: str, line: Vec<str>, dir: str, voice: Voice, limit_ns: u64) -> Told needs { Kernel, Vars, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let cmd = tool_command(line, Vars.all())
     std.sys.in_dir(mut cmd, dir)
     let straight = voice == .Straight
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
@@ -148,12 +155,13 @@ pub fn run_tool(root: str, line: Vec<str>, dir: str, voice: Voice, limit_ns: u64
         stderr: if straight { std.sys.Stream.Inherit } else { std.sys.Stream.MergeStdout },
         own_group: true,
         reset_sigpipe: true,
-        detached: true,
+        // On Windows this would let what it starts live on.
+        detached: !std.os.windows(),
     })?
     let session = child.pid().to_i64().to_i32()
     let note = "${running_dir(root)}/$session"
     std.sys.Fs.make_dir_all(running_dir(root)) ?? ()
-    std.sys.write_text(note, born_at(session)) ?? ()
+    if !std.os.windows() { std.sys.write_text(note, born_at(session)) ?? () }
     let said = std.bytes.Bytes.new()
     let from = std.sys.Clock.now()
     let end = End.Late
