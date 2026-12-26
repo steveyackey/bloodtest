@@ -601,3 +601,32 @@ test "c#: a test that lists one folder from the root does not depend on the rest
     // A mark that is nowhere: it can be any folder.
     assert texts(plan_of(docs_repo("Gone.sln")), "tests/T/ATests.cs").contains("web/b.ts")
 }
+
+test "c#: a base class of tests does not get the other base classes below it" {
+    let proj = "<Project><PackageReference Include=\"NUnit\" /></Project>"
+    let files: Vec<Src> = [
+        Src { path: "T/T.csproj", text: proj },
+        Src { path: "T/Base.cs", text: "public abstract class Base { IStore s; }" },
+        Src { path: "T/Mid.cs", text: "public abstract class Mid : Base { Fake f; }" },
+        Src { path: "T/IStore.cs", text: "public interface IStore { }" },
+        Src { path: "T/Store.cs", text: "public class Store : IStore { }" },
+        Src { path: "T/MidTests.cs", text: "public class MidTests : Mid { [Test] public void A() { } } public class Fake { }" },
+        Src { path: "T/PriceTests.cs", text: "public class PriceTests : Base { [Test] public void A() { } }" },
+    ]
+    let p = plan_of(files)
+    let used = uses(p, "T/PriceTests.cs")
+    assert used.contains("T/Base.cs") && used.contains("T/Store.cs") && !used.contains("T/Mid.cs") && !used.contains("T/MidTests.cs")
+    assert uses(p, "T/MidTests.cs").contains("T/Base.cs")
+}
+
+test "c#: an interface that tests have too still gets what has it" {
+    let proj = "<Project><PackageReference Include=\"NUnit\" /></Project>"
+    let files: Vec<Src> = [
+        Src { path: "T/T.csproj", text: proj },
+        Src { path: "T/IStore.cs", text: "public interface IStore { }" },
+        Src { path: "T/Fake.cs", text: "public class Fake : IStore { }" },
+        Src { path: "T/ATests.cs", text: "public class Spy : Fake { } public class ATests { [Test] public void A() { } }" },
+        Src { path: "T/BTests.cs", text: "public class Own : IStore { } public class BTests { [Test] public void A() { } }" },
+    ]
+    assert uses(plan_of(files), "T/BTests.cs").contains("T/Fake.cs")
+}

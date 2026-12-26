@@ -944,6 +944,35 @@ fn Plan.cs_link(mut p: Plan, v: CsView, held: Vec<u64>, i: u64, name: str, up: b
     if up { p.graph.link(set, i) } else { p.graph.link(i, set) }
 }
 
+/// By its name, as all of .NET writes them: `IStore`.
+fn cs_interface(name: str) -> bool {
+    let b = std.bytes.of_str(name)
+    b.len() > 1 && b[0] == 'I' && b[1] >= 'A' && b[1] <= 'Z'
+}
+
+/// Files in projects with tests that hold what classes with tests are built on, at any depth. A test
+/// that has one of these as its base does not get the others below that base. An interface is not one:
+/// who asks for it can get any class that has it.
+fn test_bases(nodes: Vec<Node>, declared: Map<str, Vec<u64>>, home: Vec<u64>, v: CsView) -> Vec<bool> {
+    let out: Vec<bool> = Vec.filled(nodes.len(), false)
+    if !v.on { return out }
+    let next: Vec<u64> = [i for i in 0..nodes.len() if nodes[i].lang == .Cs && nodes[i].facts.tests && home[i] > 0]
+    let with: Set<u64> = Set.new()
+    for i in next { with.insert(home[i]) }
+    while next.len() > 0 {
+        let i = next.pop() ?? break
+        for b in nodes[i].facts.bases {
+            if cs_interface(b) { continue }
+            if declared.get_view(b) is .Some(held) { for j in held.view_of() {
+                if out[j] || nodes[j].facts.tests || !with.contains(home[j]) || !v.can(home, i, j) { continue }
+                out[j] = true
+                next.push(j)
+            } }
+        }
+    }
+    out
+}
+
 fn cs(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
     let declared: Map<str, Vec<u64>> = Map.new()
     let ambient: Vec<u64> = []
@@ -1018,12 +1047,16 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
         view.free[k] = free
     }
     let whole: Map<str, bool> = Map.new()
+    let bases = test_bases(nodes, declared, p.graph.home, view)
     for i in 0..nodes.len() {
         if nodes[i].lang != .Cs { continue }
         for r in nodes[i].facts.refs { if declared.get_view(r) is .Some(held) { p.cs_link(view, held.clone(), i, r, false, 3, mut whole) } }
         // Who uses IStore gets Store at run time and never names it. Nothing gets a class with tests by
         // asking for its base.
-        if !nodes[i].facts.tests { for b in nodes[i].facts.bases { if declared.get_view(b) is .Some(held) { p.cs_link(view, held.clone(), i, "below $b", true, 2, mut whole) } } }
+        if !nodes[i].facts.tests { for b in nodes[i].facts.bases { if declared.get_view(b) is .Some(held) {
+            if bases[i] && !cs_interface(b) && held.all({ j => bases[j] }) { continue }
+            p.cs_link(view, held.clone(), i, "below $b", true, 2, mut whole)
+        } } }
         // What it finds by reflection in its own project and those that this refers to.
         let h = p.graph.home[i]
         if !view.on || !nodes[i].facts.opaque || !nodes[i].facts.refs.contains("!own") || h == 0 || view.free[h] || view.loads[i] { continue }
