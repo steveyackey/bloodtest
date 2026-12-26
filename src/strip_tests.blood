@@ -27,6 +27,20 @@ test "strings are kept as they are" {
     assert plain(.Rust, "a = r#\"\" // \"#; 'x' 'a: '\\'' b") == "a = r#\"\" // \"#;'x' 'a: '\\'' b"
 }
 
+test "strings within the holes of a string" {
+    let all: Vec<str> = [
+        r"a = $'{m['b//']}'; // c", r"a = $'{x:h\'h}{(b ? 'q}' : 'r')}'; // c", r"a = $@'c:\{m['b']}''//'; // c", r"a = @$'{m['b']}'; // c", r"a = $'{{{b}}} //'; // c",
+        r"a = $'{b.Select(x => $'{x['k']}//')}'; // c",
+    ]
+    for s in all {
+        let code = s.replace("'", "\"")
+        assert plain(.Cs, code) == code[0..code.len() - 5]
+    }
+    assert plain(.Py, "a = f\"{d[\"#\"]} #\"  # c") == "a = f\"{d[\"#\"]} #\""
+    assert plain(.Py, "a = f\"{x:'>9}{y!r:#}\"  # it's") == "a = f\"{x:'>9}{y!r:#}\""
+    assert plain(.Py, "a = f'''{d['''x''']}\n#'''  # c") == "a = f'''{d['''x''']}\n#'''"
+}
+
 test "regular expressions are told from division" {
     assert plain(.Ts, "a = b / c // d") == "a = b / c"
     assert plain(.Ts, "a = /[/*]\\/\"/.test(b) // d") == "a = /[/*]\\/\"/.test(b)"
@@ -39,7 +53,8 @@ test "regular expressions are told from division" {
 test "what is not certain is said" {
     assert plain(.Ts, "a = {} / b") == "UNSURE"
     assert plain(.Ts, "i++ / b") == "UNSURE"
-    assert plain(.Py, "f\"{d[\"#\"]}\"") == "UNSURE"
+    assert plain(.Py, "f\"{d[1] # x\n}\"") == "UNSURE"
+    assert plain(.Cs, "a = $\"{f(1 /* x */)}\";") == "UNSURE"
     assert plain(.Ts, "a = 'x\n") == "UNSURE"
 }
 

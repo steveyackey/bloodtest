@@ -138,6 +138,72 @@ fn holes_end(d: [u8], from: u64, stop: str, dollar: bool, lines: bool, escapes: 
     .None
 }
 
+/// The end of a string of C# or Python with holes, from behind its opening quote. A quote within a
+/// hole opens a string of its own, as C# 11 and Python 3.12 have it; before those it was an error.
+/// `doubled`: two quotes stand for one, and a backslash for itself.
+fn holed_end(lang: Lang, d: [u8], from: u64, stop: str, doubled: bool, lines: bool) -> Option<u64> {
+    let i = from
+    while i < d.len() {
+        let b = d[i]
+        if b == '\\' && !doubled {
+            i += 2
+            continue
+        }
+        if b == '\n' && !lines { return .None }
+        if d[i..d.len()].starts_with(stop) {
+            if !doubled || at(d, i + 1) != '"' { return .Some(i + stop.len()) }
+            i += 2
+            continue
+        }
+        if b == '{' {
+            if at(d, i + 1) == '{' { i += 2 } else { i = hole_end(lang, d, i + 1)? }
+            continue
+        }
+        i += 1
+    }
+    .None
+}
+
+/// The end of a hole, from behind its bracket: code, and then perhaps how to write its value.
+fn hole_end(lang: Lang, d: [u8], from: u64) -> Option<u64> {
+    let i = from
+    let open: u64 = 0
+    while i < d.len() {
+        let b = d[i]
+        if b == '"' || b == '\'' {
+            i = string_end(lang, d, i)?
+            continue
+        }
+        // A comment in a hole is rare enough not to be certain of.
+        if lang == .Py && b == '#' { return .None }
+        if lang == .Cs && b == '/' && (at(d, i + 1) == '/' || at(d, i + 1) == '*') { return .None }
+        if b == '(' || b == '[' || b == '{' { open += 1 }
+        if b == ')' || b == ']' || b == '}' {
+            if open == 0 { return if b == '}' { .Some(i + 1) } else { .None } }
+            open -= 1
+        }
+        if b == ':' && open == 0 { return format_end(lang, d, i + 1) }
+        i += 1
+    }
+    .None
+}
+
+/// The end of a hole from behind the colon: signs that are no code, with holes of their own.
+fn format_end(lang: Lang, d: [u8], from: u64) -> Option<u64> {
+    let i = from
+    while i < d.len() {
+        let b = d[i]
+        if b == '}' { return .Some(i + 1) }
+        if b == '"' || b == '\n' { return .None }
+        if b == '{' {
+            i = hole_end(lang, d, i + 1)?
+            continue
+        }
+        i += if b == '\\' { 2 } else { 1 }
+    }
+    .None
+}
+
 /// A JavaScript template, `from` at its backtick.
 fn template_end(d: [u8], from: u64) -> Option<u64> {
     let i = from + 1
@@ -384,9 +450,9 @@ fn string_end(lang: Lang, d: [u8], i: u64) -> Option<u64> {
             let one = if q == '"' { "\"" } else { "'" }
             let three = if q == '"' { "\"\"\"" } else { "'''" }
             if d[i..d.len()].starts_with(three) {
-                return if holes { holes_end(d, i + 3, three, false, true, true) } else { until(d, i + 3, three, true) }
+                return if holes { holed_end(.Py, d, i + 3, three, false, true) } else { until(d, i + 3, three, true) }
             }
-            if holes { holes_end(d, i + 1, one, false, false, true) } else { line_end(d, i, q) }
+            if holes { holed_end(.Py, d, i + 1, one, false, false) } else { line_end(d, i, q) }
         }
         .Cs => {
             if q == '\'' { return line_end(d, i, q) }
@@ -394,7 +460,7 @@ fn string_end(lang: Lang, d: [u8], i: u64) -> Option<u64> {
             let verbatim = p1 == '@' || (p1 == '$' && p2 == '@')
             let n = quotes(d, i)
             if verbatim {
-                if dollar && n != 2 { return .None }
+                if dollar { return holed_end(.Cs, d, i + 1, "\"", true, true) }
                 let j = i + 1
                 while j < d.len() {
                     if d[j] == '"' {
@@ -415,7 +481,7 @@ fn string_end(lang: Lang, d: [u8], i: u64) -> Option<u64> {
                 }
                 return .None
             }
-            if dollar { holes_end(d, i + 1, "\"", false, false, true) } else { line_end(d, i, q) }
+            if dollar { holed_end(.Cs, d, i + 1, "\"", false, false) } else { line_end(d, i, q) }
         }
         .Rust | .Blood => {
             if q == '\'' { return char_end(d, i) }
