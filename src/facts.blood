@@ -721,6 +721,52 @@ fn cs_extends(d: [u8], from: u64) -> bool {
     is_word(at(d, i)) || at(d, i) == '(' || at(d, i) == '@'
 }
 
+fn cs_space_before(d: [u8], from: u64) -> u64 {
+    let i = from
+    while i > 0 && (d[i - 1] == ' ' || d[i - 1] == '\n' || d[i - 1] == '\t' || d[i - 1] == '\r') { i -= 1 }
+    i
+}
+
+/// Where the bracket opens that closes just before `end`.
+fn cs_opening(d: [u8], end: u64, open: u8, close: u8) -> u64 {
+    let depth: u64 = 0
+    let i = end
+    while i > 0 {
+        i -= 1
+        if d[i] == close { depth += 1 }
+        if d[i] == open {
+            depth -= 1
+            if depth == 0 { return i }
+        }
+    }
+    0
+}
+
+/// The method of which the first parameter starts at `from`, where attributes, `ref` or `in` can stand
+/// before it, or nothing. What it gives back is no part of its name.
+fn cs_method_of(d: [u8], from: u64) -> str {
+    let i = cs_space_before(d, from)
+    loop {
+        if i == 0 { return "" }
+        if d[i - 1] == ']' {
+            i = cs_space_before(d, cs_opening(d, i, '[', ']'))
+            continue
+        }
+        let s = i
+        while s > 0 && is_word(d[s - 1]) { s -= 1 }
+        if s == i { break }
+        let w = text(d[s..i])
+        if w != "ref" && w != "in" && w != "scoped" { return "" }
+        i = cs_space_before(d, s)
+    }
+    if d[i - 1] != '(' { return "" }
+    let e = cs_space_before(d, i - 1)
+    if e > 0 && d[e - 1] == '>' { e = cs_space_before(d, cs_opening(d, e, '<', '>')) }
+    let s = e
+    while s > 0 && is_word(d[s - 1]) { s -= 1 }
+    text(d[s..e])
+}
+
 /// What a `using` says of a test: a mark, with an `s` when it is for the whole project.
 fn cs_using(said: str, global: bool, mut refs: Vec<str>) {
     let name = said.replace("global::", "")
@@ -837,8 +883,9 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
             if k < words.len() && at(d, skip_space(d, words[i].to)) != '(' { for m in i + 1..k + 1 { f.defs.push(words[m].word.clone()) } }
         }
         // An extension method is called by its own name, not its class's.
-        if w == "this" && before == '(' && i > 0 && cs_extends(d, words[i].to) {
-            for k in 1..5 { if i >= k { f.defs.push(words[i - k].word.clone()) } }
+        if w == "this" && cs_extends(d, words[i].to) {
+            let name = cs_method_of(d, words[i].from)
+            if !name.is_empty() { f.defs.push(name) }
         }
     }
     if f.opaque && !more { f.web.push("M") }

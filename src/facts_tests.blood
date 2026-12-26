@@ -207,3 +207,9 @@ test "c#: whose types a call of reflection finds" {
     for s in ["Assembly.GetExecutingAssembly().GetTypes()", "typeof(T).Assembly.GetTypes()", "x.GetType().Assembly.GetTypes()", "typeof(X).Assembly.GetTypes(); s.AddControllers()", "typeof(X).Assembly; a.GetTypes()", "typeof(X<int>).Assembly.GetTypes()"] { assert !facts("a.cs", "var a = $s;").refs.contains("!of X") }
     assert !facts("a.cs", "using X = Other.Y; class A { object a = typeof(X).Assembly.GetTypes(); }").refs.contains("!of X")
 }
+
+test "c#: an extension method declares its own name and no other" {
+    for s in ["Task<Run?> Find(this Order o)", "Task<Run> Find<T>(this Order o)", "Run Find(\n    this Order o)", "Run Find([NotNull] this Order o)", "Run Find([A(typeof(int[]))] [B] this Order o)", "Run Find(ref this Order o)", "Run Find<T, U>(this T o)"] {
+        assert facts("a.cs", "static class A { public static $s => null; }").defs == ["A", "Find"]
+    }
+}
