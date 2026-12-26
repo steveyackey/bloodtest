@@ -632,6 +632,49 @@ fn cs_attributes(d: [u8]) -> Set<u64> {
     out
 }
 
+/// Whether what is asked of an assembly, from `from` on, is only its name or a file in it: that finds
+/// no types. With its place another program can be compiled against it, which can use any of them.
+fn cs_only_said(d: [u8], from: u64) -> bool {
+    let i = skip_space(d, from)
+    while at(d, i) == '?' || at(d, i) == '!' { i += 1 }
+    if at(d, i) != '.' { return false }
+    i = skip_space(d, i + 1)
+    let e = i
+    while e < d.len() && is_word(d[e]) { e += 1 }
+    let w = text(d[i..e])
+    if w == "Location" { return !has(d, "MetadataReference") && !has(d, "CreateFromFile") }
+    w == "GetName" || w == "FullName" || w.starts_with("GetManifestResource")
+}
+
+/// Whether a call that finds types can find some of a project that its own does not refer to, such as
+/// that of a test: all that are loaded, or those of a type that others choose. An assembly that is
+/// handed to it was named by who did so, and counts there.
+fn cs_finds_all(d: [u8], w: Tok) -> bool {
+    let all: Vec<str> = ["AssemblyLoadContext", "GetAssemblies", "GetReferencedAssemblies", "FromApplicationDependencies", "AddFastEndpoints", "UseFastEndpoints", "AddCarter", "MapCarter", "EndpointConfiguration"]
+    if all.contains(w.word) || w.word.contains("CallingAssembly") || w.word.contains("AssembliesFrom") { return true }
+    let i = skip_space(d, w.to)
+    if w.word == "Assembly" {
+        if w.from == 0 || d[w.from - 1] != '.' { return at(d, i) != '.' || !word_at(d, skip_space(d, i + 1), "GetExecutingAssembly") }
+        // Of `typeof(X).Assembly` with a class by its name.
+        if w.from < 2 || d[w.from - 2] != ')' { return true }
+        let s = w.from - 2
+        while s > 0 && d[s] != '(' { s -= 1 }
+        return s < 6 || !word_at(d, s - 6, "typeof") || cs_type_parameter(text(d[s + 1..w.from - 2]).trim())
+    }
+    if at(d, i) == '<' && w.word.contains("Assembl") {
+        let e = i + 1
+        while e < d.len() && is_word(d[e]) { e += 1 }
+        return cs_type_parameter(text(d[i + 1..e]))
+    }
+    false
+}
+
+/// `T` and `TEntity` are for whoever calls to choose.
+fn cs_type_parameter(name: str) -> bool {
+    let b = std.bytes.of_str(name)
+    name.is_empty() || at(b, 0) == 'T' && (b.len() == 1 || upper(at(b, 1)) || at(b, 1) >= '0' && at(b, 1) <= '9')
+}
+
 /// Whether a word is a way to look for types in an assembly, not just a name that says "Assembly".
 fn cs_reflects(d: [u8], w: Tok, last: str) -> bool {
     if ["class", "struct", "interface", "enum", "record", "namespace"].any({ k => k == last }) { return false }
@@ -639,13 +682,22 @@ fn cs_reflects(d: [u8], w: Tok, last: str) -> bool {
     let next = at(d, skip_space(d, w.to))
     let dotted = w.from > 0 && d[w.from - 1] == '.'
     if w.word == "Assembly" {
-        if next == '.' && !dotted { return true }
-        if !dotted || w.from < 2 { return false }
+        if next == '.' && !dotted {
+            let s = skip_space(d, skip_space(d, w.to) + 1)
+            for one in ["GetExecutingAssembly", "GetEntryAssembly", "GetCallingAssembly"] {
+                if !word_at(d, s, one) { continue }
+                let open = skip_space(d, s + one.len())
+                return at(d, open) != '(' || !cs_only_said(d, closing(d, open) + 1)
+            }
+            return true
+        }
+        if !dotted || w.from < 2 || cs_only_said(d, w.to) { return false }
         // `typeof(X).Assembly`, `x.GetType().Assembly`, `type.Assembly`.
         let low = std.text.ascii_lower_str(last)
         return d[w.from - 2] == ')' || (last.len() == 1 || low.ends_with("type")) && is_word(d[w.from - 2])
     }
     if next != '(' && next != '<' { return false }
+    if w.word == "GetCallingAssembly" && next == '(' && cs_only_said(d, closing(d, skip_space(d, w.to)) + 1) { return false }
     if w.word == "GetAssemblies" || w.word == "GetReferencedAssemblies" { return true }
     ["FromAssembl", "InAssembl", "AssemblyContaining", "CallingAssembly", "AssembliesFrom"].any { k => w.word.contains(k) }
 }
@@ -693,6 +745,7 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
     }
     let extends_all = false
     let more = false
+    let wide = false
     let known: u64 = 0
     let past: u64 = 0
     let bound: u64 = 0
@@ -715,10 +768,12 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
         }
         if finders.contains(w) || (w.contains("Assembl") && seeks.is_empty() && words[i].from >= known && !marks.contains(words[i].from) && cs_reflects(d, words[i], if i > 0 { words[i - 1].word.clone() } else { "" })) {
             f.opaque = true
+            if cs_finds_all(d, words[i]) { wide = true }
             if !finds_answers(w) { more = true }
         }
         if w == "GetType" && at(d, words[i].to) == '(' && at(d, words[i].to + 1) != ')' {
             f.opaque = true
+            wide = true
             more = true
         }
         if w == "extension" && at(d, skip_space(d, words[i].to)) == '(' { extends_all = true }
@@ -763,6 +818,7 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
         }
     }
     if f.opaque && !more { f.web.push("M") }
+    if f.opaque && !wide { f.refs.push("!own") }
     if extends_all { for t in words { if at(d, t.to) == '(' || at(d, t.to) == '{' || at(d, t.to) == ' ' { f.defs.push(t.word.clone()) } } }
     f.defs = [x.clone() for x in f.defs if upper(at(std.bytes.of_str(x), 0))]
 }
