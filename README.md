@@ -28,6 +28,7 @@ There is nothing to set up. It finds the tests by the names and settings that th
 
 - **Python** runs in the project's `uv.lock`, `poetry.lock` or `.venv`. Without one, uv brings what `pyproject.toml` or `requirements.txt` names, into its own cache. Folders whose modules have the same names run apart.
 - **JavaScript** runs with the tool in `node_modules`. If packages are not installed, those tests are listed as not run, with the command that mends it; `--install` runs that command, with the version of pnpm that the project names. Packages of the same repository that others use as built (`dist/`) are built first whenever their code has changed.
+- **Blood** packages of the lock file that are not on this machine yet are fetched, as Cargo and Go do by themselves.
 - **Tools that only the repository's flake has**: outside of its shell, bloodtest starts itself again in `nix develop`.
 
 What a test needs beyond that has to be there: a test that starts containers fails without Docker.

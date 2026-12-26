@@ -721,9 +721,19 @@ pub fn run_blood(how: How, u: Unit, i: u64) -> Verdict needs { Kernel, std.sys.C
 }
 
 /// One call of Blood for these files, packages or tests.
+/// What Blood says where the packages of the lock file are not on this machine yet.
+const UNFETCHED: str = "run blood pkg fetch"
+
 fn blood_once(how: How, u: Unit, i: u64, store: str, targets: Vec<str>) -> Verdict needs { Kernel, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let line = blood_line(targets, store, how.jobs, how.seconds)
-    let done = run_tool(how.root, if how.watched { watched_line(line) } else { line }, if u.dir.is_empty() { how.root.clone() } else { "${how.root}/${u.dir}" }, .Kept, 0)?
+    if how.watched { line = watched_line(line) }
+    let dir = if u.dir.is_empty() { how.root.clone() } else { "${how.root}/${u.dir}" }
+    let done = run_tool(how.root, line, dir, .Kept, 0)?
+    if done.said.contains(UNFETCHED) {
+        // Cargo and Go fetch what the lock file names by themselves; Blood has to be told. One at a time.
+        let got = std.sys.Fs.with_lock("${how.kept}.fetch", .Exclusive) { run_tool(how.root, ["blood", "pkg", "fetch"], dir, .Kept, 0)? }?
+        if got.end is .Code { code: 0 } { done = run_tool(how.root, line, dir, .Kept, 0)? } else { done.said.push(got.said) }
+    }
     let v = Verdict { passed: [], failed: [], said: done.said.clone() }
     match done.end {
         .Code { code } => {

@@ -114,7 +114,7 @@ ends "and ends what that one had left"
 # A tool that a signal ends has said nothing about the tests.
 mkdir "$work/bin"
 real=$(command -v blood)
-printf '#!/bin/sh\n[ "$1" = test ] && [ -e "%s/deadly" ] && kill -9 $$\n[ "$1" = --version ] && [ -e "%s/newer" ] && { echo "blood 9.9.9"; exit; }\nexec "%s" "$@"\n' "$work" "$work" "$real" >"$work/bin/blood"
+printf '#!/bin/sh\n[ "$1" = pkg ] && { rm -f "%s/unfetched"; exit; }\n[ "$1" = test ] && [ -e "%s/unfetched" ] && { echo "refused request: x; run blood pkg fetch"; exit 1; }\n[ "$1" = test ] && [ -e "%s/deadly" ] && kill -9 $$\n[ "$1" = --version ] && [ -e "%s/newer" ] && { echo "blood 9.9.9"; exit; }\nexec "%s" "$@"\n' "$work" "$work" "$work" "$work" "$real" >"$work/bin/blood"
 chmod +x "$work/bin/blood"
 export PATH="$work/bin:$PATH"
 run; has "the same version elsewhere changes nothing" '0 to run'
@@ -123,6 +123,7 @@ touch "$work/deadly"; run; code=$?
 has "a signal is no verdict" 'ended by signal 9, which is no verdict: mostly the system'
 if [ $code = 1 ]; then has "but no success either" 'no result: blood test more'; else no "but no success either ($code)"; fi
 rm "$work/deadly"; run; has "and it runs again" '1 passed, 0 failed'
+touch "$work/unfetched"; run run --all; has "packages that are missing are fetched" '^3 passed, 0 failed'
 touch "$work/newer" "$work/bin/blood"; run list; has "a new version runs all" '3 to run'
 has "and says so" 'version of blood'
 rm "$work/newer"; touch "$work/bin/blood"
