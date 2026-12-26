@@ -767,6 +767,29 @@ fn cs_method_of(d: [u8], from: u64) -> str {
     text(d[s..e])
 }
 
+/// The name of the delegate that is declared at a word: what its parameters follow, not what it gives
+/// back, as in `delegate Task<Run> Find<T>(T a);`.
+fn cs_delegate(d: [u8], words: Vec<Tok>, from: u64) -> str {
+    let k = from + 1
+    while k < words.len() {
+        if d[words[k - 1].to..words[k].from].any({ c => c == '{' || c == ';' }) { return "" }
+        let e = skip_space(d, words[k].to)
+        if at(d, e) == '<' {
+            let depth: u64 = 0
+            while e < d.len() {
+                if d[e] == '<' { depth += 1 }
+                if d[e] == '>' { depth -= 1 }
+                e += 1
+                if depth == 0 { break }
+            }
+            e = skip_space(d, e)
+        }
+        if at(d, e) == '(' { return words[k].word.clone() }
+        k += 1
+    }
+    ""
+}
+
 /// What a `using` says of a test: a mark, with an `s` when it is for the whole project.
 fn cs_using(said: str, global: bool, mut refs: Vec<str>) {
     let name = said.replace("global::", "")
@@ -878,9 +901,10 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
             }
         }
         if w == "delegate" {
-            let k = i + 1
-            while k < words.len() && at(d, words[k].to) != '(' && at(d, words[k].to) != '<' && k < i + 12 { k += 1 }
-            if k < words.len() && at(d, skip_space(d, words[i].to)) != '(' { for m in i + 1..k + 1 { f.defs.push(words[m].word.clone()) } }
+            if at(d, skip_space(d, words[i].to)) != '(' {
+                let name = cs_delegate(d, words, i)
+                if !name.is_empty() { f.defs.push(name) }
+            }
         }
         // An extension method is called by its own name, not its class's.
         if w == "this" && cs_extends(d, words[i].to) {
