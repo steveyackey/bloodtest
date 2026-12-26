@@ -721,7 +721,26 @@ fn lean_facts(d: [u8], mut f: Facts) {
     }
 }
 
+/// The name that a line of TLA+ defines: `Name ==`, `Name(a, b) ==`, `Name[x \in S] ==`.
+fn tla_name(line: str) -> str {
+    let t = line.trim().clone()
+    if t.starts_with("LOCAL ") { t = t[6..t.len()].trim().clone() }
+    let d = std.bytes.of_str(t)
+    let name = word_from(d, 0)
+    if name.is_empty() || !t.contains("==") { return "" }
+    let i = skip_space(d, name.len())
+    if at(d, i) == '(' || at(d, i) == '[' {
+        let close: u8 = if at(d, i) == '(' { ')' } else { ']' }
+        i = skip_space(d, std.bytes.find_byte(d, i, d.len(), close) + 1)
+    }
+    if at(d, i) == '=' && at(d, i + 1) == '=' { name } else { "" }
+}
+
 fn tla_facts(d: [u8], mut f: Facts) {
+    for l in text(d).lines() {
+        let name = tla_name(l)
+        if !name.is_empty() { f.defs.push(name) }
+    }
     for p in places(d, "EXTENDS") {
         if !word_at(d, p, "EXTENDS") { continue }
         let i = p + 7

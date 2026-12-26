@@ -1369,7 +1369,71 @@ fn lakefile(man: Map<str, str>, dir: str) -> str { man.get(in_dir(dir, "lakefile
 
 // TLA+: a module is checked once for each configuration of it, and its proofs by the proof system.
 
-fn tla(nodes: Vec<Node>, mut p: Plan) {
+/// The names that a configuration of TLC wants its module to define.
+fn tla_wants(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let wants: Vec<str> = ["SPECIFICATION", "INIT", "NEXT", "INVARIANT", "INVARIANTS", "PROPERTY", "PROPERTIES", "CONSTRAINT", "CONSTRAINTS", "ACTION_CONSTRAINT", "ACTION_CONSTRAINTS", "SYMMETRY", "VIEW", "ALIAS", "POSTCONDITION"]
+    let on = false
+    let put = false
+    for l in text.lines() {
+        for w in std.text.split_whitespace(l.split("\\*")[0].replace("<-", " <- ").replace(",", " ")) {
+            if wants.contains(w) || w == "CONSTANT" || w == "CONSTANTS" || w == "CHECK_DEADLOCK" {
+                on = wants.contains(w)
+                put = false
+                continue
+            }
+            if w == "<-" {
+                put = true
+                continue
+            }
+            if !on && !put { continue }
+            put = false
+            // `Name <- [Module]Other`
+            let name = if w.starts_with("[") { w.split("]")[w.split("]").len() - 1].clone() } else { w.clone() }
+            if !name.is_empty() { out.push(name) }
+        }
+    }
+    out
+}
+
+/// What a comment `bloodtest: module Name` in a configuration says.
+fn tla_said(text: str) -> str {
+    for l in text.lines() {
+        let at_ = l.find("bloodtest: module ") ?? continue
+        let w = std.text.split_whitespace(l[at_ + 18..l.len()])
+        if w.len() > 0 { return w[0].clone() }
+    }
+    ""
+}
+
+/// Which of the names no module defines that `from` extends, or itself.
+fn tla_lacks(g: Graph, nodes: Vec<Node>, from: u64, names: Vec<str>) -> Vec<str> {
+    let left = names.clone()
+    let seen: Set<u64> = Set.new()
+    let next: Vec<u64> = [from]
+    while next.len() > 0 {
+        let i = next.pop() ?? break
+        if i >= g.files || nodes[i].lang != .Tla || !seen.insert(i) { continue }
+        left = [n.clone() for n in left if !nodes[i].facts.defs.contains(n)]
+        next.append_copy(g.out[i])
+    }
+    left
+}
+
+/// Whether module `from` extends `to`, itself or by way of others.
+fn tla_extends(g: Graph, nodes: Vec<Node>, from: u64, to: u64) -> bool {
+    let seen: Set<u64> = Set.new()
+    let next: Vec<u64> = g.out[from].clone()
+    while next.len() > 0 {
+        let i = next.pop() ?? break
+        if i == to { return true }
+        if i >= g.files || nodes[i].lang != .Tla || !seen.insert(i) { continue }
+        next.append_copy(g.out[i])
+    }
+    false
+}
+
+fn tla(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
     let modules: Map<str, Vec<u64>> = Map.new()
     for i in 0..nodes.len() {
         if nodes[i].lang != .Tla { continue }
@@ -1393,14 +1457,37 @@ fn tla(nodes: Vec<Node>, mut p: Plan) {
                 let u = p.unit(.Tlapm, dir, base_name(path), path, .Tla)
                 p.graph.link(u, i)
             }
-            continue
         }
+    }
+    for i in 0..nodes.len() {
+        let path = nodes[i].path.clone()
+        let dir = dir_name(path)
         if nodes[i].lang != .Data || !path.ends_with(".cfg") { continue }
         // `Lock.cfg` and `LockSmall.cfg` are both of `Lock.tla`.
         let name = base_name(path).replace(".cfg", "")
         let module = ""
         for m in modules.keys_view() {
             if name.starts_with(m) && m.len() > module.len() && p.graph.index.contains(in_dir(dir, "$m.tla")) { module = m.clone() }
+        }
+        let text = man.get(path) ?? ""
+        let said = tla_said(text)
+        if !said.is_empty() {
+            if p.graph.index.contains(in_dir(dir, "$said.tla")) { module = said } else {
+                p.wrong.push("$path: there is no module $said beside it")
+                continue
+            }
+        } else if p.graph.index.get_cloned(in_dir(dir, "$module.tla")) is .Some(m) {
+            // A model beside the module can define what the configuration puts in place of constants.
+            let lacks = tla_lacks(p.graph, nodes, m, tla_wants(text))
+            if !lacks.is_empty() {
+                let better = ""
+                for o in modules.keys_view() {
+                    let k = p.graph.index.get_cloned(in_dir(dir, "$o.tla")) ?? continue
+                    if k == m || !tla_lacks(p.graph, nodes, k, lacks).is_empty() || !tla_extends(p.graph, nodes, k, m) { continue }
+                    if better.is_empty() || o.len() < better.len() || (o.len() == better.len() && o < better) { better = o.clone() }
+                }
+                if !better.is_empty() { module = better }
+            }
         }
         if module.is_empty() { continue }
         let u = p.unit(.Tlc, dir, "$name.cfg|$module.tla", path, .Tla)
@@ -1888,7 +1975,7 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
     packs(nodes, man, .Rust, "Cargo.toml", .Cargo, mut p)
     packs(nodes, man, .Blood, "package.blood", .Blood, mut p)
     lean(nodes, man, mut p)
-    tla(nodes, mut p)
+    tla(nodes, man, mut p)
     contracts(nodes, mut p)
     apply_links(nodes, rules, mut p)
     script_reads(nodes, man, rules, scripts, mut p)
