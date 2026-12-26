@@ -1,3 +1,14 @@
+## 0.3.0 (2026-12-26)
+
+### New
+
+- A native version for Windows, with an install script and update
+
+### Fixed
+
+- javascript: Tests no longer pass on an old build when a package they use cannot be built
+- Line ends that Git changes in a checkout make no difference
+
 ## 0.2.0 (2026-12-26)
 
 ### New
