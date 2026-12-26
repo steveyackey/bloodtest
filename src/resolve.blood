@@ -766,7 +766,7 @@ fn py(nodes: Vec<Node>, mut p: Plan) {
                 if modules.get_view(name) is .Some(held) { for j in held.view_of() { p.graph.link(i, j) } }
             }
         }
-        if test_name(path, .Py) || p.graph.js_tests.contains(path) {
+        if (test_name(path, .Py) && nodes[i].facts.tests) || p.graph.js_tests.contains(path) {
             let home = nearest(dir, homes) ?? ""
             let u = p.unit(.Pytest, home, below(path, home), path, .Py)
             p.graph.link(u, i)

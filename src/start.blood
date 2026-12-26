@@ -6,6 +6,18 @@ pub shareable extern service Kernel {
     fn kill(pid: i32, signal: i32) -> i32 = "kill";
     fn ioctl(fd: i32, what: u64) -> i32 = "ioctl";
     fn leave(code: i32) = "_exit";
+    fn execvp(name: std.ffi.CStr, @ptr args: [u64]) -> i32 = "execvp";
+}
+
+/// Goes on as another program, with the same terminal and number. Returns only if it cannot be started.
+pub fn become(line: Vec<str>) needs { Kernel } {
+    provide { std.mem.Arena } {
+        let all: Vec<std.ffi.CStr> = []
+        for w in line { all.push(std.ffi.CStr.from_str(w) ?? return) }
+        let at_: Vec<u64> = [c.as_ptr() for c in all]
+        at_.push(0)
+        let _ = Kernel.execvp(all[0], at_)
+    }
 }
 
 /// How a tool ended: Late when it was stopped for taking too long.

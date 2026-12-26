@@ -1,0 +1,34 @@
+namespace bloodtest;
+
+test "what a Python project has for its tests" {
+    let t = "[project]\nname = \"a\"\nrequires-python = \">=3.12\"\n[project.optional-dependencies]\njudge = [\"x\"]\ndev = [\n    \"pytest>=8\",\n]\n[dependency-groups]\ntest = [\"y\"]\n[tool.x]\ndev = 1\n"
+    assert test_extras(t) == ["--extra", "dev", "--group", "test"]
+    assert (wants_python(t) ?? "") == ">=3.12"
+    assert wants_python("[project]\n").is_none()
+}
+
+test "a script with the name of a test is none" {
+    let p = plan_of([
+        Src { path: "a_test.py", text: "import sys\nif __name__ == '__main__': print(1)" },
+        Src { path: "b_test.py", text: "def test_b(): pass" },
+        Src { path: "test_c.py", text: "import unittest\nclass C(unittest.TestCase): pass" },
+        Src { path: "test_d.py", text: "from base import *" },
+    ])
+    let names: Vec<str> = [u.name.clone() for u in p.units]
+    names.sort_unstable()
+    assert names == ["b_test.py", "test_c.py", "test_d.py"]
+}
+
+test "packages here that are used built, in the order in which they need each other" {
+    let man: Map<str, str> = Map.new()
+    man.insert("ui/package.json", "{\"name\":\"ui\",\"dependencies\":{\"client\":\"workspace:*\",\"plain\":\"workspace:*\"}}")
+    man.insert("client/package.json", "{\"name\":\"client\",\"main\":\"dist/index.js\",\"scripts\":{\"build\":\"x\"},\"dependencies\":{\"shared\":\"workspace:*\"}}")
+    man.insert("shared/package.json", "{\"name\":\"shared\",\"main\":\"dist/index.js\",\"scripts\":{\"build\":\"x\"}}")
+    man.insert("plain/package.json", "{\"name\":\"plain\",\"main\":\"index.js\",\"scripts\":{\"build\":\"x\"}}")
+    let nodes = nodes_of([Src { path: "plain/index.js", text: "1" }, Src { path: "shared/src/a.ts", text: "1" }, Src { path: "pnpm-lock.yaml", text: "" }])
+    let a = siblings("ui", man, nodes)
+    assert [s.dir.clone() for s in a] == ["shared", "client"]
+    assert a[0].line == ["pnpm", "run", "build"]
+    let b = siblings("ui", man, nodes_of([Src { path: "plain/index.js", text: "1" }, Src { path: "shared/src/a.ts", text: "2" }]))
+    assert a[0].print != b[0].print && a[1].print != b[1].print
+}

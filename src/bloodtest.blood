@@ -13,6 +13,7 @@ const HELP: str = "bloodtest: runs only the tests that a change can reach
   bloodtest run --since REF --audit   run everything, and say which failures would not have been picked
   bloodtest run --shard 1/2    for CI: the part of the first of two machines
   bloodtest run --fresh        Blood from nothing, also what passed only with what it had kept
+  bloodtest --install          first install packages of JavaScript that are missing, as the lock file says
   bloodtest --timeout SEC      the limit for a test, where the tool has one; Blood's is 120
   bloodtest --jobs N           how many packages of Blood run at once
   bloodtest list --summary     a line for each tool; --json: all of it, for programs
@@ -38,7 +39,7 @@ struct World { place: Place, root: str, prefix: str, nodes: Vec<Node>, man: Map<
 /// `pick`: browser tests one by one, by what they asked for.
 /// `audit`: say in the end what of the failures would not have been picked.
 /// `fresh`: what Blood passed with what it had kept does not count. `ci`: this is a CI system.
-struct Ask { all: bool, within: Vec<str>, kinds: Vec<Kind>, pick: bool, fresh: bool = false, ci: bool = false, seconds: u64 = 0, jobs: u64 = 0, shard: Option<Shard> = Option.None, audit: bool = false }
+struct Ask { all: bool, within: Vec<str>, kinds: Vec<Kind>, pick: bool, fresh: bool = false, ci: bool = false, seconds: u64 = 0, jobs: u64 = 0, shard: Option<Shard> = Option.None, audit: bool = false, install: bool = false }
 
 /// How things were at a commit: the fingerprints of the units, and what they were made of.
 struct Base { prints: Map<str, str>, hashes: Map<str, str> }
@@ -691,8 +692,41 @@ fn run(move w: World, ask: Ask) -> u8 needs { Kernel, std.sys.Env, std.sys.Fs, s
     let all = batches(units, [c.unit for c in chosen])
     let blood = [b.clone() for b in all if b.runner == .Blood]
     let others = [b.clone() for b in all if b.runner != .Blood]
+    let unready: Vec<str> = []
+    let left: Vec<u64> = []
+    let could: Vec<Batch> = []
+    for b in others {
+        let need = setup_for(root, b, how.man)
+        if ask.install { if need is .Some(s) {
+            say("${place_name(s.dir)}: ${std.text.join(s.line, " ")}")
+            let _ = run_tool(root, s.line, if s.dir.is_empty() { root.clone() } else { "$root/${s.dir}" }, .Shown, 0) catch { std.sys.IoError { .. } => {
+                say("cannot start ${s.line[0]}: is it installed?")
+                Told { end: .Code { code: 127 }, said: "" }
+            } }
+            need = setup_for(root, b, how.man)
+        } }
+        if need is .Some(s) {
+            unready.push("${place_name(b.dir)}: its packages are not installed, so ${b.units.len()} test files cannot run. Either bloodtest --install, or in ${place_name(s.dir)}: ${std.text.join(s.line, " ")}")
+            left.append_copy(b.units)
+            continue
+        }
+        // Tests would see the code of these as it was when they were last built.
+        if is_js_tool(b.runner) || b.runner == .Node { for s in siblings(b.dir, how.man, t.w.nodes) {
+            if is_built(root, s, how.man, t.w.nodes) { continue }
+            let line = right_manager(root, s.dir, s.line, how.man)
+            say("${s.dir}: ${std.text.join(line, " ")}")
+            let told = run_tool(root, line, "$root/${s.dir}", .Kept, 0) catch { std.sys.IoError { .. } => Told { end: .Code { code: 127 }, said: "cannot start ${s.line[0]}" } }
+            if told.end is .Code { code: 0 } { now_built(root, s) } else {
+                say(told.said)
+                unready.push("${s.dir} could not be built, and tests in ${place_name(b.dir)} use it")
+            }
+        } }
+        could.push(b.clone())
+    }
+    others = move could
     for n in 0..others.len() {
         let b = others[n].clone()
+        if b.runner == .Pytest { b.settings = std.text.join(py_line(root, b.dir), "\t") }
         b.record = ask.pick && b.runner == .Playwright
         say("")
         let ours = b.runner != .Playwright || serves_itself(root, units, b, how.man)
@@ -755,6 +789,7 @@ fn run(move w: World, ask: Ask) -> u8 needs { Kernel, std.sys.Env, std.sys.Fs, s
     }
     say("")
     for i in t.bad { say("${if t.late.contains(i) { "timed out" } else { "failed" }}: ${units[i].key}") }
+    for u in unready { say(u) }
     for s in t.silent { say("no result: ${units[s.0].key}") }
     for n in t.w.notes { say(n) }
     if t.moved > 0 { say("${t.moved} passed, but files they use changed meanwhile, so they will run again") }
@@ -763,10 +798,12 @@ fn run(move w: World, ask: Ask) -> u8 needs { Kernel, std.sys.Env, std.sys.Fs, s
     if t.loose > 0 { say("${t.loose} passed against a server that Playwright did not start itself. It can be another checkout's, so that is not kept") }
     if t.warm > 0 { say("${t.warm} passed with what Blood had kept, which can be old code, so that counts in this checkout only: bloodtest --fresh runs them from nothing") }
     if later.len() > 0 { say("${later.len()} browser tests are affected too: bloodtest --e2e") }
-    say("${t.passed + t.loose} passed, ${t.bad.len()} failed${if t.late.len() > 0 { " (${t.late.len()} timed out)" } else { "" }}, $kept unchanged")
+    say("${t.passed + t.loose} passed, ${t.bad.len()} failed${if t.late.len() > 0 { " (${t.late.len()} timed out)" } else { "" }}, ${if left.is_empty() { "" } else { "${left.len()} not run, " }}$kept unchanged")
     if ask.audit { audit(units, [c.unit for c in chosen], picked, t.bad, t.w.local.ms) }
-    if t.bad.len() > 0 || t.silent.len() > 0 { 1 } else { 0 }
+    if t.bad.len() > 0 || t.silent.len() > 0 || left.len() > 0 { 1 } else { 0 }
 }
+
+fn place_name(dir: str) -> str { if dir.is_empty() { "the root" } else { dir.clone() } }
 
 /// Says how a run of only what is picked would have gone beside this one of everything.
 fn audit(units: Vec<Unit>, all: Vec<u64>, picked: Set<u64>, bad: Vec<u64>, ms: Map<str, u64>) needs { std.sys.Env, std.sys.Stdio } {
@@ -984,7 +1021,7 @@ fn reads(place: Place, ask: Ask) -> u8 needs { Kernel, std.os.Libc, std.sys.Env,
         let bad: u64 = 0
         for c in chosen {
             let u = units[c.unit].clone()
-            let b = Batch { runner: u.runner, dir: u.dir.clone(), units: [c.unit], whole: false, settings: u.settings.clone() }
+            let b = Batch { runner: u.runner, dir: u.dir.clone(), units: [c.unit], whole: false, settings: if u.runner == .Pytest { std.text.join(py_line(root, u.dir), "\t") } else { u.settings.clone() } }
             // Compilers read what the tests do not, so it is built before.
             let twice = u.runner == .Cargo || u.runner == .Dotnet || u.runner == .Go
             let went = Verdict { passed: [], failed: [] }
@@ -1037,7 +1074,7 @@ fn is_one(s: str, all: [str]) -> bool {
 fn read_args(args: Vec<str>) -> (Map<str, str>, Vec<str>) fails { Failed } {
     let given: Map<str, str> = Map.new()
     let paths: Vec<str> = []
-    let plain: Vec<str> = ["--all", "--check", "--pick", "--e2e", "--fresh", "--summary", "--json", "--audit"]
+    let plain: Vec<str> = ["--all", "--check", "--pick", "--e2e", "--fresh", "--summary", "--json", "--audit", "--install"]
     let i: u64 = 0
     while i < args.len() {
         let a = args[i].clone()
@@ -1074,7 +1111,7 @@ fn takes(verb: str, name: str) -> bool {
     if verb == "reads" { return ["--only", "--timeout", "--e2e"].any({ n => n == name }) }
     if verb == "times" || name == "--check" { return false }
     if name == "--summary" || name == "--json" { return verb == "list" }
-    if name == "--audit" { return verb == "run" }
+    if name == "--audit" || name == "--install" { return verb == "run" }
     if name == "--timeout" || name == "--jobs" { return verb != "list" }
     if name == "--since" { return verb != "watch" }
     true
@@ -1115,7 +1152,7 @@ fn act() -> u8 needs { Kernel, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Pro
         within.push(q)
     }
     let ci = (std.sys.Env.var("CI") ?? "") != "" && (std.sys.Env.var("CI") ?? "") != "false"
-    let ask = Ask { all: audited || given.contains("--all"), audit: audited, within: within.clone(), kinds, pick: given.contains("--pick"), fresh: ci || given.contains("--fresh"), ci, seconds: number(given, "--timeout")?, jobs: number(given, "--jobs")?, shard }
+    let ask = Ask { all: audited || given.contains("--all"), audit: audited, install: given.contains("--install"), within: within.clone(), kinds, pick: given.contains("--pick"), fresh: ci || given.contains("--fresh"), ci, seconds: number(given, "--timeout")?, jobs: number(given, "--jobs")?, shard }
     if verb == "watch" {
         keep_watch(place, ask)?
         return 0
@@ -1167,10 +1204,34 @@ fn mind() needs { Kernel, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Si
     std.sys.Signals.close(move own) ?? ()
 }
 
+/// Set in the shell of a flake that was entered from here, so that it happens once.
+const ENTERED: str = "BLOODTEST_SHELL"
+
+/// A repository can bring its tools in a flake. Outside of its shell they are missing, so then all of
+/// this happens inside of it.
+fn enter_shell() needs { Kernel, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } {
+    if std.sys.Env.var("IN_NIX_SHELL").is_some() || std.sys.Env.var(ENTERED).is_some() || in_path("nix").is_none() { return }
+    if std.os.args().any({ a => a == "--help" || a == "-h" || a == "help" }) { return }
+    // Whatever is wrong here is said later, where it matters.
+    let place = (try find_place()).ok() ?? return
+    if !(std.sys.Fs.exists("${place.root}/flake.nix") ?? false) { return }
+    let w = (try open_world(place)).ok() ?? return
+    let none = lacking(w.plan)
+    if none.is_empty() { return }
+    // Not among what is printed for programs.
+    std.sys.Stdio.eprintln("${std.text.join(none, ", ")} not found here, so this runs in nix develop")
+    let name = std.text.from_utf8_lossy((std.os.argv0_bytes() ?? return).view_of())
+    let me = if name.contains("/") { name } else { in_path(name) ?? return }
+    let line: Vec<str> = ["env", "$ENTERED=1", "nix", "--extra-experimental-features", "nix-command flakes", "develop", place.root.clone(), "--command", me]
+    line.append_cloned(std.os.args())
+    become(line)
+}
+
 /// 0: all passed or nothing to do. 1: a test failed or gave no result. 2: bloodtest could not work.
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, Kernel } {
         close_to_children()
+        provide { std.tasks.PoolTasks } { enter_shell() }
         let first = if std.os.args().len() > 0 { std.os.args()[0].clone() } else { "" }
         if first == "list" || first == "graph" || first == "times" { provide { std.tasks.PoolTasks } { return act_or_say() } }
         // Tools run in sessions of their own, so the terminal does not end them: that is for us to do.

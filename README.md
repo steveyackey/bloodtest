@@ -3,7 +3,8 @@
 Runs only the tests that a change can reach, in Blood, Rust, Go, C#, Python and TypeScript, and the proofs in Lean and TLA+. For one repository of one language or a monorepo of all. Written in Blood.
 
 ```sh
-nix profile install .        # or: nix run . -- list
+nix profile install github:steveyackey/bloodtest
+cd any/repository
 
 bloodtest                    # run what has not passed as it now is
 bloodtest watch              # and again whenever files change
@@ -13,6 +14,7 @@ bloodtest web/ api/          # only below these
 bloodtest run --since main   # for CI: pass over what is as it was where the branch left main
 bloodtest run --shard 1/2    # for CI: the part of the first of two machines
 bloodtest run --since main --audit   # run everything, and say which failures would not have been picked
+bloodtest --install          # first install packages of JavaScript that are missing
 bloodtest --timeout 60       # the limit for a test, in seconds
 bloodtest list --summary     # a line for each tool; --json for programs
 bloodtest --e2e              # browser tests too, which are otherwise only listed
@@ -21,6 +23,14 @@ bloodtest --only unit        # or integration, e2e, proof; several with commas
 bloodtest graph [FILE]       # what depends on what
 bloodtest graph --check      # is the graph in Git up to date?
 ```
+
+There is nothing to set up. It finds the tests by the names and settings that their own tools go by, and starts each tool as the project means it:
+
+- **Python** runs in the project's `uv.lock`, `poetry.lock` or `.venv`. Without one, uv brings what `pyproject.toml` or `requirements.txt` names, into its own cache. Folders whose modules have the same names run apart.
+- **JavaScript** runs with the tool in `node_modules`. If packages are not installed, those tests are listed as not run, with the command that mends it; `--install` runs that command, with the version of pnpm that the project names. Packages of the same repository that others use as built (`dist/`) are built first whenever their code has changed.
+- **Tools that only the repository's flake has**: outside of its shell, bloodtest starts itself again in `nix develop`.
+
+What a test needs beyond that has to be there: a test that starts containers fails without Docker.
 
 In another repository's flake, add this one as an input and put `inputs.bloodtest.packages.${system}.default` into the dev shell. To work on bloodtest itself: `nix develop`, then `blood build bloodtest.main --release -o build/bloodtest`.
 
@@ -226,6 +236,7 @@ The first row says little, as nearly everything was picked, and the second rests
 | `test/blood.sh` | Blood packages side by side, old code in their stores, limits, signals, what killed runs leave, parts and shards |
 | `test/ci.sh` | `--since`, `watch`, interrupted runs |
 | `test/same.sh` | Rust: programs that are as they were when they passed |
+| `test/dropin.sh` | repositories as they are after a clone: packages missing or not built, modules with the same name, tools only in the flake |
 | `test/reach.sh` | .NET: test classes that reach only code that is as it was |
 | `test/reads.sh` | `bloodtest reads` |
 | `test/worktrees.sh` | ten worktrees that watch at once, two runs in one |

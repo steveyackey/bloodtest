@@ -1105,7 +1105,11 @@ fn facts_from(path: str, lang: Lang, code: [u8], auto: bool) -> Facts {
     let f = Facts.none()
     match lang {
         .Ts => js_facts(path, code, auto, mut f),
-        .Py => py_facts(path, code, mut f),
+        .Py => {
+            py_facts(path, code, mut f)
+            // A script can have the name of a test.
+            f.tests = !has(code, "__main__") || ["def test", "class Test", "TestCase", "pytest", "unittest", "doctest", "import *"].any({ w => has(code, w) })
+        }
         .Cs => cs_facts(path, code, mut f),
         .Go => go_facts(code, mut f),
         .Rust => {

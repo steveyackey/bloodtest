@@ -228,14 +228,8 @@ pub fn command_line(root: str, units: Vec<Unit>, b: Batch, report: str, man: Map
             for t in targets { cmd.push("./$t") }
         }
         .Pytest => {
-            if std.sys.Fs.exists("$root/${in_dir(b.dir, "uv.lock")}") ?? false {
-                cmd = ["uv", "run", "python", "-m", "pytest"]
-            } else if std.sys.Fs.exists("$root/${in_dir(b.dir, "poetry.lock")}") ?? false {
-                cmd = ["poetry", "run", "python", "-m", "pytest"]
-            } else if tool_above(root, b.dir, ".venv/bin/python") is .Some(p) {
-                cmd = [p.clone(), "-m", "pytest"]
-            } else { cmd = ["python3", "-m", "pytest"] }
-            cmd.append_cloned(["--junitxml=$report", "-o", "junit_family=xunit1"])
+            cmd = if b.settings.is_empty() { ["python3", "-m", "pytest"] } else { b.settings.split("\t") }
+            cmd.append_cloned(["--junitxml=$report", "-o", "junit_family=xunit1", "--continue-on-collection-errors"])
             cmd.append_cloned(targets)
         }
         .Dotnet => {
@@ -693,7 +687,8 @@ fn watched_line(line: Vec<str>) -> Vec<str> {
     out
 }
 
-/// In the place of settings: the project of a batch of .NET has just been built.
+/// In the place of settings: the project of a batch of .NET has just been built. For pytest that is how
+/// it starts, with tabs between the words.
 pub const BUILT: str = "built"
 
 /// More failed tests than this are not checked one by one.
@@ -770,6 +765,21 @@ pub fn run_apart(how: How, units: Vec<Unit>, b: Batch, name: str) -> Verdict nee
             v.join(more)
         }
         return v
+    }
+    if b.runner == .Pytest && ["ImportError", "ModuleNotFoundError", "import file mismatch"].any({ w => v.said.contains(w) }) {
+        // Folders that are programs of their own can have modules of the same name, and one Python
+        // keeps the first. So what could not be loaded runs again, each folder by itself.
+        let parts: Vec<Batch> = []
+        for i in b.units {
+            if v.passed.contains(i) { continue }
+            let n = parts.len()
+            if n > 0 && dir_name(units[parts[n - 1].units[0]].name) == dir_name(units[i].name) { parts[n - 1].units.push(i) } else { parts.push(Batch { runner: b.runner, dir: b.dir.clone(), units: [i], whole: false, settings: b.settings.clone() }) }
+        }
+        if parts.is_empty() || (parts.len() == 1 && parts[0].units.len() == b.units.len()) { return v }
+        let all = Verdict { passed: v.passed.clone(), failed: [], said: v.said.clone() }
+        for i in v.passed { all.ms.insert(i, v.ms.get(i) ?? 0) }
+        for p in parts { all.join(run_batch(how, units, p, name)?) }
+        return all
     }
     if b.runner != .Cargo || v.failed.len() < b.units.len() { return v }
     // The compiler says which it could not build; the others go together again.

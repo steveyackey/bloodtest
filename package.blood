@@ -1,7 +1,7 @@
 Package {
     name: "bloodtest"
     entry: "bloodtest.main"
-    ffi: Ffi { symbols: ["getsid", "kill", "ioctl", "_exit"] }
+    ffi: Ffi { symbols: ["getsid", "kill", "ioctl", "_exit", "execvp"] }
     deps: [
         Dep { name: "xml", source: .Blood }
         Dep { name: "watch", source: .Blood, caps: [.Clock, .Env, .Fs], allow_ffi: true }

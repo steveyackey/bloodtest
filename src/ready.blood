@@ -1,0 +1,264 @@
+namespace bloodtest;
+
+// What has to be there before a tool can start: packages that a project names and that nobody has
+// installed yet. That is no failed test, so it is said before, with the command that mends it.
+
+/// A command that makes a project ready, and where it runs, from the root.
+pub struct Setup { pub dir: str, pub line: Vec<str> }
+
+const LOCKS: [(str, str); 7] = [("pnpm-lock.yaml", "pnpm install --frozen-lockfile"), ("yarn.lock", "yarn install"), ("bun.lock", "bun install"), ("bun.lockb", "bun install"), ("package-lock.json", "npm ci"), ("npm-shrinkwrap.json", "npm ci"), ("package.json", "npm install")]
+
+fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+/// Whether a folder has a list of the versions that its packages have.
+fn has_lock(at_: str) -> bool needs { std.sys.Fs } {
+    for l in LOCKS { if l.0 != "package.json" && there("$at_/${l.0}") { return true } }
+    false
+}
+
+/// Which command installs the packages of JavaScript that tests in a folder need, if they are not there.
+fn js_setup(root: str, dir: str, man: Map<str, str>) -> Option<Setup> needs { std.sys.Fs } {
+    let text = man.get(in_dir(dir, "package.json")) ?? return .None
+    if !text.contains("ependencies\"") { return .None }
+    let own = has_lock("$root/$dir")
+    let shared = false
+    for d in upward(dir) {
+        if there("$root/${in_dir(d, "node_modules")}") || there("$root/${in_dir(d, ".pnp.cjs")}") { return .None }
+        // It has a list of its own, so what lies further up is for others.
+        if own { break }
+        if has_lock("$root/$d") { shared = true }
+    }
+    for d in upward(dir) { for l in LOCKS {
+        // With a list further up and none of its own it belongs to a workspace.
+        if (l.0 == "package.json" && (d != dir || shared)) || !there("$root/${in_dir(d, l.0)}") { continue }
+        return .Some(Setup { dir: d.clone(), line: [w.clone() for w in std.text.split_whitespace(l.1)] })
+    } }
+    .None
+}
+
+/// The extras and groups in a pyproject.toml that are there for tests.
+pub fn test_extras(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let flag = ""
+    for l in text.lines() {
+        let t = l.trim().clone()
+        if t.starts_with("[") && !t.starts_with("[[") {
+            flag = if t == "[project.optional-dependencies]" { "--extra" } else if t == "[dependency-groups]" { "--group" } else { "" }
+            continue
+        }
+        if flag.is_empty() || l.starts_with(" ") || l.starts_with("\t") { continue }
+        let eq = t.find("=") ?? continue
+        let name = t[0..eq].trim().replace("\"", "")
+        if ["test", "tests", "testing", "dev"].any({ n => n == name }) {
+            out.push(flag.clone())
+            out.push(name)
+        }
+    }
+    out
+}
+
+/// Of those only the groups.
+fn groups_of(all: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..all.len() / 2 { if all[i * 2] == "--group" { out.append_cloned([all[i * 2].clone(), all[i * 2 + 1].clone()]) } }
+    out
+}
+
+/// `requires-python` of a project.
+pub fn wants_python(text: str) -> Option<str> {
+    for l in text.lines() {
+        if !l.trim().starts_with("requires-python") { continue }
+        let p = l.replace("'", "\"").split("\"")
+        if p.len() > 1 { return .Some(p[1].clone()) }
+    }
+    .None
+}
+
+fn goes_well(line: Vec<str>, dir: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.argv_command(line)
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Capture
+    std.sys.in_dir(mut cmd, dir)
+    let done = std.sys.run_bytes(cmd, 1048576) ?? return false
+    done.status == (std.sys.Exit.Code { code: 0 })
+}
+
+fn has_uv(dir: str) -> bool needs { std.sys.Process } { goes_well(["uv", "--version"], dir) }
+
+const PYTEST: [str; 3] = ["python", "-m", "pytest"]
+/// It takes the environment that it finds, if there is one, and lays pytest on top.
+const UV_PYTEST: [str; 5] = ["uv", "run", "--no-project", "--with", "pytest"]
+
+fn followed(a: Vec<str>, b: Vec<str>) -> Vec<str> {
+    let out = a.clone()
+    out.append_cloned(b)
+    out
+}
+
+/// How pytest starts for the tests in a folder. uv brings what is missing, into its own cache and not
+/// into the project.
+pub fn py_line(root: str, dir: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let here = if dir.is_empty() { root.clone() } else { "$root/$dir" }
+    let end: Vec<str> = [w.clone() for w in PYTEST]
+    let quick = followed([w.clone() for w in UV_PYTEST], end)
+    if there("$here/uv.lock") {
+        let line: Vec<str> = ["uv", "run"]
+        if !read_or_nothing("$here/uv.lock").contains("name = \"pytest\"") { line.append_cloned(["--with", "pytest"]) }
+        return followed(line, end)
+    }
+    if there("$here/poetry.lock") { return followed(["poetry", "run"], end) }
+    if tool_above(root, dir, ".venv/bin/python") is .Some(p) {
+        return if goes_well([p.clone(), "-c", "import pytest"], here) || !has_uv(here) { [p.clone(), "-m", "pytest"] } else { quick }
+    }
+    let project = read_or_nothing("$here/pyproject.toml")
+    if std.sys.Env.var("VIRTUAL_ENV").is_none() && has_uv(here) {
+        if with_packages(root, dir, here, project) is .Some(line) { return followed(line, end) }
+    }
+    if goes_well(["python3", "-c", "import pytest"], here) || !has_uv(here) { ["python3", "-m", "pytest"] } else { quick }
+}
+
+/// uv with the packages that a project names, if it names some.
+fn with_packages(root: str, dir: str, here: str, project: str) -> Option<Vec<str>> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let line: Vec<str> = []
+    // Its own code is not installed, so where that lies has to be said.
+    if there("$here/src") { line.append_cloned(["env", "PYTHONPATH=$here/src${if std.sys.Env.var("PYTHONPATH") is .Some(p) { ":$p" } else { "" }}"]) }
+    line.append_cloned(["uv", "run", "--no-project"])
+    let wants = wants_python(project)
+    if wants is .Some(v) { line.append_cloned(["--python", v.clone()]) }
+    let listed = false
+    if project.contains("[project]") {
+        let list = "$root/$LOCAL_DIR/python-${hash_of(std.bytes.of_str("$dir $project"))[0..12]}.txt"
+        if !there(list) {
+            let make: Vec<str> = ["uv", "pip", "compile", "pyproject.toml", "--quiet", "-o", list.clone()]
+            if wants is .Some(v) { if v.starts_with(">=") {
+                let least = v[2..v.len()].clone().split(",")[0].trim().clone()
+                make.append_cloned(["--python-version", least])
+            } }
+            // Tests of an optional part need what that part does. Parts can exclude each other, though.
+            let all = followed(followed(make, ["--all-extras"]), groups_of(test_extras(project)))
+            if !goes_well(all, here) && !goes_well(followed(make, test_extras(project)), here) { return .None }
+        }
+        line.append_cloned(["--with-requirements", list])
+        listed = true
+    }
+    for f in ["requirements.txt", "requirements-dev.txt", "requirements-test.txt", "dev-requirements.txt", "test-requirements.txt"] {
+        if (listed && f == "requirements.txt") || !there("$here/$f") { continue }
+        line.append_cloned(["--with-requirements", f.clone()])
+        listed = true
+    }
+    if !listed { return .None }
+    line.append_cloned(["--with", "pytest"])
+    .Some(line)
+}
+
+/// The version of pnpm that a project asks for, as `pnpm@10.33.0`.
+pub fn pinned_pnpm(dir: str, man: Map<str, str>) -> Option<str> {
+    for d in upward(dir) {
+        let text = man.get_cloned(in_dir(d, "package.json")) ?? continue
+        let at_ = text.find("\"pnpm@") ?? continue
+        let rest = text[at_ + 1..text.len()].clone()
+        return .Some(rest.split("\"")[0].split("+")[0].clone())
+    }
+    .None
+}
+
+/// The same command with the pnpm that the project asks for, where another one is installed. An older
+/// one cannot read the settings of a newer one.
+pub fn right_manager(root: str, dir: str, line: Vec<str>, man: Map<str, str>) -> Vec<str> needs { std.sys.Process } {
+    if line[0] != "pnpm" { return line.clone() }
+    let want = pinned_pnpm(dir, man) ?? return line.clone()
+    let cmd = std.sys.argv_command(["pnpm", "--version"])
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Capture
+    // Not in the project, where it could already refuse.
+    std.sys.in_dir(mut cmd, "$root/$LOCAL_DIR")
+    let have = try { std.text.from_utf8_lossy(std.sys.run_bytes(cmd, 65536)?.stdout).trim().split(".")[0].clone() } catch { _ => "" }
+    if want.starts_with("pnpm@$have.") && !have.is_empty() { return line.clone() }
+    followed(["npx", "--yes", want], line.slice(1, line.len()))
+}
+
+/// What has to run before a batch can, if anything.
+pub fn setup_for(root: str, b: Batch, man: Map<str, str>) -> Option<Setup> needs { std.sys.Fs, std.sys.Process } {
+    if !is_js_tool(b.runner) { return .None }
+    let s = js_setup(root, b.dir, man) ?? return .None
+    .Some(Setup { dir: s.dir.clone(), line: right_manager(root, b.dir, s.line, man) })
+}
+
+pub fn is_js_tool(r: Runner) -> bool {
+    match r {
+        .Vitest | .VitePlus | .Jest | .Mocha | .Tsx | .Playwright | .Bun => true,
+        _ => false,
+    }
+}
+
+/// A package of this repository that others use as its build leaves it, so not as its code is now.
+pub struct Sibling { pub dir: str, pub print: str, pub line: Vec<str> }
+
+/// What a package here leads to that Git does not hold, so that a build has to write.
+fn written(k: JsPackage, tracked: Set<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in k.ways {
+        if w.1.contains(".d.") || w.1.contains("*") || !is_js(w.1) { continue }
+        let to = norm("${k.dir}/${w.1}") ?? continue
+        if !tracked.contains(to) { out.push(to) }
+    }
+    out
+}
+
+fn visit(name: str, all: Map<str, JsPackage>, mut seen: Set<str>, mut out: Vec<str>) {
+    if !seen.insert(name.clone()) { return }
+    let k = all.get_cloned(name) ?? return
+    for d in k.deps { visit(d, all, mut seen, mut out) }
+    out.push(name.clone())
+}
+
+/// The packages here that those in a folder use built, each after the ones that it uses itself.
+pub fn siblings(dir: str, man: Map<str, str>, nodes: Vec<Node>) -> Vec<Sibling> {
+    let own = js_package(in_dir(dir, "package.json"), man.get_cloned(in_dir(dir, "package.json")) ?? return [])
+    let all: Map<str, JsPackage> = Map.new()
+    for m in man.keys_view() { if base_name(m) == "package.json" {
+        let k = js_package(m, man.get_cloned(m) ?? "")
+        if !k.name.is_empty() && k.dir != dir { all.insert(k.name.clone(), k) }
+    } }
+    let seen: Set<str> = Set.new()
+    let order: Vec<str> = []
+    for d in own.deps { visit(d, all, mut seen, mut order) }
+    let out: Vec<Sibling> = []
+    if order.is_empty() { return out }
+    let tracked: Set<str> = Set.new()
+    for n in nodes { let _ = tracked.insert(n.path.clone()) }
+    let before = ""
+    for name in order {
+        let k = all.get_cloned(name) ?? continue
+        let text = man.get_cloned(in_dir(k.dir, "package.json")) ?? continue
+        if !text.contains("\"build\"") || written(k, tracked).is_empty() { continue }
+        let state = before.clone()
+        for n in nodes { if n.path.starts_with("${k.dir}/") && !is_js_test(n.path) { state.push("${n.path} ${n.raw}\n") } }
+        let print = hash_of(std.bytes.of_str(state))
+        before.push(print)
+        out.push(Sibling { dir: k.dir.clone(), print, line: [manager(k.dir, tracked), "run", "build"] })
+    }
+    out
+}
+
+fn is_js_test(path: str) -> bool { path.contains(".test.") || path.contains(".spec.") || path.contains("__tests__/") }
+
+fn manager(dir: str, tracked: Set<str>) -> str {
+    for d in upward(dir) { for l in LOCKS {
+        if l.0 != "package.json" && tracked.contains(in_dir(d, l.0)) { return std.text.split_whitespace(l.1)[0].clone() }
+    } }
+    "npm"
+}
+
+fn stamp_of(root: str, s: Sibling) -> str { "$root/$LOCAL_DIR/built-${hash_of(std.bytes.of_str(s.dir))[0..12]}" }
+
+/// Whether what the last build left is of the code as it is now.
+pub fn is_built(root: str, s: Sibling, man: Map<str, str>, nodes: Vec<Node>) -> bool needs { std.sys.Fs } {
+    if read_or_nothing(stamp_of(root, s)).trim() != s.print { return false }
+    let tracked: Set<str> = Set.new()
+    for n in nodes { let _ = tracked.insert(n.path.clone()) }
+    let k = js_package(in_dir(s.dir, "package.json"), man.get_cloned(in_dir(s.dir, "package.json")) ?? "")
+    written(k, tracked).any({ p => there("$root/$p") })
+}
+
+pub fn now_built(root: str, s: Sibling) needs { std.sys.Fs } { std.sys.write_text(stamp_of(root, s), s.print) ?? () }
