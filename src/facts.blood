@@ -953,8 +953,107 @@ fn without_lists(d: [u8]) -> Vec<u8> {
 pub fn facts_of(path: str, lang: Lang, code: [u8], auto: bool) -> Facts {
     if lang != .Ts || !js_config_name(path) { return facts_in(path, lang, code, auto) }
     let f = facts_in(path, lang, without_lists(code), auto)
+    let says = if base_name(path).starts_with("vite") { vitest_says(code) } else { VitestSays { only: .None, skip: [] } }
+    for g in says.skip { f.refs.push("!skip:$g") }
+    if has(code, "mergeConfig") { f.refs.push("!merged") }
+    if says.only is .Some(only) {
+        f.refs.push("!only")
+        for g in only { f.refs.push("!test:$g") }
+        return f
+    }
     for g in test_patterns(code) { f.refs.push("!test:$g") }
     f
+}
+
+/// Which files settings of Vitest take for tests: those of `only`, if that can be read, without `skip`.
+struct VitestSays { only: Option<Vec<str>>, skip: Vec<str> }
+
+/// The end of the value that begins at `from`: the comma or bracket behind it.
+fn value_end(d: [u8], from: u64) -> u64 {
+    let i = from
+    let depth: u64 = 0
+    while i < d.len() {
+        let c = d[i]
+        if c == '"' || c == '\'' || c == 96 {
+            i += 1
+            while i < d.len() && d[i] != c { i += if d[i] == '\\' { 2 } else { 1 } }
+            i += 1
+            continue
+        }
+        if c == '(' || c == '[' || c == '{' { depth += 1 }
+        if c == ')' || c == ']' || c == '}' {
+            if depth == 0 { return i }
+            depth -= 1
+        }
+        if c == ',' && depth == 0 { return i }
+        i += 1
+    }
+    d.len()
+}
+
+/// The strings of a list in brackets, and whether it has nothing else.
+fn plain_list(d: [u8]) -> (Vec<str>, bool) {
+    let out: Vec<str> = []
+    let t = std.bytes.trim_ascii(d)
+    if t.len() < 2 || t[0] != '[' || t[t.len() - 1] != ']' { return (out, false) }
+    let all = true
+    let i: u64 = 1
+    while i < t.len() - 1 {
+        let e = std.num.min(value_end(t, i), t.len() - 1)
+        let one = text(t[i..e]).trim().clone()
+        i = e + 1
+        if one.is_empty() { continue }
+        let q = one.byte(0)
+        let inner = if one.len() > 1 { one[1..one.len() - 1].clone() } else { "" }
+        let plain = one.len() > 1 && (q == '"' || q == '\'' || q == 96) && one.byte(one.len() - 1) == q && !inner.contains(one[0..1]) && !inner.contains(r"${") && !inner.contains("\\")
+        if plain && !inner.starts_with("!") { out.push(inner) } else { all = false }
+    }
+    (out, all)
+}
+
+/// Whether a value for `root` is the folder of the settings, as Vite takes it without one.
+fn own_root(value: str) -> bool {
+    let v = value.trim()
+    v == "__dirname" || v == "process.cwd()" || ["'.'", "\".\"", "'./'", "\"./\""].any { x => v.contains(x) }
+}
+
+/// What `test: { include, exclude }` says. Where there are several projects, or other folders, or
+/// what is no plain list, nothing is certain.
+fn vitest_says(d: [u8]) -> VitestSays {
+    let none = VitestSays { only: .None, skip: [] }
+    let open: Option<u64> = .None
+    for t in cs_words(d) {
+        if t.word != "test" && t.word != "root" && t.word != "projects" && t.word != "workspace" { continue }
+        let c = skip_space(d, t.to)
+        if at(d, c) != ':' { continue }
+        let v = skip_space(d, c + 1)
+        if t.word == "root" {
+            if !own_root(text(d[v..value_end(d, v)])) { return none }
+            continue
+        }
+        if t.word != "test" || open.is_some() { return none }
+        if at(d, v) != '{' { return none }
+        open = .Some(v)
+    }
+    let i = (open ?? return none) + 1
+    let out = VitestSays { only: .None, skip: [] }
+    while i < d.len() {
+        i = skip_space(d, i)
+        let e = value_end(d, i)
+        let name = word_from(d, i)
+        let c = skip_space(d, i + name.len())
+        // What is spread in later takes the place of what was said before.
+        if d[i..d.len()].starts_with("...") { out = VitestSays { only: .None, skip: [] } }
+        if !name.is_empty() && at(d, c) == ':' {
+            let (list, all) = plain_list(d[c + 1..e])
+            if name == "dir" { return none }
+            if name == "include" && all && !list.is_empty() { out.only = .Some(list.clone()) }
+            if name == "exclude" { out.skip = [x.clone() for x in list if !x.contains("!(")] }
+        }
+        if at(d, e) != ',' { break }
+        i = e + 1
+    }
+    out
 }
 
 /// The patterns for tests in the settings of Jest (`testMatch`), Vitest (`include`) and Mocha

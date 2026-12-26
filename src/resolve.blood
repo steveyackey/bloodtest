@@ -79,6 +79,15 @@ pub struct Plan {
     pub idle: Vec<str>
     /// What stands for the application behind a browser test, by the test's node.
     pub apps: Map<u64, u64>
+    /// Files with names of tests that settings of Vitest leave out.
+    pub skipped: Vec<str> = []
+    /// Projects of C#, by their number, that have Testcontainers or a browser among their packages.
+    pub boxed: Set<u64> = Set.new()
+    pub browsed: Set<u64> = Set.new()
+    /// Files of C# that may load any project.
+    pub loaders: Vec<u64> = []
+    /// Units that can reach one of those, and which: they are not held to what their project refers to.
+    pub loose: Map<u64, u64> = Map.new()
 }
 
 fn Graph.set(mut g: Graph, name: str) -> u64 {
@@ -455,7 +464,29 @@ fn jest_tests(nodes: Vec<Node>, man: Map<str, str>, packages: Vec<JsPackage>, mu
     }
 }
 
-fn js_tests(nodes: Vec<Node>, man: Map<str, str>, packages: Vec<JsPackage>) -> Set<str> {
+/// The settings that Vitest starts with in a package: what its scripts name, or else its own file.
+/// Nothing when its scripts name several.
+fn vitest_settings(nodes: Vec<Node>, k: JsPackage) -> Option<u64> {
+    let r = k.runner ?? return .None
+    if r != .Vitest && r != .VitePlus { return .None }
+    let asked: Vec<str> = []
+    for c in k.calls {
+        if c.runner != r { return .None }
+        let one = if c.uses.is_empty() { "" } else { norm("${k.dir}/${c.uses[0]}") ?? "" }
+        if !asked.contains(one) { asked.push(one) }
+    }
+    if asked.len() > 1 { return .None }
+    if asked.len() == 1 && !asked[0].is_empty() {
+        for i in 0..nodes.len() { if nodes[i].path == asked[0] { return if dir_name(nodes[i].path) == k.dir { .Some(i) } else { .None } } }
+        return .None
+    }
+    for start in ["vitest.config.", "vite.config."] {
+        for i in 0..nodes.len() { if nodes[i].lang == .Ts && dir_name(nodes[i].path) == k.dir && base_name(nodes[i].path).starts_with(start) { return .Some(i) } }
+    }
+    .None
+}
+
+fn js_tests(nodes: Vec<Node>, man: Map<str, str>, packages: Vec<JsPackage>, mut skipped: Vec<str>) -> Set<str> {
     let out: Set<str> = Set.new()
     let patterns: Vec<Vec<str>> = []
     for k in packages {
@@ -475,16 +506,39 @@ fn js_tests(nodes: Vec<Node>, man: Map<str, str>, packages: Vec<JsPackage>) -> S
             for g in plain_globs(r[6..r.len()].clone()) { if norm(in_dir(from, g)) is .Some(p) { patterns[i].push(p) } }
         }
     }
+    // What Vitest's own settings say is all there is, where it is certain.
+    let alone: Vec<bool> = Vec.filled(packages.len(), false)
+    let skip: Vec<Vec<str>> = Vec.filled(packages.len(), [])
+    for i in 0..packages.len() {
+        let c = vitest_settings(nodes, packages[i]) ?? continue
+        let refs = nodes[c].facts.refs.clone()
+        for r in refs { if r.starts_with("!skip:") { for g in plain_globs(r[6..r.len()].clone()) { if norm(g) is .Some(p) { skip[i].push(p) } } } }
+        if !refs.contains("!only") { continue }
+        // Settings put together of several count when the others are here and say nothing of tests.
+        if refs.contains("!merged") && !(refs.any({ r => r.starts_with("./vite.config") }) && !nodes.any({ n => n.lang == .Ts && n.path != nodes[c].path && dir_name(n.path) == packages[i].dir && base_name(n.path).starts_with("vite.config.") && n.facts.refs.any({ r => r.starts_with("!test:") }) })) { continue }
+        let only: Vec<str> = []
+        for r in refs { if r.starts_with("!test:") { for g in plain_globs(r[6..r.len()].clone()) { if norm(g) is .Some(p) { only.push(p) } } } }
+        if only.is_empty() { continue }
+        alone[i] = true
+        patterns[i] = move only
+    }
     for n in nodes {
         if n.lang != .Ts { continue }
         if test_name(n.path, .Ts) {
+            if js_home(packages, n.path) is .Some(i) {
+                let path = below(n.path, packages[i].dir)
+                if (alone[i] && !patterns[i].any({ g => glob_hits(g, path) })) || skip[i].any({ g => glob_hits(g, path) }) {
+                    skipped.push(n.path.clone())
+                    continue
+                }
+            }
             out.insert(n.path.clone())
             continue
         }
         if n.path.ends_with(".d.ts") || js_config_name(n.path) { continue }
         let i = js_home(packages, n.path) ?? continue
         let path = below(n.path, packages[i].dir)
-        if patterns[i].any({ g => glob_hits(g, path) }) { out.insert(n.path.clone()) }
+        if patterns[i].any({ g => glob_hits(g, path) }) && !skip[i].any({ g => glob_hits(g, path) }) { out.insert(n.path.clone()) }
     }
     out
 }
@@ -678,6 +732,7 @@ fn js(nodes: Vec<Node>, man: Map<str, str>, packages: Vec<JsPackage>, mut p: Pla
         }
     }
     let browser = browser_tests(nodes, man, packages, mut p)
+    p.skipped = [s.clone() for s in p.skipped if !browser.contains(s)]
     for i in 0..nodes.len() {
         let path = nodes[i].path.clone()
         if nodes[i].lang == .Ts && base_name(path).contains(".cy.") { p.left += 1 }
@@ -1716,10 +1771,11 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
     for s in [".ios", ".android", ".native", ".web", ".windows", ".macos"] { if nodes.any({ n => n.lang == .Ts && n.path.contains("$s.") }) { g.platforms.push(s.clone()) } }
     let packages: Vec<JsPackage> = []
     for m in man.keys_view() { if base_name(m) == "package.json" { packages.push(js_package(m, man.get(m) ?? "")) } }
-    g.js_tests = js_tests(nodes, man, packages)
+    let skipped: Vec<str> = []
+    g.js_tests = js_tests(nodes, man, packages, mut skipped)
     jest_tests(nodes, man, packages, mut g)
     py_tests(nodes, man, mut g.js_tests)
-    let p = Plan { graph: g, units: [], orphans: [], left: 0, idle: [], wrong: [], apps: Map.new() }
+    let p = Plan { graph: g, units: [], orphans: [], left: 0, idle: [], wrong: [], apps: Map.new(), skipped }
     let rules = parse_rules(man.get(RULES_FILE) ?? "") ?? []
     let inert: Map<str, Vec<u64>> = Map.new()
     for r in rules {
