@@ -449,6 +449,8 @@ fn py_facts(path: str, d: [u8], mut f: Facts) {
             for name in move py_names(list) { f.refs.push(name) }
         }
     }
+    // The fixture of pytest-playwright, which nothing imports.
+    if has(d, "page.goto(") && text(d).lines().any({ l => l.trim().contains("def test") && std.text.split_whitespace(l.replace("(", " ").replace(",", " ").replace(")", " ").replace(":", " ")).contains("page") }) { f.refs.push("!browser") }
     // Modules named in strings: mock.patch("app.db.connect"), settings, plug-ins.
     for i in 0..d.len() {
         let q = d[i]
@@ -546,6 +548,15 @@ fn cs_finders() -> Vec<str> {
     ["Activator", "GetTypes", "GetExportedTypes", "MapControllers", "MapControllerRoute", "MapDefaultControllerRoute", "AddControllers", "AddControllersWithViews", "AddMvc", "AddMvcCore", "MapRazorPages", "AddRazorPages", "MapRazorComponents", "AddCarter", "MapCarter", "AddFastEndpoints", "UseFastEndpoints", "AddMediator", "UseWolverine", "AddConsumers", "FromApplicationDependencies", "DefinedTypes", "ExportedTypes", "EndpointConfiguration", "DistributedApplicationTestingBuilder"]
 }
 
+/// Whether a `.dll` is named that is not one of the system, taken in with `DllImport`.
+fn cs_own_library(d: [u8]) -> bool {
+    places(d, ".dll").any { p =>
+        let s = p
+        while s > 0 && d[s - 1] != '"' && d[s - 1] != '\n' { s -= 1 }
+        !(s > 7 && text(d[s - 8..s]) == "Import(\"")
+    }
+}
+
 /// Where a `using A.B;` or a `namespace A.B` that starts before `from` ends, or `from` when it is
 /// something else: an alias, `using static`, or a resource to dispose of.
 fn cs_namespace_end(d: [u8], from: u64) -> u64 {
@@ -576,6 +587,70 @@ fn cs_property(d: [u8], last: Tok, w: Tok) -> bool {
     s == last.to && (upper(at(std.bytes.of_str(last.word), 0)) || plain.contains(last.word))
 }
 
+/// Where the names of attributes begin, of each in a list, and the last part of one with dots:
+/// `[Category("x"), NUnit.Framework.Test]` has two. Those of the assembly are left out.
+fn cs_attributes(d: [u8]) -> Set<u64> {
+    let out: Set<u64> = Set.new()
+    for p in places(d, "[") {
+        let b = p
+        while b > 0 && (d[b - 1] == ' ' || d[b - 1] == '\t' || d[b - 1] == '\r') { b -= 1 }
+        let before: u8 = if b > 0 { d[b - 1] } else { ';' }
+        // Elsewhere a comma can divide the parts of a list of values.
+        let listed = before == '{' || before == '}' || before == ';' || before == ']' || before == '\n'
+        let i = p + 1
+        let first = true
+        loop {
+            let s = skip_space(d, i)
+            let e = s
+            while e < d.len() && (is_word(d[e]) || d[e] == '.') { e += 1 }
+            let k = skip_space(d, e)
+            if first && at(d, k) == ':' && at(d, k + 1) != ':' {
+                if word_at(d, s, "assembly") || word_at(d, s, "module") { break }
+                i = k + 1
+                first = false
+                continue
+            }
+            if e == s { break }
+            let n = e
+            while n > s && d[n - 1] != '.' { n -= 1 }
+            out.insert(n)
+            if at(d, k) == '<' {
+                k = std.bytes.find_byte(d, k, d.len(), '>') + 1
+                k = skip_space(d, k)
+            }
+            if at(d, k) == '(' { k = skip_space(d, closing(d, k) + 1) }
+            if !listed || at(d, k) != ',' { break }
+            first = false
+            i = k + 1
+        }
+    }
+    out
+}
+
+/// Whether a word is a way to look for types in an assembly, not just a name that says "Assembly".
+fn cs_reflects(d: [u8], w: Tok, last: str) -> bool {
+    if ["class", "struct", "interface", "enum", "record", "namespace"].any({ k => k == last }) { return false }
+    if w.word == "AssemblyLoadContext" { return true }
+    let next = at(d, skip_space(d, w.to))
+    let dotted = w.from > 0 && d[w.from - 1] == '.'
+    if w.word == "Assembly" {
+        if next == '.' && !dotted { return true }
+        if !dotted || w.from < 2 { return false }
+        // `typeof(X).Assembly`, `x.GetType().Assembly`, `type.Assembly`.
+        let low = std.text.ascii_lower_str(last)
+        return d[w.from - 2] == ')' || (last.len() == 1 || low.ends_with("type")) && is_word(d[w.from - 2])
+    }
+    if next != '(' && next != '<' { return false }
+    if w.word == "GetAssemblies" || w.word == "GetReferencedAssemblies" { return true }
+    ["FromAssembl", "InAssembl", "AssemblyContaining", "CallingAssembly", "AssembliesFrom"].any { k => w.word.contains(k) }
+}
+
+/// What a `using` says of a test: a mark, with an `s` when it is for the whole project.
+fn cs_using(name: str, global: bool, mut refs: Vec<str>) {
+    if name.starts_with("Testcontainers") || name.starts_with("DotNet.Testcontainers") { refs.push(if global { "!containers" } else { "Testcontainers" }) }
+    if name.starts_with("Microsoft.Playwright") || name.starts_with("OpenQA.Selenium") { refs.push(if global { "!browsers" } else { "!browser" }) }
+}
+
 fn cs_facts(path: str, d: [u8], mut f: Facts) {
     // A program of top-level statements is the class Program, which no text declares.
     if base_name(path) == "Program.cs" || has(d, "WebApplication.Create") || has(d, "Host.Create") { f.defs.push("Program") }
@@ -585,23 +660,38 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
     // It may start or load what its project does not refer to.
     let loads: Vec<str> = ["LoadFrom(", "LoadFile(", "LoadFromAssemblyPath", "UnsafeLoadFrom", "AssemblyResolve"]
     let starts = has(d, "ProcessStartInfo") || has(d, "Process.Start")
-    if loads.any({ l => has(d, l) }) || (starts && (has(d, "dotnet") || has(d, ".dll") || has(d, ".exe"))) { f.refs.push("!loads") }
+    if loads.any({ l => has(d, l) }) || (starts && (has(d, "dotnet") || has(d, ".exe") || cs_own_library(d))) { f.refs.push("!loads") }
     for p in places(d, ".csproj") {
         let s = p
         while s > 0 && (is_word(d[s - 1]) || d[s - 1] == '.' || d[s - 1] == '-') { s -= 1 }
-        f.refs.push(if s == p || at(d, s - 1) == '}' { "!loads" } else { "!project ${text(d[s..p])}.csproj" })
+        if s < p && at(d, s - 1) != '}' {
+            f.refs.push("!project ${text(d[s..p])}.csproj")
+            continue
+        }
+        // A name that is put together can be of any project. The ending alone, or `*.csproj`, only
+        // looks at names, unless something is started with what it finds.
+        let q = s
+        if q > 0 && d[q - 1] == '"' {
+            q -= 1
+            while q > 0 && (d[q - 1] == ' ' || d[q - 1] == '\n') { q -= 1 }
+        }
+        if starts || (s > 0 && d[s - 1] == '}') || (q > 0 && d[q - 1] == '+') { f.refs.push("!loads") }
     }
     let extends_all = false
     let more = false
     let known: u64 = 0
     let past: u64 = 0
     let bound: u64 = 0
+    let marks = cs_attributes(d)
     for i in 0..words.len() {
         if words[i].from < past { continue }
         let w = words[i].word.clone()
         let before: u8 = if words[i].from > 0 { d[words[i].from - 1] } else { 0 }
         // A namespace is no class, though it may have the name of one.
-        if w == "using" || w == "namespace" { past = cs_namespace_end(d, words[i].to) }
+        if w == "using" || w == "namespace" {
+            past = cs_namespace_end(d, words[i].to)
+            if w == "using" && past > words[i].to { cs_using(text(d[words[i].to..past]).trim(), i > 0 && words[i - 1].word == "global", mut f.refs) }
+        }
         let seeks = cs_seeks(w)
         for k in seeks { f.refs.push("^$k") }
         if !seeks.is_empty() {
@@ -609,7 +699,7 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
             let open = skip_space(d, words[i].to)
             if at(d, open) == '(' { known = std.num.max(known, closing(d, open)) }
         }
-        if finders.contains(w) || (w.contains("Assembl") && seeks.is_empty() && words[i].from >= known) {
+        if finders.contains(w) || (w.contains("Assembl") && seeks.is_empty() && words[i].from >= known && !marks.contains(words[i].from) && cs_reflects(d, words[i], if i > 0 { words[i - 1].word.clone() } else { "" })) {
             f.opaque = true
             if !finds_answers(w) { more = true }
         }
@@ -619,16 +709,17 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
         }
         if w == "extension" && at(d, skip_space(d, words[i].to)) == '(' { extends_all = true }
         if w == "global" && i + 1 < words.len() && words[i + 1].word == "using" { f.ambient = true }
-        if before == '[' {
+        if before == '[' && (w == "assembly" || w == "module") && at(d, skip_space(d, words[i].to)) == ':' {
+            if !f.refs.contains("&") { f.refs.push("&") }
+            bound = std.bytes.find_byte(d, words[i].to, d.len(), ']')
+        }
+        if marks.contains(words[i].from) {
+            let w = if w.ends_with("Attribute") { w[0..w.len() - 9].clone() } else { w.clone() }
             // The generated half of a migration has no base, and a map can be an attribute.
             if w == "Migration" || w == "DbContext" { f.bases.push("Migration") }
             if w == "AutoMap" { f.bases.push("Profile") }
             if w.ends_with("Fact") || w.ends_with("Theory") || w.starts_with("Test") || w == "DataTestMethod" || w == "Property" { f.tests = true }
             if w == "ModuleInitializer" { f.ambient = true }
-            if (w == "assembly" || w == "module") && at(d, skip_space(d, words[i].to)) == ':' {
-                if !f.refs.contains("&") { f.refs.push("&") }
-                bound = std.bytes.find_byte(d, words[i].to, d.len(), ']')
-            }
             if w == "SetUpFixture" || w == "AssemblyInitialize" || w == "AssemblyCleanup" || w == "CollectionDefinition" { f.refs.push("!setup") }
         }
         if upper(at(std.bytes.of_str(w), 0)) && !(i > 0 && cs_property(d, words[i - 1], words[i])) {

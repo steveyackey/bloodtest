@@ -83,7 +83,7 @@ test "c#: namespaces are no classes, and attributes of the assembly stand apart"
 
 test "a configuration does not use what it leaves out" {
     let r = refs("vitest.config.ts", "import a from './a'\nexport default { test: { setupFiles: ['./s.ts'], coverage: { x: [1], exclude: ['src/no.ts'] }, exclude: ['e2e/no.ts'] } }")
-    assert r.contains("./a") && r.contains("./s.ts") && !r.contains("no.ts")
+    assert r.contains("./a") && r.contains("./s.ts") && r.contains("!skip:e2e/no.ts") && !r.replace("!skip:e2e/no.ts", "").contains("no.ts")
 }
 
 test "rust names the files of its crate" {
@@ -130,4 +130,43 @@ test "files as a rule says them" {
     assert as_places([]) == "nothing"
     assert as_places(["a/b.txt", "c.txt"]) == "a/b.txt c.txt"
     assert as_places(["a/1", "a/2", "a/3", "a/4", "a/b/5", "c"]) == "a/** c"
+}
+
+test "c#: attributes in a list, with their namespace and with a target" {
+    for a in ["[Category(\"x\"), Test]", "[NUnit.Framework.Test]", "[Trait(\"a\", \"b, ]\"), Fact]", "[method: Test]", "[Test, Category(\"x\")]", "[TestAttribute]", "[Xunit.FactAttribute]", "[InlineData<int>(1), Theory]"] { assert facts("a.cs", "class A { $a public void B() { } }").tests }
+    for a in ["[Category(\"Test\")]", "[assembly: TestFramework(\"x\")]", "[Obsolete]"] { assert !facts("a.cs", "$a class A { int[] b = [Red, TestBlue]; int c = d[1, TestRed]; }").tests }
+    assert facts("a.cs", "[Category(\"x\"), SetUpFixture] class A { }").refs.contains("!setup")
+    assert facts("a.cs", "class A { [Obsolete, ModuleInitializer] static void B() { } }").ambient
+    assert facts("a.cs", "[DbContext(typeof(X)), Migration(\"1\")] partial class A { }").bases.contains("Migration")
+}
+
+test "c#: a name that says assembly is not yet reflection" {
+    for s in ["class AssemblyLine { }", "class A { AssemblyLine b; }", "[AssemblyInitialize] class A { }", "class A { int AssemblyId; int B() => part.Assembly.Id; }", "var a = new SubAssembly(1);", "class FromAssemblyTests(int a) { }"] { assert !facts("a.cs", s).opaque }
+    for s in ["var a = typeof(X).Assembly;", "var a = x.GetType().Assembly;", "var a = type.Assembly;", "Assembly.GetExecutingAssembly();", "AppDomain.CurrentDomain.GetAssemblies();", "new AssemblyLoadContext(x);", "s.AddServicesFromAssemblyOf<A>();", "s.AddServicesFromAssembly(a);", "Types.InAssembly(a);"] { assert facts("a.cs", s).opaque }
+}
+
+test "c#: what loads other projects, and what only looks at names" {
+    for s in ["p.EndsWith(\".csproj\")", "Directory.GetFiles(d, \"*.csproj\")", "[DllImport(\"kernel32.dll\")] extern int F(); Process.Start(x);", "e is \".csproj\""] { assert !facts("a.cs", s).refs.contains("!loads") }
+    for s in ["Open($\"{n}.csproj\")", "Open(n + \".csproj\")", "Process.Start(\"dotnet\", a)", "Process.Start(Find(\"*.csproj\"))", "Assembly.LoadFrom(a)"] { assert facts("a.cs", s).refs.contains("!loads") }
+    assert facts("a.cs", "Run(\"S.csproj\")").refs.contains("!project S.csproj")
+}
+
+test "containers and browsers that a using brings" {
+    assert facts("a.cs", "using Testcontainers.PostgreSql; class A { }").refs.contains("Testcontainers")
+    assert facts("a.cs", "global using DotNet.Testcontainers.Builders;").refs.contains("!containers")
+    assert facts("a.cs", "using Microsoft.Playwright.NUnit; class A { }").refs.contains("!browser")
+    assert facts("test_a.py", "def test_a(page):\n    page.goto(\"/\")\n").refs.contains("!browser")
+    assert !facts("test_a.py", "def test_a(client):\n    page = client.get(\"/\")\n").refs.contains("!browser")
+}
+
+fn vitest_of(s: str) -> VitestSays { vitest_says(std.bytes.of_str(s)) }
+
+test "vitest: which files its settings mean" {
+    let a = vitest_of("export default { test: { coverage: { include: ['src/**'] }, include: [\"test/**/*.test.ts\", 'b/*.ts'], exclude: [...configDefaults.exclude, 'e2e/**'] } }")
+    assert (a.only ?? []) == ["test/**/*.test.ts", "b/*.ts"] && a.skip == ["e2e/**"]
+    for s in ["export default { test: { include: [...x, 'a.ts'] } }", "export default { test: { include: process.env.A ? ['a.ts'] : ['b.ts'] } }", "export default { root: 'src', test: { include: ['a.ts'] } }", "export default { test: { dir: 'src', include: ['a.ts'] } }", "export default { test: { include: ['a.ts'], ...more } }", "export default { test: { projects: [{ test: { include: ['a.ts'] } }] } }", "export default { optimizeDeps: { include: ['a.ts'] } }"] { assert vitest_of(s).only.is_none() }
+}
+
+test "tla+: what a module defines" {
+    assert facts("A.tla", "Init == x = 0\nF(a, b) == a\nG[x \\in S] == x\nLOCAL H == 1\n  /\\ y = 2\n").defs == ["F", "G", "H", "Init"]
 }

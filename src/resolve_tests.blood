@@ -492,3 +492,28 @@ test "blood: the library that is at home here is used by all" {
     ])
     assert uses(p, "a").contains("std/text.blood")
 }
+
+test "tla+: a model beside the module can define what a configuration needs" {
+    let p = plan_of([
+        Src { path: "X.tla", text: "EXTENDS Naturals\nCONSTANT Limit\nInit == x = 0\nNext == x\n" },
+        Src { path: "MC_X.tla", text: "EXTENDS X\nMCLimit == 3\n" },
+        Src { path: "Other.tla", text: "MCLimit == 3\n" },
+        Src { path: "X_Case.cfg", text: "INIT Init\nNEXT Next\nCONSTANTS Limit <- MCLimit" },
+        Src { path: "X_Plain.cfg", text: "INIT Init\nNEXT Next\nCONSTANT Limit = 3" },
+        Src { path: "Named.cfg", text: "\\* bloodtest: module MC_X\nINIT Init" },
+    ])
+    assert [u.target.clone() for u in p.units if u.runner == .Tlc] == ["Named.cfg|MC_X.tla", "X_Case.cfg|MC_X.tla", "X_Plain.cfg|X.tla"]
+}
+
+fn vitest_units(config: str) -> str {
+    let pack = "{\"scripts\":{\"test\":\"vitest run\"},\"devDependencies\":{\"vitest\":\"3\"}}"
+    let p = plan_of([Src { path: "package.json", text: pack }, Src { path: "vitest.config.ts", text: config.clone() }, Src { path: "test/a.test.ts", text: "a" }, Src { path: "fixtures/b.test.ts", text: "b" }, Src { path: "test/c.check.ts", text: "c" }])
+    std.text.join([u.name.clone() for u in p.units], " ")
+}
+
+test "vitest: include decides alone, and exclude takes off" {
+    assert vitest_units("export default { test: { include: ['test/**/*.test.ts'] } }") == "test/a.test.ts"
+    assert vitest_units("export default { test: { exclude: ['fixtures/**'] } }") == "test/a.test.ts"
+    assert vitest_units("export default { test: { include: ['test/*.check.ts'] } }") == "test/c.check.ts"
+    assert vitest_units("export default { test: { include: wanted } }") == "fixtures/b.test.ts test/a.test.ts"
+}

@@ -1007,9 +1007,14 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
     }
     // A test's process loads its project and those that this refers to, and no others.
     let told = cs_projects(man)
-    let loaders: Set<str> = Set.new()
     let number: Map<str, u64> = Map.new()
     for d in dirs.items_view() { number.insert(d.clone(), number.len() + 1) }
+    for h in projects.keys_view() {
+        let text = std.text.ascii_lower_str(man.get(projects.get(h) ?? "") ?? "")
+        let k = number.get(h) ?? 0
+        if text.contains("include=\"testcontainers") { p.boxed.insert(k) }
+        if text.contains("include=\"microsoft.playwright") || text.contains("include=\"selenium.") { p.browsed.insert(k) }
+    }
     let fence_of: Map<str, u64> = Map.new()
     let named: Map<str, Vec<str>> = Map.new()
     for i in 0..nodes.len() {
@@ -1017,7 +1022,7 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
         let home = nearest(dir_name(nodes[i].path), dirs) ?? continue
         if !shared_file(nodes[i].path, told.shared) { p.graph.home[i] = number.get(home) ?? 0 }
         for r in nodes[i].facts.refs {
-            if r == "!loads" { loaders.insert(home.clone()) }
+            if r == "!loads" { p.loaders.push(i) }
             if !r.starts_with("!project ") { continue }
             for m in projects.keys_view() {
                 if base_name(projects.get(m) ?? "") != r[9..r.len()] { continue }
@@ -1059,7 +1064,7 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
                     let k = number.get(h) ?? 0
                     if seen[k] { continue }
                     seen[k] = true
-                    if loaders.contains(h) || told.unsure.contains(h) { free = true }
+                    if told.unsure.contains(h) { free = true }
                     next.append_cloned(told.refers.get(h) ?? [])
                     next.append_cloned(named.get(h) ?? [])
                 }
@@ -1992,8 +1997,32 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
         let as_text = p.graph.index.get_cloned("text of ${nodes[i].path}")
         if !named.contains(i) && !(if as_text is .Some(t) { named.contains(t) } else { false }) { p.graph.link(shared, i) }
     }
+    loosen(mut p)
     p.units.sort_by { a, b => a.key.cmp(b.key) }
     p
+}
+
+/// A test of C# that can reach code which loads or starts others is not held to the projects that
+/// its own refers to. One that cannot stays so, though its project has such code somewhere.
+fn loosen(mut p: Plan) {
+    if p.loaders.is_empty() { return }
+    let back = p.graph.backwards()
+    for f in 1..p.graph.fences.len() {
+        let by: Map<u64, u64> = Map.new()
+        let next: Vec<(u64, u64)> = [(l, l) for l in p.loaders if p.graph.open_to(f, l)]
+        while next.len() > 0 {
+            let (i, l) = next.pop() ?? break
+            if by.contains(i) || !p.graph.open_to(f, i) { continue }
+            by.insert(i, l)
+            for b in back[i] { next.push((b, l)) }
+        }
+        for u in p.units {
+            if (p.graph.fence.get(u.node) ?? 0) != f { continue }
+            let l = by.get(u.node) ?? continue
+            p.graph.fence.insert(u.node, 0)
+            p.loose.insert(u.node, l)
+        }
+    }
 }
 
 /// Links scripts to the files and folders that stand in them, as seen from the root, from their own
