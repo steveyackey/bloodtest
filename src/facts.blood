@@ -603,6 +603,11 @@ fn cs_attributes(d: [u8]) -> Set<u64> {
             let s = skip_space(d, i)
             let e = s
             while e < d.len() && (is_word(d[e]) || d[e] == '.') { e += 1 }
+            // `global::A.B`, or of another alias.
+            if e > s && at(d, e) == ':' && at(d, e + 1) == ':' {
+                e += 2
+                while e < d.len() && (is_word(d[e]) || d[e] == '.') { e += 1 }
+            }
             let k = skip_space(d, e)
             if first && at(d, k) == ':' && at(d, k + 1) != ':' {
                 if word_at(d, s, "assembly") || word_at(d, s, "module") { break }
@@ -612,7 +617,7 @@ fn cs_attributes(d: [u8]) -> Set<u64> {
             }
             if e == s { break }
             let n = e
-            while n > s && d[n - 1] != '.' { n -= 1 }
+            while n > s && d[n - 1] != '.' && d[n - 1] != ':' { n -= 1 }
             out.insert(n)
             if at(d, k) == '<' {
                 k = std.bytes.find_byte(d, k, d.len(), '>') + 1
@@ -646,7 +651,8 @@ fn cs_reflects(d: [u8], w: Tok, last: str) -> bool {
 }
 
 /// What a `using` says of a test: a mark, with an `s` when it is for the whole project.
-fn cs_using(name: str, global: bool, mut refs: Vec<str>) {
+fn cs_using(said: str, global: bool, mut refs: Vec<str>) {
+    let name = said.replace("global::", "")
     if name.starts_with("Testcontainers") || name.starts_with("DotNet.Testcontainers") { refs.push(if global { "!containers" } else { "Testcontainers" }) }
     if name.starts_with("Microsoft.Playwright") || name.starts_with("OpenQA.Selenium") { refs.push(if global { "!browsers" } else { "!browser" }) }
 }
