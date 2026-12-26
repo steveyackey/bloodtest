@@ -676,7 +676,7 @@ fn run(move w: World, ask: Ask) -> u8 needs { Kernel, std.sys.Env, std.sys.Fs, s
     if chosen.len() == 0 { return 0 }
     let units = w.plan.units.clone()
     let root = w.root.clone()
-    let how = How { root: root.clone(), man: w.man.clone(), seconds: ask.seconds, fresh: ask.fresh, ci: ask.ci, jobs: 0, straight: std.sys.Stdio.is_tty(1), stores: stores_limit(), floor: disk_floor() }
+    let how = How { root: root.clone(), man: w.man.clone(), seconds: ask.seconds, fresh: ask.fresh, ci: ask.ci, jobs: 0, straight: std.sys.Stdio.is_tty(1), kept: stores_dir(root), stores: stores_limit(), floor: disk_floor() }
     std.sys.Fs.remove_tree("$root/$LOCAL_DIR/said") ?? ()
     // What the tests are about to see.
     let hashes = hashes_of(w.nodes, w.plan)
@@ -768,7 +768,8 @@ fn run(move w: World, ask: Ask) -> u8 needs { Kernel, std.sys.Env, std.sys.Fs, s
     }
     if blood.len() > 0 {
         say("")
-        trim_stores(root, how.stores)
+        sweep_stores(root)
+        trim_stores(how.kept, how.stores)
         // The longest first, as it is what the others can run beside. One that is new may be long.
         blood.sort_by { a, b => (times.lookup(units[b.units[0]].key) ?? 3600000).cmp(times.lookup(units[a.units[0]].key) ?? 3600000) }
         let width = blood_width(blood.len(), cores, free_memory(), ask.jobs)
@@ -1015,7 +1016,7 @@ fn reads(place: Place, ask: Ask) -> u8 needs { Kernel, std.os.Libc, std.sys.Env,
         let units = w.plan.units.clone()
         let own = own_dir(root)?
         if !tells_reads(own) { fail Failed { why: "this file system does not say when files are read (it may be mounted with noatime)" } }
-        let how = How { root: root.clone(), man: w.man.clone(), seconds: if ask.seconds > 0 { ask.seconds } else { BLOOD_SECONDS }, fresh: false, ci: false, jobs: 0, straight: false, stores: stores_limit(), floor: disk_floor(), watched: true }
+        let how = How { root: root.clone(), man: w.man.clone(), seconds: if ask.seconds > 0 { ask.seconds } else { BLOOD_SECONDS }, fresh: false, ci: false, jobs: 0, straight: false, kept: stores_dir(root), stores: stores_limit(), floor: disk_floor(), watched: true }
         let mark = "$own/read-mark"
         let rules: Map<str, Set<str>> = Map.new()
         let bad: u64 = 0

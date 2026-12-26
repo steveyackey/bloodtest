@@ -29,7 +29,8 @@ fn Verdict.join(mut v: Verdict, more: Verdict) {
 /// `watched`: somebody looks at what the tests read.
 /// `stores`: how much Blood's stores may take, and `floor`: how much has to stay free on the disk, in
 /// units of 1024 bytes.
-pub struct How { pub root: str, pub man: Map<str, str>, pub seconds: u64, pub fresh: bool, pub ci: bool, pub jobs: u64, pub straight: bool, pub stores: u64, pub floor: u64, pub watched: bool = false }
+/// `kept`: the folder for the stores of Blood; `stores`: how much they may take.
+pub struct How { pub root: str, pub man: Map<str, str>, pub seconds: u64, pub fresh: bool, pub ci: bool, pub jobs: u64, pub straight: bool, pub kept: str, pub stores: u64, pub floor: u64, pub watched: bool = false }
 
 fn read_or_nothing(path: str) -> str needs { std.sys.Fs } { std.text.from_utf8_lossy(std.sys.Fs.read(path) ?? []) }
 
@@ -698,7 +699,7 @@ const CHECKED_MOST: u64 = 20
 /// test fail as well as a bad one pass, so tests that fail with it are run once more from nothing. If
 /// they pass there, the store is no good, and all of the package runs without it.
 pub fn run_blood(how: How, u: Unit, i: u64) -> Verdict needs { Kernel, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
-    let store = store_of(how.root, u)
+    let store = store_of(how.kept, u)
     let from = std.sys.Clock.now()
     let warm = open_store(store, how.fresh)?
     let v = blood_once(how, u, i, store, u.target.split("|"))?
@@ -714,7 +715,7 @@ pub fn run_blood(how: How, u: Unit, i: u64) -> Verdict needs { Kernel, std.sys.C
         }
     }
     v.warm = warm
-    if how.ci || no_room(how.root, how.stores, how.floor) { std.sys.Fs.remove_tree(store) ?? () }
+    if how.ci || no_room(how.kept, how.stores, how.floor) { std.sys.Fs.remove_tree(store) ?? () }
     v.ms.insert(i, (std.sys.Clock.now() - from) / 1000000)
     v
 }

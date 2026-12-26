@@ -16,6 +16,7 @@ hasnt() { if grep -qE -- "$2" "$work/out"; then no "$1"; else ok "$1"; fi; }
 run() { "$bt" "$@" >"$work/out" 2>&1; }
 loops() { ps -A -ww -o command= | grep -v grep | grep -cE '/\.k2-cohort\.|\.blood-tmp-|--internal-arm64-test-worker'; }
 
+export XDG_CACHE_HOME="$work/cache"
 # Stores are kept here however full the disk is.
 export BLOODTEST_STORES_GB=4
 
@@ -41,7 +42,7 @@ git add -A && git commit -qm start
 
 run; has "three packages pass, each by itself" '3 passed, 0 failed'
 hasnt "a pass from nothing is for all" 'counts in this checkout only'
-if [ "$(ls .bloodtest/blood | wc -l | tr -d ' ')" = 3 ]; then ok "each has a store"; else no "each has a store"; fi
+if [ "$(ls -d "$work"/cache/bloodtest/stores/*/*/ | wc -l | tr -d ' ')" = 3 ]; then ok "each has a store"; else no "each has a store"; fi
 run; has "then nothing runs" '0 to run, 3 unchanged'
 git worktree add -q ../other && (cd ../other && "$bt" >"$work/out" 2>&1); has "nor in another worktree" '0 to run, 3 unchanged'
 

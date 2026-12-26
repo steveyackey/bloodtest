@@ -18,9 +18,34 @@ const STORES_KB: u64 = 4194304
 /// With less than this left on the disk, no store is kept, unless BLOODTEST_STORES_GB is set.
 const DISK_KB: u64 = 10485760
 
-fn stores_dir(root: str) -> str { "$root/.bloodtest/blood" }
+/// Where all checkouts have their stores. From 0.0.23 on Blood refuses one that lies in the checkout.
+fn stores_home() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? std.sys.Env.var("TMPDIR") ?? "/tmp"
+    "${std.sys.Env.var("XDG_CACHE_HOME") ?? "$home/.cache"}/bloodtest/stores"
+}
 
-pub fn store_of(root: str, u: Unit) -> str { "${stores_dir(root)}/${hash_of(std.bytes.of_str(u.key))[0..12]}" }
+/// The folder for the stores of one checkout.
+fn stores_dir(root: str) -> str needs { std.sys.Env } { "${stores_home()}/${hash_of(std.bytes.of_str(root))[0..16]}" }
+
+/// Notes whose the stores of this checkout are, and drops those of checkouts that are gone.
+fn sweep_stores(root: str) needs { std.sys.Env, std.sys.Fs } {
+    let home = stores_home()
+    let own = stores_dir(root)
+    std.sys.Fs.make_dir_all(own) ?? ()
+    std.sys.Fs.write_atomic("$own.of", root) ?? ()
+    // Where they were before.
+    std.sys.Fs.remove_tree("$root/.bloodtest/blood") ?? ()
+    let all = std.sys.Fs.list(home) ?? return
+    for e in all {
+        if !e.name.ends_with(".of") { continue }
+        let whose = read_or_nothing("$home/${e.name}")
+        if whose.is_empty() || (std.sys.Fs.exists(whose) ?? true) { continue }
+        std.sys.Fs.remove_tree("$home/${e.name[0..e.name.len() - 3]}") ?? ()
+        std.sys.Fs.remove("$home/${e.name}") ?? ()
+    }
+}
+
+pub fn store_of(dir: str, u: Unit) -> str { "$dir/${hash_of(std.bytes.of_str(u.key))[0..12]}" }
 
 /// Makes a store ready and says whether it holds something of earlier runs. One whose run did not
 /// come to its end is not used again.
@@ -88,10 +113,10 @@ fn sizes(line: Vec<str>, column: u64) -> Vec<(u64, str)> needs { std.sys.Process
 }
 
 /// The size of each store by the name of its folder.
-fn store_sizes(root: str) -> Vec<(u64, str)> needs { std.sys.Fs, std.sys.Process } {
-    let all = std.sys.Fs.list(stores_dir(root)) ?? return []
+fn store_sizes(dir: str) -> Vec<(u64, str)> needs { std.sys.Fs, std.sys.Process } {
+    let all = std.sys.Fs.list(dir) ?? return []
     let line: Vec<str> = ["du", "-sk"]
-    for e in all { line.push("${stores_dir(root)}/${e.name}") }
+    for e in all { line.push("$dir/${e.name}") }
     if line.len() == 2 { return [] }
     [(s.0, base_name(s.1)) for s in sizes(line, 0)]
 }
@@ -108,21 +133,21 @@ fn disk_floor() -> u64 needs { std.sys.Env } {
 }
 
 /// Whether a store that was just used has to go, for the sake of the disk.
-fn no_room(root: str, most: u64, floor: u64) -> bool needs { std.sys.Fs, std.sys.Process } {
-    let free = sizes(["df", "-Pk", stores_dir(root)], 3)
+fn no_room(dir: str, most: u64, floor: u64) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let free = sizes(["df", "-Pk", dir.clone()], 3)
     if !free.is_empty() && free[free.len() - 1].0 < floor { return true }
     let sum: u64 = 0
-    for s in store_sizes(root) { sum += s.0 }
+    for s in store_sizes(dir) { sum += s.0 }
     sum > most
 }
 
 /// Makes room before a run: drops the stores that were used the longest ago until the rest takes no
 /// more than half of the limit.
-fn trim_stores(root: str, most: u64) needs { std.sys.Fs, std.sys.Process } {
+fn trim_stores(dir: str, most: u64) needs { std.sys.Fs, std.sys.Process } {
     let sum: u64 = 0
     let sized: Vec<(i64, u64, str)> = []
-    for s in store_sizes(root) {
-        let path = "${stores_dir(root)}/${s.1}"
+    for s in store_sizes(dir) {
+        let path = "$dir/${s.1}"
         let used = try { std.sys.Fs.stat("$path/whole")?.modified.ns } catch { std.sys.IoError { .. } => 0 }
         sized.push((used, s.0, path))
         sum += s.0
