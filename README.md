@@ -205,14 +205,20 @@ What belongs to which part depends on the commit alone, so together they run eve
 
 This runs all tests, and ends with how many would have been picked and with each failure that would have been missed; on GitHub that is a warning at the run. Without surprises for a while, take `--audit` away on branches and keep running everything on main.
 
-What was tried so far, on old commits of one large repository: the code of a commit was put back while its tests stayed, all of Vitest and pytest ran before and after, and each file of tests with another outcome had to be picked.
+What was tried so far: in real repositories, one operator, number, string or constant at a time was changed at random, about one in five of them in data files. All tests ran, and each file of tests (or crate, or package) that now failed had to be among those picked beforehand.
 
-| Commits | Files of tests run | Picked | Outcome changed, also when run alone | Of these not picked |
-|---|---|---|---|---|
-| 30 | 2604 | 2465 | 37 | 0 |
-| 29 with few picks | 3771 | 416 | 6 | 0 |
+| | Changes | That broke tests | Failures | Picked, of all | Failures not picked |
+|---|---|---|---|---|---|
+| TypeScript, Vue (4 repositories) | 200 | 32 | 119 | 31 % | 0 |
+| Go (3) | 103 | 23 | 68 | 39 % | 0 |
+| Python (1, small) | 100 | 18 | 26 | 57 % | 0 |
+| C# (2) | 85 | 31 | 164 | 60 % | 0 |
+| Rust (2) | 169 | 34 | 47 | 63 % | 0 |
+| Blood (1) | 71 | 49 | 71 | 65 % | 0 |
 
-The first row says little, as nearly everything was picked, and the second rests on 6 changes. In it, 15 more outcomes had changed in files that were not picked; run alone, none of them did, so they were put down to the load of six runs at once. Blood, Rust, Go and .NET were not part of this.
+This does not show that nothing can be missed: most changes broke nothing, and Rust was tried only with crates that build on a Mac. How much is picked depends on the code: where everything goes through one file that exports all, everything is picked. For Rust and C# fewer run than are picked, as programs and classes that come out the same are passed over.
+
+Before that, old commits of one large repository were put back under their later tests, in Vitest and pytest: of 59 commits, 43 files of tests changed their outcome, and all of them had been picked.
 
 ## What it does not see
 

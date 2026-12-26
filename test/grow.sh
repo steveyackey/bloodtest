@@ -15,6 +15,8 @@ for t in dotnet npx node go cargo python3 blood lake lean tlc tlapm jest vitest;
 export PATH="$work/tools:$PATH"
 cd "$work/app"
 git init -q -b main .
+# As if the packages were installed.
+mkdir node_modules
 put() { mkdir -p "$(dirname "$1")"; cat >"$1"; }
 
 wrong=0 looks=0

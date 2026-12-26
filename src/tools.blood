@@ -58,11 +58,22 @@ fn version_at(root: str, path: str, ask: Vec<str>, mut known: Map<str, Vec<str>>
     said
 }
 
+/// The version, and what the program is made of: who works on Blood itself builds many of one version.
+fn whole_tool(path: str, version: str, mut known: Map<str, Vec<str>>) -> str needs { std.sys.Env, std.sys.Fs } {
+    let mark = tool_stamp(path)
+    let key = "$path as a whole"
+    if known.get_view(key) is .Some(k) { if !mark.is_empty() && k[0] == mark { return "$version ${k[1]}" } }
+    let hash = hash_of(std.sys.Fs.read(path) ?? return version.clone())
+    known.insert(key, [mark, hash.clone()])
+    "$version $hash"
+}
+
 /// Lets every test depend on the version of its tool and on the kind of machine: what passed with
 /// another Blood or another `rustc` says nothing.
-fn add_tools(root: str, mut p: Plan, mut known: Map<str, Vec<str>>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+fn add_tools(root: str, man: Map<str, str>, mut p: Plan, mut known: Map<str, Vec<str>>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let system = if std.os.target() is .MacOs { "macos" } else { "linux" }
     let met: Map<str, u64> = Map.new()
+    let makes_blood = man.keys_view().any({ m => base_name(m) == "package.blood" && (man.get_cloned(m) ?? "").contains("trust: .Compiler") })
     for i in 0..p.units.len() {
         let u = p.units[i].clone()
         let (name, ask) = tool_for(u.runner)
@@ -71,6 +82,7 @@ fn add_tools(root: str, mut p: Plan, mut known: Map<str, Vec<str>>) needs { std.
         let path = own ?? in_path(name) ?? ""
         if !met.contains(path) || path.is_empty() {
             let version = if path.is_empty() { "none" } else { version_at(root, path, ask, mut known) }
+            if makes_blood && u.runner == .Blood && !path.is_empty() { version = whole_tool(path, version, mut known) }
             let node = p.graph.set(if own.is_some() { "version of $name in ${path[root.len() + 1..path.len()]}" } else { "version of $name" })
             p.graph.hash[node] = hash_of(std.bytes.of_str("$system\n$version"))
             met.insert(path.clone(), node)

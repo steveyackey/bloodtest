@@ -1394,7 +1394,8 @@ fn packs(nodes: Vec<Node>, man: Map<str, str>, lang: Lang, manifest: str, runner
         let for_tests: Vec<u64> = []
         for o in all {
             let quoted = "\"${o.name}\""
-            let needs = fn_needs(k.uses, o.name, quoted, lang, given)
+            // Where Blood's own library is at home, all use it, and none says so.
+            let needs = fn_needs(k.uses, o.name, quoted, lang, given) || (lang == .Blood && o.text.contains("trust: .Std"))
             let tested = fn_needs(k.tests_use, o.name, quoted, lang, given)
             if o.dir != k.dir && (needs || tested) {
                 let to = p.graph.set("${lang.tag()} package ${o.name}")

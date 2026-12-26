@@ -196,7 +196,7 @@ fn plan_here(root: str, nodes: Vec<Node>, man: Map<str, str>, mut tools: Map<str
         let hash = follow_built(root, i, path, deps, mut plan.graph)
         plan.graph.hash[i] = move hash
     }
-    add_tools(root, mut plan, mut tools)
+    add_tools(root, man, mut plan, mut tools)
     plan
 }
 

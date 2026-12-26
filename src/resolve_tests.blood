@@ -481,3 +481,14 @@ test "Jest's settings, as Nest has them" {
     assert call_with(man, "", .Jest, "./test/jest-e2e.json").flags == ["--config", "./test/jest-e2e.json"]
     assert call_with(man, "", .Jest, "").flags.is_empty()
 }
+
+test "blood: the library that is at home here is used by all" {
+    let p = plan_of([
+        Src { path: "workspace.blood", text: "Workspace { members: [\"std\", \"a\"] }" },
+        Src { path: "std/package.blood", text: "Package {\n    name: \"std\"\n    trust: .Std\n}" },
+        Src { path: "std/text.blood", text: "namespace std;" },
+        Src { path: "a/package.blood", text: "Package { name: \"a\" }" },
+        Src { path: "a/a_tests.blood", text: "namespace a;\ntest \"a\" { assert true }" },
+    ])
+    assert uses(p, "a").contains("std/text.blood")
+}

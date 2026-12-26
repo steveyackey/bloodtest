@@ -456,22 +456,32 @@ fn reach_facts(lang: Lang, d: [u8], lists: Vec<str>, mut f: Facts) {
     for o in out { if f.reads || f.tests || o.starts_with(">") { f.refs.push("!at $o") } }
 }
 
-/// Whether what stands at `i` comes from a temporary folder, by the names it is made of.
+/// Whether what stands at `from` comes from a temporary folder, by the names it is made of: each is
+/// followed to where the same function last gave it a value.
 fn temporary(d: [u8], from: u64, deep: u64) -> bool {
     let e = from
     while e < d.len() && d[e] != '\n' && (deep > 0 || d[e] != ')' && d[e] != ',' && d[e] != '(') { e += 1 }
     let line = text(d[from..e])
     if line.contains("TempDir") || line.contains("..") { return line.contains("TempDir") }
     if deep > 4 { return false }
+    let top = from
+    while top > 0 && !(d[top - 1] == '\n' && is_word(d[top])) { top -= 1 }
     for t in cs_words(d[from..e]) {
-        for p in places(d[0..from], t.word) {
+        let all = places(d[top..from], t.word)
+        let n = all.len()
+        while n > 0 {
+            n -= 1
+            let p = top + all[n]
             if !word_at(d, p, t.word) { continue }
             let b = p
-            while b > 0 && d[b - 1] != '\n' { b -= 1 }
+            while b > top && d[b - 1] != '\n' { b -= 1 }
+            // Named by it, alone or with others, and not what it is made from.
+            let head = text(d[b..p])
+            if !head.contains("let ") || head.contains("=") { continue }
             let l = std.bytes.find_byte(d, p, d.len(), '\n')
             let s = std.bytes.find(d, p, l, " = ") + 3
-            if !text(d[b..p]).contains("let ") || s >= l { continue }
-            if text(d[s..l]).contains("TempDir") || temporary(d, s, deep + 1) { return true }
+            if s < l && temporary(d, s, deep + 1) { return true }
+            break
         }
     }
     false
