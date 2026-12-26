@@ -683,3 +683,29 @@ test "c#: a class of the app does not get what stands in for its interface among
     assert !uses(p, "T/ShopTests.cs").contains("T/Fake.cs") && uses(p, "T/ShopTests.cs").contains("S/Clock.cs")
     assert uses(p, "T/FakeTests.cs").contains("T/Fake.cs")
 }
+
+test "c#: a test reaches the app by a factory of a library that does not see it" {
+    let p = plan_of([
+        Src { path: "S/S.csproj", text: "<Project />" },
+        Src { path: "S/Marker.cs", text: "public class Marker { }" },
+        Src { path: "S/Program.cs", text: "var app = WebApplication.CreateBuilder(args).Build();" },
+        Src { path: "K/K.csproj", text: "<Project />" },
+        Src { path: "K/Host.cs", text: "public class Host<T> : WebApplicationFactory<T> { }" },
+        Src { path: "K/Signed.cs", text: "public class Signed<T> : Host<T> { }" },
+        Src { path: "T/T.csproj", text: "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../S/S.csproj\" /><ProjectReference Include=\"../K/K.csproj\" /></Project>" },
+        Src { path: "T/ATests.cs", text: "public class ATests { [Test] public void A() { new Host<Marker>(); } }" },
+        Src { path: "T/BTests.cs", text: "public class BTests { [Test] public void A() { new Signed<Marker>(); } }" },
+        Src { path: "T/CTests.cs", text: "public class CTests { [Test] public void A() { new Marker(); } }" },
+    ])
+    assert uses(p, "T/ATests.cs").contains("S/Program.cs") && uses(p, "T/BTests.cs").contains("S/Program.cs") && !uses(p, "T/CTests.cs").contains("S/Program.cs")
+}
+
+test "c#: a Startup among the tests is for all of them" {
+    let p = plan_of([
+        Src { path: "T/T.csproj", text: "<Project><PackageReference Include=\"xunit\" /></Project>" },
+        Src { path: "T/Startup.cs", text: "public class Startup { void ConfigureServices(IServiceCollection s) { s.AddSingleton<Fake>(); } }" },
+        Src { path: "T/Fake.cs", text: "public class Fake { }" },
+        Src { path: "T/ATests.cs", text: "public class ATests { [Fact] public void A() { } }" },
+    ])
+    assert uses(p, "T/ATests.cs").contains("T/Fake.cs")
+}

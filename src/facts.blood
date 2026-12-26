@@ -771,6 +771,16 @@ fn cs_method_of(d: [u8], from: u64) -> str {
 /// back, as in `delegate Task<Run> Find<T>(T a);`.
 fn cs_delegate(d: [u8], words: Vec<Tok>, from: u64) -> str {
     let k = from + 1
+    // `delegate (int a) { .. }` has no name, but `delegate (int, int) Pair(int a);` gives back two.
+    let open = skip_space(d, words[from].to)
+    if at(d, open) == '(' {
+        let end = closing(d, open)
+        while k < words.len() && words[k].from < end { k += 1 }
+        let next = skip_space(d, end + 1)
+        if k >= words.len() || words[k].from != next { return "" }
+        let e = skip_space(d, words[k].to)
+        return if at(d, e) == '(' || at(d, e) == '<' { words[k].word.clone() } else { "" }
+    }
     while k < words.len() {
         if d[words[k - 1].to..words[k].from].any({ c => c == '{' || c == ';' }) { return "" }
         let e = skip_space(d, words[k].to)
@@ -797,16 +807,16 @@ fn cs_using(said: str, global: bool, mut refs: Vec<str>) {
     if name.starts_with("Microsoft.Playwright") || name.starts_with("OpenQA.Selenium") { refs.push(if global { "!browsers" } else { "!browser" }) }
 }
 
-/// Whether the type that is declared at a word is one that only its own file can name: `private` in
-/// another type, or `file`. The parts of a `partial` type share theirs.
-fn cs_private(d: [u8], words: Vec<Tok>, at: u64) -> bool {
+/// `private` or `file` if the type that is declared at a word is one that only its own file can name, or
+/// nothing. The parts of a `partial` type share their private ones.
+fn cs_private(d: [u8], words: Vec<Tok>, at: u64) -> str {
     let with: Vec<str> = ["sealed", "static", "abstract", "readonly", "ref", "unsafe", "new", "record", "public", "internal", "protected", "private", "file"]
-    let own = false
+    let own = ""
     let i = at
     while i > 0 && with.contains(words[i - 1].word) && std.bytes.trim_ascii(d[words[i - 1].to..words[i].from]).is_empty() {
         i -= 1
-        if words[i].word == "protected" || words[i].word == "public" || words[i].word == "internal" { return false }
-        if words[i].word == "private" || words[i].word == "file" { own = true }
+        if words[i].word == "protected" || words[i].word == "public" || words[i].word == "internal" { return "" }
+        if words[i].word == "private" || words[i].word == "file" { own = words[i].word.clone() }
     }
     own
 }
@@ -850,6 +860,7 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
     let past: u64 = 0
     let bound: u64 = 0
     let marks = cs_attributes(d)
+    let filed: Vec<str> = []
     let parted = words.any({ t => t.word == "partial" })
     for i in 0..words.len() {
         if words[i].from < past { continue }
@@ -883,7 +894,13 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
             more = true
         }
         // It starts the app that the type is part of, which need not be named Program.
-        if w == "WebApplicationFactory" { f.refs.push("Program") }
+        if w == "WebApplicationFactory" || w == "AppFixture" || w == "AlbaHost" {
+            f.refs.push("Program")
+            f.refs.push("!app")
+            // Which app is for whoever uses this to say.
+            let s = skip_space(d, words[i].to)
+            if at(d, s) == '<' && i + 1 < words.len() && cs_type_parameter(words[i + 1].word) { f.refs.push("!app of any") }
+        }
         if w == "extension" && at(d, skip_space(d, words[i].to)) == '(' { extends_all = true }
         if w == "global" && i + 1 < words.len() && words[i + 1].word == "using" { f.ambient = true }
         if before == '[' && (w == "assembly" || w == "module") && at(d, skip_space(d, words[i].to)) == ':' {
@@ -897,7 +914,10 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
             if w == "AutoMap" { f.bases.push("Profile") }
             if w.ends_with("Fact") || w.ends_with("Theory") || w.starts_with("Test") || w == "DataTestMethod" || w == "Property" { f.tests = true }
             if w == "ModuleInitializer" { f.ambient = true }
-            if w == "SetUpFixture" || w == "AssemblyInitialize" || w == "AssemblyCleanup" || w == "CollectionDefinition" { f.refs.push("!setup") }
+            // `[Before(Assembly)]` and `[BeforeEvery(..)]` are of TUnit, the last two of Reqnroll.
+            let s = skip_space(d, words[i].to)
+            let wide = (w == "Before" && (word_at(d, skip_space(d, s + 1), "Assembly") || word_at(d, skip_space(d, s + 1), "TestSession"))) || w == "BeforeEvery" || w == "BeforeTestRun" || w == "ScenarioDependencies"
+            if wide || w == "SetUpFixture" || w == "AssemblyInitialize" || w == "AssemblyCleanup" || w == "CollectionDefinition" { f.refs.push("!setup") }
         }
         if upper(at(std.bytes.of_str(w), 0)) && !(i > 0 && cs_property(d, words[i - 1], words[i])) {
             f.refs.push(w.clone())
@@ -911,19 +931,30 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
             if words[j].word != "where" && std.bytes.trim_ascii(gap).len() <= 6 && !has(gap, ",") && !has(gap, "{") && !has(gap, ")") && !has(gap, ">") && cs_declares(d, words[j].to) {
                 let name = words[j].word.clone()
                 if !upper(at(std.bytes.of_str(name), 0)) { f.ambient = true }
-                if parted || !cs_private(d, words, i) { f.defs.push(name) }
+                let hidden = if parted { "" } else { cs_private(d, words, i) }
+                if hidden.is_empty() { f.defs.push(name.clone()) }
+                // It can hold tests, which are run by its name.
+                if hidden == "file" { filed.push(name) }
                 cs_bases(d, words[j].to, mut f.bases)
             }
         }
         if w == "delegate" {
-            if at(d, skip_space(d, words[i].to)) != '(' {
-                let name = cs_delegate(d, words, i)
-                if !name.is_empty() { f.defs.push(name) }
-            }
+            let name = cs_delegate(d, words, i)
+            if !name.is_empty() { f.defs.push(name) }
         }
         // An extension method is called by its own name, not its class's.
         if w == "this" && cs_extends(d, words[i].to) {
             let name = cs_method_of(d, words[i].from)
+            // The language calls these without their name, so they go with the type that they extend.
+            let unsaid: Vec<str> = ["Deconstruct", "GetEnumerator", "GetAsyncEnumerator", "GetAwaiter", "Add", "Select", "SelectMany", "Where"]
+            if unsaid.contains(name) {
+                let j = i + 1
+                let modes: Vec<str> = ["in", "ref", "readonly", "scoped", "out"]
+                while j < words.len() && modes.contains(words[j].word) { j += 1 }
+                // The last part of `A.B.Order`.
+                while j + 1 < words.len() && words[j + 1].from == words[j].to + 1 && at(d, words[j].to) == '.' { j += 1 }
+                if j < words.len() && !cs_type_parameter(words[j].word) { f.defs.push(words[j].word.clone()) }
+            }
             if !name.is_empty() { f.defs.push(name) }
         }
     }
@@ -932,6 +963,7 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
     if f.opaque && !wide && !here { for o in owners { f.refs.push("!of $o") } }
     if extends_all { for t in words { if at(d, t.to) == '(' || at(d, t.to) == '{' || at(d, t.to) == ' ' { f.defs.push(t.word.clone()) } } }
     f.defs = [x.clone() for x in f.defs if upper(at(std.bytes.of_str(x), 0))]
+    if f.tests { for x in filed { f.defs.push("~$x") } }
 }
 
 fn word_from(d: [u8], from: u64) -> str {

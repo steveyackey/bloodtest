@@ -973,6 +973,34 @@ fn test_bases(nodes: Vec<Node>, declared: Map<str, Vec<u64>>, home: Vec<u64>, v:
     out
 }
 
+/// Links who uses a class of its own to start an app to the start of that app, if the class leaves open
+/// which app that is or is where none can be seen: `class Host<T> : WebApplicationFactory<T>` in a
+/// library for tests.
+fn Plan.cs_apps(mut p: Plan, nodes: Vec<Node>, declared: Map<str, Vec<u64>>, v: CsView, mut whole: Map<str, bool>) {
+    let apps = declared.get("Program") ?? []
+    let next: Vec<u64> = []
+    let seen: Set<u64> = Set.new()
+    for i in 0..nodes.len() {
+        if nodes[i].lang != .Cs || !nodes[i].facts.refs.contains("!app") { continue }
+        if nodes[i].facts.refs.contains("!app of any") || !apps.any({ j => v.can(p.graph.home, i, j) }) {
+            seen.insert(i)
+            next.push(i)
+        }
+    }
+    while next.len() > 0 {
+        let from = next.pop() ?? break
+        let names = nodes[from].facts.defs.clone()
+        for i in 0..nodes.len() {
+            if nodes[i].lang != .Cs || seen.contains(i) || !v.can(p.graph.home, i, from) || !names.any({ n => nodes[i].facts.refs.contains(n) }) { continue }
+            p.cs_link(v, apps.clone(), i, "Program", false, 3, mut whole)
+            if names.any({ n => nodes[i].facts.bases.contains(n) }) || !apps.any({ j => v.can(p.graph.home, i, j) }) {
+                seen.insert(i)
+                next.push(i)
+            }
+        }
+    }
+}
+
 fn cs(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
     let declared: Map<str, Vec<u64>> = Map.new()
     let ambient: Vec<u64> = []
@@ -1062,7 +1090,7 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
             let own: Vec<u64> = []
             for j in held.view_of() { if !tested.contains(h) || p.graph.home[j] == 0 || tested.contains(p.graph.home[j]) { own.push(j) } }
             if own.is_empty() { continue }
-            p.cs_link(view, own, i, if own.len() == held.len() { "below $b" } else { "below $b for tests" }, true, 2, mut whole)
+            p.cs_link(view, own, i, if own.len() == held.len() { "below $b" } else { "below $b|tests" }, true, 2, mut whole)
         } } }
         // What it finds by reflection in its own project and those that this refers to.
         let h = p.graph.home[i]
@@ -1087,6 +1115,7 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
             if set == known { for j in 0..nodes.len() { if nodes[j].lang == .Cs && !test_name(nodes[j].path, .Cs) && view.can(p.graph.home, k, j) { p.graph.link(set, j) } } }
         }
     }
+    p.cs_apps(nodes, declared, view, mut whole)
     for i in 0..nodes.len() { if view.lost[i] { p.lost.insert(i) } }
     // What a call finds by reflection: every class of a kind, also by way of another class.
     let of_base: Map<str, Vec<u64>> = Map.new()
@@ -1139,7 +1168,8 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
     // Set-up for all tests of a project.
     let setups: Vec<(u64, str)> = []
     for i in 0..nodes.len() {
-        if nodes[i].lang != .Cs || !nodes[i].facts.refs.contains("!setup") { continue }
+        // Xunit.DependencyInjection finds a class by the name of Startup.
+        if nodes[i].lang != .Cs || !(nodes[i].facts.refs.contains("!setup") || nodes[i].facts.defs.contains("Startup") && tested.contains(p.graph.home[i])) { continue }
         if p.graph.home[i] == 0 { ambient.push(i) } else if nearest(dir_name(nodes[i].path), dirs) is .Some(home) { setups.push((i, home.clone())) }
     }
     for i in 0..nodes.len() {
@@ -1156,7 +1186,7 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
             p.orphans.push(path)
             continue
         }
-        let u = p.unit(.Dotnet, project, std.text.join(nodes[i].facts.defs, "|"), path, .Cs)
+        let u = p.unit(.Dotnet, project, std.text.join([d.replace("~", "") for d in nodes[i].facts.defs], "|"), path, .Cs)
         p.graph.link(u, i)
         if told.known {
             if !fence_of.contains(home) {

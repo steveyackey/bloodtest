@@ -137,4 +137,54 @@ only B.Tests/WordsTests.cs Not.Empty Not.Null WordsTests
 only samples/Greeting.cs 100 101 ""
 breaks docs/api/a.md one two DocsTests
 
+# Tests that start an app, and code that is reached by a name that is easy to misread.
+new host
+put .gitignore <<<$'bin/\nobj/\n'
+props='<TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings>'
+put Web/Web.csproj <<<"<Project Sdk=\"Microsoft.NET.Sdk.Web\"><PropertyGroup>$props</PropertyGroup></Project>"
+put Kit/Kit.csproj <<<"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup>$props</PropertyGroup><ItemGroup><PackageReference Include=\"Microsoft.AspNetCore.Mvc.Testing\" Version=\"10.0.0\" /></ItemGroup></Project>"
+put N.Tests/N.Tests.csproj <<<"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup>$props</PropertyGroup><ItemGroup><PackageReference Include=\"Microsoft.NET.Test.Sdk\" Version=\"17.14.0\" /><PackageReference Include=\"NUnit\" Version=\"4.3.2\" /><PackageReference Include=\"NUnit3TestAdapter\" Version=\"5.0.0\" /><PackageReference Include=\"Microsoft.AspNetCore.Mvc.Testing\" Version=\"10.0.0\" /><ProjectReference Include=\"../Web/Web.csproj\" /><ProjectReference Include=\"../Kit/Kit.csproj\" /></ItemGroup></Project>"
+put X.Tests/X.Tests.csproj <<<"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup>$props</PropertyGroup><ItemGroup><PackageReference Include=\"Microsoft.NET.Test.Sdk\" Version=\"17.14.0\" /><PackageReference Include=\"xunit\" Version=\"2.9.3\" /><PackageReference Include=\"xunit.runner.visualstudio\" Version=\"3.1.0\" /><PackageReference Include=\"Xunit.DependencyInjection\" Version=\"9.9.1\" /><ProjectReference Include=\"../Web/Web.csproj\" /></ItemGroup></Project>"
+put Web/Marker.cs <<<'namespace Web; public class Marker { }'
+put Web/Routes.cs <<<'namespace Web; public static class Routes { public static WebApplication MapHello(this WebApplication app) { app.MapGet("/", () => "hello"); return app; } }'
+put Web/Program.cs <<<'using Web; var app = WebApplication.CreateBuilder(args).Build(); app.MapHello(); app.Run();'
+put Web/IClock.cs <<<'namespace Web; public interface IClock { int Now { get; } }'
+put Web/Shop.cs <<<'namespace Web; public class Shop(IClock c) { public int Open => c.Now; }'
+put Web/Order.cs <<<'namespace Web; public class Order { public int N => 1; }'
+put Web/OrderText.cs <<<'namespace Web; public static class OrderText { public static Task<Marker?> Later(this Order o) => null!; public static int Twice([System.Diagnostics.CodeAnalysis.NotNull] this Order o) => 2 * o.N; }'
+put Web/OrderParts.cs <<<'namespace Web; public static class OrderParts { public static void Deconstruct(this Order o, out int a, out int b) { a = 5; b = 6; } }'
+put Web/Pick.cs <<<'namespace Web; public delegate List<int> Pick(int n = 1); public delegate (int, int) Pair(int n = 7);'
+put Kit/Host.cs <<<'namespace Kit; public class Host<T> : Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<T> where T : class { }'
+put N.Tests/AppTests.cs <<<$'using NUnit.Framework; using Microsoft.AspNetCore.Mvc.Testing;\npublic class AppTests { [Test] public async Task T() { using var f = new WebApplicationFactory<Web.Marker>(); Assert.That(await f.CreateClient().GetStringAsync("/"), Is.EqualTo("hello")); } }'
+put N.Tests/KitTests.cs <<<$'using NUnit.Framework;\npublic class KitTests { [Test] public async Task T() { using var f = new Kit.Host<Web.Marker>(); Assert.That(await f.CreateClient().GetStringAsync("/"), Is.EqualTo("hello")); } }'
+put N.Tests/TwiceTests.cs <<<$'using NUnit.Framework; using Web;\npublic class TwiceTests { [Test] public void T() => Assert.That(new Order().Twice(), Is.EqualTo(2)); }'
+put N.Tests/PartsTests.cs <<<$'using NUnit.Framework; using Web;\npublic class PartsTests { [Test] public void T() { var (a, b) = new Order(); Assert.That(a + b, Is.EqualTo(11)); } }'
+put N.Tests/PickTests.cs <<<$'using NUnit.Framework; using Web;\npublic class PickTests { [Test] public void T() { Pick p = n => [n]; Assert.That(p(), Has.Member(1)); } }'
+put N.Tests/PairTests.cs <<<$'using NUnit.Framework; using Web;\npublic class PairTests { [Test] public void T() { Pair p = n => (n, n); Assert.That(p().Item1, Is.EqualTo(7)); } }'
+put N.Tests/ListTests.cs <<<$'using NUnit.Framework;\npublic class ListTests { [Test] public async Task T() { await Task.Yield(); Assert.That(new List<int>(), Is.Empty); } }'
+put N.Tests/KindTests.cs <<<$'using NUnit.Framework;\npublic class KindTests { private enum Kind { One = 1 } [Test] public void T() => Assert.That((int)Kind.One, Is.EqualTo(1)); }'
+put N.Tests/DateTests.cs <<<$'using NUnit.Framework;\npublic class DateTests { [Test] public void T() => Assert.That(DateTime.UtcNow.Kind, Is.EqualTo(DateTimeKind.Utc)); }'
+put N.Tests/OnlyTests.cs <<<$'using NUnit.Framework;\npublic class OnlyData { public int N => 1; }\nfile class OnlyTests { [Test] public void T() => Assert.That(new OnlyData().N, Is.EqualTo(1)); }'
+put N.Tests/StandIn.cs <<<'public class StandIn : Web.IClock { public int Now => 2; }'
+put N.Tests/ShopTests.cs <<<$'using NUnit.Framework; using Web;\npublic class ShopTests { class Two : IClock { public int Now => 2; } [Test] public void T() => Assert.That(new Shop(new Two()).Open, Is.EqualTo(2)); }'
+put X.Tests/Fake.cs <<<'public class Fake : Web.IClock { public int Now => 3; }'
+put X.Tests/Startup.cs <<<$'using Microsoft.Extensions.DependencyInjection;\npublic class Startup { public void ConfigureServices(IServiceCollection s) { s.AddSingleton<Web.IClock, Fake>(); s.AddTransient<Web.Shop>(); } }'
+put X.Tests/GivenTests.cs <<<$'using Xunit;\npublic class GivenTests(Web.Shop s) { [Fact] public void T() => Assert.Equal(3, s.Open); }'
+"$bin" graph >/dev/null
+git add -A
+git -c user.name=a -c user.email=a@a commit -qm x
+expect "all pass" "$(failed)" 0
+breaks Web/Program.cs 'app.MapHello();' '' "AppTests KitTests"
+breaks Web/Routes.cs '"hello"' '"bye"' "AppTests KitTests"
+breaks Web/OrderText.cs '2 \*' '3 *' TwiceTests
+breaks Web/OrderParts.cs 'a = 5' 'a = 6' PartsTests
+breaks Web/Pick.cs 'n = 1' 'n = 2' PickTests
+breaks Web/Pick.cs 'n = 7' 'n = 8' PairTests
+breaks N.Tests/OnlyTests.cs 'N => 1' 'N => 2' OnlyTests
+breaks X.Tests/Fake.cs '3' '4' GivenTests
+expect "all pass again" "$(failed)" 0
+only Web/Pick.cs 'n = 1' 'n = 3' "PairTests PickTests"
+only N.Tests/KindTests.cs 'One = 1' 'One = 1, Two = 2' KindTests
+only N.Tests/StandIn.cs '2' '4' ""
+
 [ $fails = 0 ] && echo "all as expected" || { echo "$fails wrong"; exit 1; }

@@ -229,3 +229,13 @@ test "c#: a type that is private to a file is not declared for others" {
     assert facts("a.cs", "class A { private sealed class Kind : IStore { } }").bases == ["IStore"]
     for s in ["private protected class Kind { }", "public class Kind { }", "class Kind { }", "private int n; enum Kind { One }"] { assert facts("a.cs", "class A { $s }").defs == ["A", "Kind"] }
 }
+
+test "c#: what is called or run without its name being said" {
+    assert facts("a.cs", "static class A { public static void Deconstruct(this Shop.Order o, out int n) { n = 1; } }").defs == ["A", "Deconstruct", "Order"]
+    assert facts("a.cs", "static class A { public static void Add<T>(this T o, int n) { } }").defs == ["A", "Add"]
+    assert facts("a.cs", "class A { delegate (int, Run) Find(int a); }").defs == ["A", "Find"]
+    // A class of tests is run by its name, also if no other file can say it.
+    assert facts("a.cs", "file class ATests { [Test] public void A() { } }").defs == ["~ATests"]
+    for s in ["[Before(Assembly)]", "[Before(TestSession)]", "[BeforeEvery(Test)]", "[BeforeTestRun]"] { assert facts("a.cs", "class A { $s public static void B() { } }").refs.contains("!setup") }
+    assert !facts("a.cs", "class A { [Before(Test)] public void B() { } }").refs.contains("!setup")
+}

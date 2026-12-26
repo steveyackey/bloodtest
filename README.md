@@ -237,7 +237,7 @@ Before that, old commits of one large repository were put back under their later
 ## What it does not see
 
 - Databases, the network, and versions of tools other than those named above. Use `run --all` after changing those.
-- C# is matched by name, without Roslyn: equal names in different namespaces of the same projects count as one, which runs too much. Dependency injection that is only wired up in a file no test reaches is missed, unless an interface or base class connects the two.
+- C# is matched by name, without Roslyn: equal names in different namespaces of the same projects count as one, which runs too much. Dependency injection that is only wired up in a file no test reaches is missed, unless an interface or base class connects the two. A class among the tests that stands in for one of the app counts for the tests and set-ups that name it.
 - Tests with unusual names are found through `python_files` of pytest and through `testMatch` and `testRegex` of Jest, in JSON or in `testMatch` of `jest.config.*`. A `testRegex` in a JavaScript file, or one with lookaheads or `{n}`, is not read.
 - Tests of Cypress and Detox are not run; their number is said.
 - TUnit runs a whole project. tlapm is written but has not been tried.
