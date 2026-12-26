@@ -134,6 +134,10 @@ let
           if [ "$word" = -c ]; then
             exec @out@/libexec/clang -resource-dir @out@/lib/clang/${lib.versions.major clang.version} -idirafter ${lib.getDev libc}/include -Wno-unused-command-line-argument "$@"
           fi
+          # With musl, which Blood names itself: glibc's start files must not come first.
+          if [ "$word" = -static ]; then
+            exec @out@/libexec/clang "$@" -B@out@/gcc -L@out@/gcc --ld-path=${stdenv.cc.bintools}/bin/ld
+          fi
         done
         exec @out@/libexec/clang -B@out@/gcc -B${libc}/lib -L@out@/gcc -L${lib.getLib gcc}/lib -L${libc}/lib \
           --ld-path=${stdenv.cc.bintools}/bin/ld \

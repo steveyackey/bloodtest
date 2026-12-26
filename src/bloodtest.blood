@@ -20,6 +20,8 @@ const HELP: str = "bloodtest: runs only the tests that a change can reach
   bloodtest times              write bloodtest.times, by which --shard divides
   bloodtest graph [FILE...]    say what depends on what
   bloodtest reads [PATH...]    run tests one by one, and hold what they read against the graph
+  bloodtest update [--check]   put the newest release in the place of this one, or only look
+  bloodtest --version
   bloodtest graph --check      fail if bloodtest.graph is not up to date
 
 bloodtest.graph belongs in Git. .bloodtest/ is this checkout's own and ignores itself.
@@ -1124,6 +1126,14 @@ fn act() -> u8 needs { Kernel, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Pro
         std.sys.Stdio.write_out(HELP)?
         return 0
     }
+    if args.len() == 1 && args[0] == "--version" {
+        say("bloodtest $VERSION")
+        return 0
+    }
+    if args.len() > 0 && args[0] == "update" {
+        if args.len() > 2 || (args.len() == 2 && args[1] != "--check") { fail Failed { why: "update takes only --check" } }
+        return update(args.len() == 2)?
+    }
     let verb = "run"
     if args.len() > 0 && is_one(args[0], VERBS) {
         verb = args[0].clone()
@@ -1212,7 +1222,7 @@ const ENTERED: str = "BLOODTEST_SHELL"
 /// this happens inside of it.
 fn enter_shell() needs { Kernel, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.sys.Stdio } {
     if std.sys.Env.var("IN_NIX_SHELL").is_some() || std.sys.Env.var(ENTERED).is_some() || in_path("nix").is_none() { return }
-    if std.os.args().any({ a => a == "--help" || a == "-h" || a == "help" }) { return }
+    if std.os.args().any({ a => ["--help", "-h", "help", "--version", "update"].any({ n => n == a }) }) { return }
     // Whatever is wrong here is said later, where it matters.
     let place = (try find_place()).ok() ?? return
     if !(std.sys.Fs.exists("${place.root}/flake.nix") ?? false) { return }
@@ -1221,8 +1231,7 @@ fn enter_shell() needs { Kernel, std.sys.Env, std.sys.Fs, std.sys.Process, std.s
     if none.is_empty() { return }
     // Not among what is printed for programs.
     std.sys.Stdio.eprintln("${std.text.join(none, ", ")} not found here, so this runs in nix develop")
-    let name = std.text.from_utf8_lossy((std.os.argv0_bytes() ?? return).view_of())
-    let me = if name.contains("/") { name } else { in_path(name) ?? return }
+    let me = own_name() ?? return
     let line: Vec<str> = ["env", "$ENTERED=1", "nix", "--extra-experimental-features", "nix-command flakes", "develop", place.root.clone(), "--command", me]
     line.append_cloned(std.os.args())
     become(line)

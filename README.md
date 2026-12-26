@@ -3,7 +3,7 @@
 Runs only the tests that a change can reach, in Blood, Rust, Go, C#, Python and TypeScript, and the proofs in Lean and TLA+. For one repository of one language or a monorepo of all. Written in Blood.
 
 ```sh
-nix profile install github:steveyackey/bloodtest
+curl -fsSL https://raw.githubusercontent.com/steveyackey/bloodtest/main/install.sh | sh
 cd any/repository
 
 bloodtest                    # run what has not passed as it now is
@@ -22,7 +22,10 @@ bloodtest --e2e --pick       # of those, only the ones whose requests lead to a 
 bloodtest --only unit        # or integration, e2e, proof; several with commas
 bloodtest graph [FILE]       # what depends on what
 bloodtest graph --check      # is the graph in Git up to date?
+bloodtest update             # put the newest release in its place; --check only looks
 ```
+
+[install.sh](install.sh) puts one program into `~/.local/bin` (or `BLOODTEST_DIR`), for macOS on Apple chips and Linux on x86-64 and arm64, after comparing it with the checksum of the release. `BLOODTEST_VERSION=0.2.0` takes that one. With Nix: `nix profile install github:steveyackey/bloodtest`.
 
 There is nothing to set up. It finds the tests by the names and settings that their own tools go by, and starts each tool as the project means it:
 
@@ -34,6 +37,8 @@ There is nothing to set up. It finds the tests by the names and settings that th
 What a test needs beyond that has to be there: a test that starts containers fails without Docker.
 
 In another repository's flake, add this one as an input and put `inputs.bloodtest.packages.${system}.default` into the dev shell. To work on bloodtest itself: `nix develop`, then `blood build bloodtest.main --release -o build/bloodtest`.
+
+Commit messages follow [Conventional Commits](https://www.conventionalcommits.org), as the [changelog](CHANGELOG.md) and the next version come from them; `nix develop` sets up a hook that checks this, and so does CI. For a release: `scripts/release`, then push the commit it makes.
 
 Start it in any folder of the repository. Paths are relative to where you stand; without one it is about the whole repository, and `bloodtest .` is about the folder you are in.
 

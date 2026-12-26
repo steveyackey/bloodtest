@@ -65,3 +65,20 @@ jobs:
       - run: nix develop -c bash test/dotnet.sh "$BLOODTEST"
       - run: nix develop -c bash test/vue_dotnet.sh "$BLOODTEST"
       - run: nix develop -c bash test/picks.sh "$BLOODTEST"
+
+  commits:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          # A squashed pull request takes its title.
+          if [ -n "$TITLE" ]; then scripts/check-commits -m "$TITLE"; fi
+          if git cat-file -e "$BASE^{commit}" 2> /dev/null; then scripts/check-commits "$BASE..$HEAD"; fi

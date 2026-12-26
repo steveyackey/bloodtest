@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Are messages as conventionalcommits.org has them? The changelog and the next version come from them.
+# usage: scripts/check-commits RANGE    (such as origin/main..HEAD)
+#        scripts/check-commits -m TEXT  (a message, or the title of a pull request)
+set -euo pipefail
+types='feat|fix|perf|refactor|docs|test|build|ci|chore|style|revert'
+wrong=0
+check() {
+    # Git writes these itself.
+    case $1 in "Merge "* | "fixup! "* | "squash! "* | 'Revert "'*) return ;; esac
+    if ! [[ $1 =~ ^($types)(\([a-z0-9._/-]+\))?!?:\ [^\ ].*$ ]]; then
+        echo "not a conventional commit: $1" >&2
+        wrong=1
+    fi
+}
+if [ "$1" = -m ]; then check "$(head -n 1 <<< "$2")"; else
+    subjects=$(git log --format=%s "$1")
+    while IFS= read -r line; do if [ -n "$line" ]; then check "$line"; fi; done <<< "$subjects"
+fi
+if [ $wrong = 1 ]; then
+    echo "It should be like 'fix(python): find tests below src', with one of: ${types//|/, }. With '!' before the ':' for a change that breaks something." >&2
+fi
+exit $wrong

@@ -24,7 +24,11 @@
         let
           all = build pkgs;
         in
-        all // { default = all.bloodtest; }
+        all
+        // {
+          default = all.bloodtest;
+          archive = all.bloodtest.archive;
+        }
       );
 
       # `nix flake check`: what needs no network. test/ has the rest.
@@ -69,6 +73,8 @@
           nativeBuildInputs = [
             (build pkgs).blood
             pkgs.git
+            # Writes the changelog.
+            pkgs.git-cliff
             # What the end-to-end check runs: one test tool for each language.
             pkgs.nodejs
             (pkgs.python3.withPackages (p: [ p.pytest ]))
@@ -83,6 +89,8 @@
           DOTNET_NOLOGO = "1";
           shellHook = ''
             export TMPDIR=/tmp
+            # The check of commit messages; for this repository only.
+            if [ "$(git rev-parse --show-toplevel 2> /dev/null)" = "$PWD" ] && [ -d .githooks ]; then git config core.hooksPath .githooks; fi
             blood cache prune --max-gb 1 > /dev/null 2>&1 || true
           '';
         };

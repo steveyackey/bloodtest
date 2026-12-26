@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Prepares a release: the next version from the commits since the last one, the changelog, and a commit
+# of both. Once that is on main, .github/workflows/release.yml builds the programs and publishes them.
+# usage: scripts/release [VERSION]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [ -n "$(git status --porcelain)" ]; then echo "there are changes that are not committed" >&2; exit 1; fi
+git fetch -q --tags origin main
+if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then echo "this is not what main is on GitHub" >&2; exit 1; fi
+next=${1:-$(git cliff --bumped-version 2> /dev/null)}
+next=${next#v}
+if git rev-parse -q --verify "refs/tags/v$next" > /dev/null; then echo "nothing to release since v$next" >&2; exit 1; fi
+if ! [[ $next =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "not a version: $next" >&2; exit 1; fi
+sed -i.old "s/^const VERSION: str = .*/const VERSION: str = \"$next\"/" src/update.blood && rm src/update.blood.old
+git cliff --unreleased --tag "v$next" --prepend CHANGELOG.md
+git add src/update.blood CHANGELOG.md
+git commit -q -m "chore(release): v$next"
+git show --stat --format='%s' HEAD
+echo "Look at CHANGELOG.md, then: git push origin HEAD:main"
