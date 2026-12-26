@@ -717,6 +717,14 @@ fn cs_using(said: str, global: bool, mut refs: Vec<str>) {
     if name.starts_with("Microsoft.Playwright") || name.starts_with("OpenQA.Selenium") { refs.push(if global { "!browsers" } else { "!browser" }) }
 }
 
+/// Whether what stands behind a name can go on a declaration. In a text such as "the class fitted, so"
+/// it does not.
+fn cs_declares(d: [u8], to: u64) -> bool {
+    let i = skip_space(d, to)
+    let c = at(d, i)
+    c == '{' || c == ':' || c == '(' || c == '<' || c == ';' || word_at(d, i, "where")
+}
+
 fn cs_facts(path: str, d: [u8], mut f: Facts) {
     // A program of top-level statements is the class Program, which no text declares.
     if base_name(path) == "Program.cs" || has(d, "WebApplication.Create") || has(d, "Host.Create") { f.defs.push("Program") }
@@ -800,7 +808,7 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
             if kinds.contains(words[j].word) && j + 1 < words.len() { j += 1 }
             let gap = d[words[i].to..words[j].from]
             // `where T : class` and `record` as a name have something else behind them.
-            if words[j].word != "where" && std.bytes.trim_ascii(gap).len() <= 6 && !has(gap, ",") && !has(gap, "{") && !has(gap, ")") && !has(gap, ">") {
+            if words[j].word != "where" && std.bytes.trim_ascii(gap).len() <= 6 && !has(gap, ",") && !has(gap, "{") && !has(gap, ")") && !has(gap, ">") && cs_declares(d, words[j].to) {
                 let name = words[j].word.clone()
                 if !upper(at(std.bytes.of_str(name), 0)) { f.ambient = true }
                 f.defs.push(name)
