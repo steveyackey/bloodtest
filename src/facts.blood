@@ -1229,6 +1229,13 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
             if at(d, s) == '<' && i + 1 < words.len() && cs_type_parameter(words[i + 1].word) { f.refs.push("!app of any") }
         }
         if w == "extension" && at(d, skip_space(d, words[i].to)) == '(' { extends_all = true }
+        // What the language calls without its name, on a type that has a word of the language for it.
+        if w == "await" { f.refs.push("OfWordGetAwaiter") }
+        if w == "foreach" {
+            f.refs.push("OfWordGetEnumerator")
+            f.refs.push("OfWordGetAsyncEnumerator")
+        }
+        if w == "var" && at(d, skip_space(d, words[i].to)) == '(' { f.refs.push("OfWordDeconstruct") }
         if w == "global" && i + 1 < words.len() && words[i + 1].word == "using" { f.ambient = true }
         if before == '[' && (w == "assembly" || w == "module") && at(d, skip_space(d, words[i].to)) == ':' {
             if !f.refs.contains("&") { f.refs.push("&") }
@@ -1241,6 +1248,8 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
             if w == "AutoMap" { f.bases.push("Profile") }
             if w.ends_with("Fact") || w.ends_with("Theory") || w.starts_with("Test") || w == "DataTestMethod" || w == "Property" { f.tests = true }
             if w == "ModuleInitializer" { f.ambient = true }
+            // `[Audit]` is short for the class AuditAttribute.
+            if upper(at(std.bytes.of_str(w), 0)) { f.refs.push("${w}Attribute") }
             // `[Before(Assembly)]` and `[BeforeEvery(..)]` are of TUnit, the last two of Reqnroll.
             let s = skip_space(d, words[i].to)
             let wide = (w == "Before" && (word_at(d, skip_space(d, s + 1), "Assembly") || word_at(d, skip_space(d, s + 1), "TestSession"))) || w == "BeforeEvery" || w == "BeforeTestRun" || w == "ScenarioDependencies"
@@ -1293,7 +1302,7 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
                 while j < words.len() && modes.contains(words[j].word) { j += 1 }
                 // The last part of `A.B.Order`.
                 while j + 1 < words.len() && words[j + 1].from == words[j].to + 1 && at(d, words[j].to) == '.' { j += 1 }
-                if j < words.len() && !cs_type_parameter(words[j].word) { f.defs.push(words[j].word.clone()) }
+                if j < words.len() && !cs_type_parameter(words[j].word) { f.defs.push(if upper(at(std.bytes.of_str(words[j].word), 0)) { words[j].word.clone() } else { "OfWord$name" }) }
             }
             if !name.is_empty() { f.defs.push(name) }
         }

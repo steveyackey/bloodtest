@@ -856,6 +856,50 @@ fn includes(text: str, tag: str) -> Vec<str> {
     out
 }
 
+/// The value of an attribute in the text of a tag, or nothing.
+fn attribute(tag: str, name: str) -> str {
+    let bits = tag.replace("'", "\"").split(" $name=\"")
+    if bits.len() < 2 { "" } else { bits[1].split("\"")[0].clone() }
+}
+
+/// Links code to what only a project file names: `<Using Include="A.B" Alias="C" />`, one with `Static`,
+/// and a project that takes part in the build of another as an analyzer or a generator of code.
+fn Plan.cs_built_with(mut p: Plan, nodes: Vec<Node>, man: Map<str, str>, declared: Map<str, Vec<u64>>, number: Map<str, u64>, v: CsView) {
+    for m in man.keys_view() {
+        if !ends_with_any(m, [".csproj", ".props", ".targets"]) { continue }
+        let text = std.text.join(std.text.split_whitespace(man.get(m) ?? ""), " ")
+        let dir = dir_name(m)
+        let parts = text.split("<Using ")
+        for k in 1..parts.len() {
+            let tag = " ${parts[k].split(">")[0]}"
+            let alias = attribute(tag, "Alias")
+            if alias.is_empty() && attribute(tag, "Static").is_empty() { continue }
+            let name = last_word(attribute(tag, "Include"))
+            let held = declared.get(name) ?? continue
+            let set = p.graph.set("$m uses $name")
+            for j in held { p.graph.link(set, j) }
+            for i in 0..nodes.len() { if nodes[i].lang == .Cs && under(nodes[i].path, dir) && (alias.is_empty() || nodes[i].facts.refs.contains(alias)) { p.graph.link(i, set) } }
+        }
+        let parts = text.split("<ProjectReference ")
+        for k in 1..parts.len() {
+            // It can be said in a tag of its own.
+            let all = parts[k].split("</ProjectReference>")[0].clone()
+            let tag = " ${parts[k].split(">")[0]}"
+            if attribute(tag, "OutputItemType") != "Analyzer" && (tag.ends_with("/") || !all.contains("<OutputItemType>Analyzer<")) { continue }
+            let to = norm("$dir/${attribute(tag, "Include").replace("\\", "/").replace(r"$(MSBuildThisFileDirectory)", "")}") ?? continue
+            let from = number.get(dir_name(to)) ?? continue
+            let set = p.graph.set("c# what builds with $to")
+            for j in 0..nodes.len() { if nodes[j].lang == .Cs && p.graph.home[j] == from { p.graph.link(set, j) } }
+            for i in 0..nodes.len() { if nodes[i].lang == .Cs && p.graph.home[i] != from && !v.lost[i] && under(nodes[i].path, dir) { p.graph.link(i, set) } }
+        }
+    }
+}
+
+fn last_word(name: str) -> str {
+    let parts = name.split("<")[0].split(".")
+    parts[parts.len() - 1].clone()
+}
+
 /// `known`: the project files say all there is to say. `shared`: files that a project takes in from
 /// outside of its folder, as paths that may have a `*`.
 /// `unsure`: projects of which only the build knows what they take in.
@@ -1446,6 +1490,7 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, given: Set<u64>, mut p: Plan) {
     p.cs_found(nodes, view)
     p.cs_paged(nodes, man, declared, dirs, number, view)
     p.cs_settings(nodes, man, dirs, number, view)
+    p.cs_built_with(nodes, man, declared, number, view)
     if view.on { p.sees = view.sees.clone() }
     // Classes that are `static` wherever their name is declared.
     let still: Set<str> = Set.new()

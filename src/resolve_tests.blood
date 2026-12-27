@@ -1194,3 +1194,48 @@ test "c#: a project is for tests by its tools and not by letters of a file's nam
     for t in ["<packagereference include=\"tunit\" />", "<packagereference include='xunit.assert' />", "<project sdk=\"mstest.sdk/3.8\">", "<istestproject>true</istestproject>"] { assert says_test_tool(t) }
     assert !says_test_tool("<content include=\"sql/get_active_opportunity.sql\" />")
 }
+
+/// Whether the test of T counts when `path` of `more` changes.
+fn seen_by_test(path: str, refers: str, body: str, more: Vec<Src>) -> bool {
+    let files: Vec<Src> = [
+        Src { path: "T/T.csproj", text: "<Project><ItemGroup><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../L/L.csproj\" />$refers</ItemGroup></Project>" },
+        Src { path: "T/ATests.cs", text: "public class ATests { [Test] public async Task A() { $body } }" },
+        Src { path: "L/L.csproj", text: "<Project />" },
+    ]
+    for m in more { files.push(m.clone()) }
+    let p = plan_of(files)
+    let to = p.graph.index.get(path) ?? 0
+    p.units.any { u => u.name == "T/ATests.cs" && reach(p.graph, u.node)[to].is_some() }
+}
+
+test "c#: an attribute is the class with a longer name" {
+    let odd = Src { path: "L/Odd.cs", text: "public class OddAttribute : ValidationAttribute { }" }
+    for a in ["[Odd]", "[Odd(1)]", "[Required, Odd]", "[property: Odd]", "[L.Odd]", "[OddAttribute]"] { assert seen_by_test("L/Odd.cs", "", "new Form();", [odd.clone(), Src { path: "L/Form.cs", text: "public class Form { $a public int X { get; set; } }" }]) }
+    assert !seen_by_test("L/Odd.cs", "", "new Form();", [odd, Src { path: "L/Form.cs", text: "public class Form { public int[] Odd; }" }])
+}
+
+test "c#: what is called without its name on int or string" {
+    for x in [("GetAwaiter", "int", "await 5;"), ("GetEnumerator", "int", "foreach (var i in 5) { }"), ("Deconstruct", "string", "var (a, b) = s;")] {
+        let more: Vec<Src> = [Src { path: "L/E.cs", text: "public static class E { public static int ${x.0}(this ${x.1} i) => 1; }" }]
+        assert seen_by_test("L/E.cs", "", x.2, more)
+        assert !seen_by_test("L/E.cs", "", "Go();", more)
+    }
+}
+
+test "c#: a class that the project file has a using for" {
+    let more: Vec<Src> = [Src { path: "L/F.cs", text: "namespace L.Sub; public class F { }" }]
+    assert seen_by_test("L/F.cs", "<Using Include=\"L.Sub.F\" Alias=\"Z\" />", "new Z();", more)
+    assert !seen_by_test("L/F.cs", "<Using Include=\"L.Sub.F\" Alias=\"Z\" />", "new Y();", more)
+    assert seen_by_test("L/F.cs", "<Using Static=\"true\" Include=\"L.Sub.F\" />", "Go();", more)
+    assert !seen_by_test("L/F.cs", "<Using Include=\"L.Sub\" />", "Go();", more)
+}
+
+fn generated(more: str) -> bool {
+    seen_by_test("G/Gen.cs", "", "new F();", [Src { path: "G/G.csproj", text: "<Project />" }, Src { path: "G/Gen.cs", text: "[Generator] public class Gen { }" }, Src { path: "L/F.cs", text: "public partial class F { }" }, Src { path: "L/Directory.Build.props", text: more.clone() }])
+}
+
+test "c#: code that takes part in a build" {
+    assert !generated("<Project />")
+    assert generated("<Project><ProjectReference Include=\"../G/G.csproj\" OutputItemType=\"Analyzer\" ReferenceOutputAssembly=\"false\" /></Project>")
+    assert generated("<Project><ProjectReference Include=\"..\\G\\G.csproj\"><OutputItemType>Analyzer</OutputItemType></ProjectReference></Project>")
+}
