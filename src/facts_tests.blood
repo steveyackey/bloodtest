@@ -292,3 +292,8 @@ test "c#: to hold an assembly against another finds no types" {
     for s in ["x.Type.Assembly == typeof(B).Assembly", "typeof(B).Assembly != x.Type.Assembly"] { assert !facts("a.cs", "class A { bool F(X x) => $s; }").opaque }
     for s in ["typeof(B).Assembly", "x.Type.Assembly", "a == b ? typeof(B).Assembly : null"] { assert facts("a.cs", "class A { object F(X x) => $s; }").opaque }
 }
+
+test "c#: a schema matters to what gets at a database, and not to who says the word" {
+    for s in ["IDatabaseFactory f;", "throw new Exception(\"database unavailable\");"] { assert !facts("a.cs", "class A { void F() { $s } }").refs.contains("@database") }
+    for s in ["db.Database.Migrate();", "new NpgsqlConnection(x);", "DbConnection database;", "c.Run(\"insert into a values (1)\");", "ShopDbContext c;"] { assert facts("a.cs", "class A { void F() { $s } }").refs.contains("@database") }
+}

@@ -1774,7 +1774,10 @@ fn facts_from(path: str, lang: Lang, code: [u8], auto: bool) -> Facts {
         if style_exts().any({ x => has(code, "$x\"") || has(code, "$x'") || has(code, "$x`") || has(code, "$x?") }) { f.refs.push("@styles") }
         let low = std.text.ascii_lower_str(text(code))
         let stores: Vec<str> = ["sql", "postgres", "pgx", "database", "gorm", "dbcontext", "sequelize", "prisma", "insert into"]
-        if stores.any({ x => low.contains(x) }) { f.refs.push("@database") }
+        // Code of C# says `database` of much else: an IDatabaseFactory, or a message that one is down.
+        let ways: Vec<str> = [".database.", "dbconnection", "dbcommand", "dbtransaction", "dbset", "entityframework", "nhibernate", "dapper", "linq2db", "testcontainers", "adddatabase"]
+        let known = lang != .Cs || ways.any({ x => low.contains(x) })
+        if stores.any({ x => (known || x != "database") && low.contains(x) }) { f.refs.push("@database") }
         env_facts(code, mut f)
         // What starts servers for a browser is followed by browser.blood.
         if !is_browser_config(path) && starts_programs(lang, code) { tool_facts(code, false, lang == .Ts || lang == .Go, mut f.refs) }
