@@ -1109,3 +1109,32 @@ test "c#: the settings of an app count for who refers to it or takes them in" {
     assert settings_seen("<None Include=\"../W/*.json\" />") == "HomeTests.cs CopyTests.cs"
     assert settings_seen("<None Include=\"$(Root)/appsettings.Development.json\" />") == "HomeTests.cs LibTests.cs CopyTests.cs"
 }
+
+fn app_seen(p: Plan, name: str, path: str) -> bool {
+    let at = p.graph.index.get_cloned(path) ?? 0
+    p.units.any({ u => u.name == name && reach(p.graph, u.node)[at].is_some() })
+}
+
+test "c#: a browser test that refers to no web app counts for all of them" {
+    let tests = "<Project><PackageReference Include=\"NUnit\" /><PackageReference Include=\"Microsoft.Playwright\" />"
+    let p = plan_of([
+        Src { path: "L/L.csproj", text: "<Project></Project>" },
+        Src { path: "L/Price.cs", text: "public class Price { }" },
+        Src { path: "L/Spare.cs", text: "public class Spare { }" },
+        Src { path: "W/W.csproj", text: "<Project Sdk=\"Microsoft.NET.Sdk.Web\"><ProjectReference Include=\"../L/L.csproj\" /></Project>" },
+        Src { path: "W/Home.cs", text: "public class Home { Price p; }" },
+        Src { path: "W/Views/Index.cshtml", text: "<p>a</p>" },
+        Src { path: "W/wwwroot/a.js", text: "let a = 1" },
+        Src { path: "X/X.csproj", text: "<Project Sdk=\"Microsoft.NET.Sdk.Web\"></Project>" },
+        Src { path: "X/Away.cs", text: "public class Away { }" },
+        Src { path: "B/B.csproj", text: "$tests</Project>" },
+        Src { path: "B/PageTests.cs", text: "public class PageTests { IPage page; [Test] public void A() { } }" },
+        Src { path: "B/PlainTests.cs", text: "public class PlainTests { [Test] public void A() { } }" },
+        Src { path: "C/C.csproj", text: "$tests<ProjectReference Include=\"../X/X.csproj\" /></Project>" },
+        Src { path: "C/AwayTests.cs", text: "public class AwayTests { IPage page; [Test] public void A() { new Away(); } }" },
+    ])
+    for f in ["W/Home.cs", "W/Views/Index.cshtml", "W/wwwroot/a.js", "L/Price.cs", "X/Away.cs"] { assert app_seen(p, "B/PageTests.cs", f) }
+    assert !app_seen(p, "B/PageTests.cs", "L/Spare.cs")
+    assert !app_seen(p, "B/PlainTests.cs", "W/Home.cs")
+    assert app_seen(p, "C/AwayTests.cs", "X/Away.cs") && !app_seen(p, "C/AwayTests.cs", "W/Home.cs")
+}

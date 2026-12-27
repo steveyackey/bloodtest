@@ -2566,9 +2566,32 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
         let as_text = p.graph.index.get_cloned("text of ${nodes[i].path}")
         if !named.contains(i) && !(if as_text is .Some(t) { named.contains(t) } else { false }) { p.graph.link(shared, i) }
     }
+    behind_browsers(nodes, man, mut p)
     loosen(mut p)
     p.units.sort_by { a, b => a.key.cmp(b.key) }
     p
+}
+
+/// A browser test of C# opens an app that runs somewhere. If its project refers to no web app, nothing
+/// says which one that is, so it counts for all of them, with their pages, scripts and settings.
+fn behind_browsers(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
+    let dirs = [dir_name(m) for m in man.keys_view() if m.ends_with(".csproj") && ["Microsoft.NET.Sdk.Web", "Microsoft.NET.Sdk.BlazorWebAssembly"].any({ s => (man.get(m) ?? "").contains(s) })]
+    if dirs.is_empty() || !p.units.any({ u => u.runner == .Dotnet }) { return }
+    let kinds = kinds_of(nodes, p)
+    let hosts: Set<u64> = Set.new()
+    for i in 0..nodes.len() { if nodes[i].lang == .Cs && p.graph.home[i] != 0 && dirs.any({ d => under(nodes[i].path, d) }) { hosts.insert(p.graph.home[i]) } }
+    for n in 0..p.units.len() {
+        let u = p.units[n].node
+        if p.units[n].runner != .Dotnet || kinds[n] != [Kind.E2e] { continue }
+        let i = p.graph.index.get_cloned(p.units[n].name) ?? continue
+        let h = p.graph.home[i]
+        if h != 0 && h < p.sees.len() && hosts.items_view().any({ a => a < p.sees[h].len() && p.sees[h][a] }) { continue }
+        let apps = p.graph.set("web apps")
+        if p.graph.out[apps].is_empty() { for j in 0..nodes.len() { if nodes[j].lang != .Inert && !nodes[j].facts.tests && dirs.any({ d => under(nodes[j].path, d) }) { p.graph.link(apps, j) } } }
+        p.graph.link(u, apps)
+        // The app is another process, so what its own project refers to is no limit.
+        p.graph.fence.insert(u, 0)
+    }
 }
 
 /// A test of C# that can reach code which loads or starts others is not held to the projects that
