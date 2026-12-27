@@ -1,3 +1,22 @@
+## 0.5.4 (2026-12-27)
+
+### Fixed
+
+- A C# project is for tests by its tools, not by letters in a file name
+- A message that says appsettings reads no settings
+- Attributes, usings of a project file and generators of C# are links
+- Files that a C# project takes in count, whatever their kind
+- A test counts for the scripts and programs that it starts
+- Modules that only settings of Python name count
+- Snapshots and cases of Rust and Go count for their tests
+- Tests in the code itself are run by Vitest
+- More of what C#, Python and Vitest take in without an import counts
+
+### Faster
+
+- A name in C# means only a class of a namespace that is seen
+- A C# project file counts for who builds it
+
 ## 0.5.3 (2026-12-27)
 
 ### Fixed
