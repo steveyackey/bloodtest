@@ -1080,3 +1080,32 @@ test "c#: a project of helpers for tests that asks a container reaches what is i
 test "c#: a project that lists its files by a star takes in folders with a dot" {
     for x in ["<Compile Include=\"**/*.cs\" />", "<DefaultItemExcludesInProjectFolder></DefaultItemExcludesInProjectFolder>"] { assert hidden(x).contains("S/.notes/Shop.cs") }
 }
+
+fn settings_plan(extra: str) -> Plan {
+    let refers = "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../W/W.csproj\" /></Project>"
+    let plain = "<Project><PackageReference Include=\"NUnit\" /></Project>"
+    plan_of([
+        Src { path: "W/W.csproj", text: "<Project Sdk=\"Microsoft.NET.Sdk.Web\"></Project>" },
+        Src { path: "W/Home.cs", text: "public class Home { }" },
+        Src { path: "W/appsettings.Development.json", text: "{}" },
+        Src { path: "T/T.csproj", text: refers.clone() },
+        Src { path: "T/HomeTests.cs", text: "public class HomeTests { [Test] public void A() { } }" },
+        Src { path: "U/U.csproj", text: plain.clone() },
+        Src { path: "U/LibTests.cs", text: "public class LibTests { [Test] public void A() { } }" },
+        Src { path: "V/V.csproj", text: plain.replace("</Project>", "$extra</Project>") },
+        Src { path: "V/CopyTests.cs", text: "public class CopyTests { [Test] public void A() { } }" },
+    ])
+}
+
+fn settings_seen(extra: str) -> str {
+    let p = settings_plan(extra)
+    let page = p.graph.index.get("W/appsettings.Development.json") ?? 0
+    std.text.join([base_name(u.name) for u in p.units if reach(p.graph, u.node)[page].is_some()], " ")
+}
+
+test "c#: the settings of an app count for who refers to it or takes them in" {
+    assert settings_seen("") == "HomeTests.cs"
+    assert settings_seen("<Content Include=\"../W/appsettings.Development.json\" Link=\"a.json\" />") == "HomeTests.cs CopyTests.cs"
+    assert settings_seen("<None Include=\"../W/*.json\" />") == "HomeTests.cs CopyTests.cs"
+    assert settings_seen("<None Include=\"$(Root)/appsettings.Development.json\" />") == "HomeTests.cs LibTests.cs CopyTests.cs"
+}

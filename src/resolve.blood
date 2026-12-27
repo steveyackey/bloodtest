@@ -1080,6 +1080,53 @@ fn pages_taken(man: Map<str, str>) -> Option<Vec<str>> {
     .Some(out)
 }
 
+/// Whether a file has the settings of one app, which only that app and who takes them in can see.
+fn is_app_settings(path: str) -> bool {
+    let b = base_name(path)
+    (b.starts_with("appsettings.") && b.ends_with(".json")) || b == "launchSettings.json"
+}
+
+/// What projects take in from elsewhere, with the project, or nothing if one does not say from where.
+fn settings_taken(man: Map<str, str>) -> Option<Vec<(str, str)>> {
+    let out: Vec<(str, str)> = []
+    for m in man.keys_view() {
+        let own = m.ends_with(".csproj")
+        if !own && !m.ends_with(".props") && !m.ends_with(".targets") { continue }
+        for tag in ["Content", "None", "EmbeddedResource", "AdditionalFiles"] {
+            for c in includes(man.get(m) ?? "", tag) {
+                let last = base_name(c)
+                if !last.contains("*") && !is_app_settings(last) { continue }
+                if last.contains(".") && !last.ends_with("*") && !last.ends_with(".json") { continue }
+                let c = c.replace(r"$(MSBuildThisFileDirectory)", "").replace(r"$(MSBuildProjectDirectory)/", "")
+                if own && !c.contains("..") && !c.contains(r"$(") { continue }
+                if c.contains(r"$(") || !own { return .None }
+                out.push((norm("${dir_name(m)}/$c") ?? return .None, dir_name(m)))
+            }
+        }
+    }
+    .Some(out)
+}
+
+/// Links the settings of an app to the code of its project, to that of projects which refer to it, and
+/// to that of those which take the file in. Who reads it as text is linked to it anyway.
+fn Plan.cs_settings(mut p: Plan, nodes: Vec<Node>, man: Map<str, str>, dirs: Set<str>, number: Map<str, u64>, v: CsView) {
+    if !v.on || !nodes.any({ n => n.lang == .Data && is_app_settings(n.path) }) { return }
+    let taken = settings_taken(man) ?? return
+    for i in 0..nodes.len() {
+        if nodes[i].lang != .Data || !is_app_settings(nodes[i].path) { continue }
+        let d = nearest(dir_name(nodes[i].path), dirs) ?? continue
+        let of: Vec<u64> = [number.get(d) ?? continue]
+        for t in taken { if shared_file(nodes[i].path, [t.0.clone()]) { of.push(number.get(t.1) ?? continue) } }
+        let set = p.graph.set("c# who sees ${nodes[i].path}")
+        p.pages.insert(i, set)
+        for j in 0..nodes.len() {
+            if nodes[j].lang != .Cs || v.lost[j] { continue }
+            let h = p.graph.home[j]
+            if h == 0 || v.free[h] || v.loads[j] || of.any({ k => k == h || v.sees[h][k] }) { p.graph.link(j, set) }
+        }
+    }
+}
+
 /// Links pages and resources to who can use them: the code of their project, what names one, other
 /// pages, and apps, which take in those of all that they refer to.
 fn Plan.cs_paged(mut p: Plan, nodes: Vec<Node>, man: Map<str, str>, declared: Map<str, Vec<u64>>, dirs: Set<str>, number: Map<str, u64>, v: CsView) {
@@ -1373,6 +1420,7 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, given: Set<u64>, mut p: Plan) {
     let bases = test_bases(nodes, declared, p.graph.home, view)
     p.cs_found(nodes, view)
     p.cs_paged(nodes, man, declared, dirs, number, view)
+    p.cs_settings(nodes, man, dirs, number, view)
     if view.on { p.sees = view.sees.clone() }
     // Classes that are `static` wherever their name is declared.
     let still: Set<str> = Set.new()
