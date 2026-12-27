@@ -1,3 +1,18 @@
+## 0.5.1 (2026-12-27)
+
+### Fixed
+
+- A helper that gives a stand-in asks no container
+- Code of a C# app that asks a container does not reach all that can be in it
+- A C# type within a handler is not known to all that say its name
+- C# in a folder with a dot is in no project
+- A word in a C# string is no use of the class with its name
+- What looks like no use in C# but is one still counts
+
+### Faster
+
+- A long string in C# is looked through once
+
 ## 0.5.0 (2026-12-27)
 
 ### New
