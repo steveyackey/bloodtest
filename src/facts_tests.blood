@@ -317,3 +317,9 @@ test "c#: what gives a stand-in, a value or nothing is no container" {
     for s in ["GetMock<IStore>()", "x.AddMock<IStore>()", "Make.FakeOf<IStore>()", "m.Callback<IStore>(f)", "Array.Empty<IStore>()", "Json.Deserialize<IStore>(s)"] { assert !facts("a.cs", "class A { object o = $s; }").refs.contains("!asks IStore") }
     assert facts("a.cs", "class A { object o = Get<IStore>(); }").refs.contains("!asks IStore")
 }
+
+test "c#: a word in a text is no use of the class with its name" {
+    for s in ["\"Result\"", "\"the Result of it\"", "@\"Result\"", "\"\"\"Result\"\"\""] { assert !facts("a.cs", "class A { string s = $s; }").refs.contains("Result") }
+    let d = r"$"
+    for s in ["Result.Size", "\"x\" + Result.Size", "$d\"{Result.Size}\"", "$d@\"{Result.Size}\"", "$d\"{f(\"a\")} {Result.Size}\"", "Type.GetType(\"Shop.Result, Shop\")"] { assert facts("a.cs", "class A { string s = $s; }").refs.contains("Result") }
+}

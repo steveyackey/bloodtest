@@ -957,6 +957,12 @@ fn cs_quotes(d: [u8]) -> Vec<(u64, u64)> {
     out
 }
 
+/// Whether a string that starts there has values filled in: `$"..{x}"`.
+fn cs_fills(d: [u8], q: u64) -> bool { q > 0 && (d[q - 1] == '$' || (d[q - 1] == '@' && q > 1 && d[q - 2] == '$')) }
+
+/// Whether not all braces in it are closed.
+fn cs_open(d: [u8]) -> bool { places(d, "{").len() != places(d, "}").len() }
+
 /// Where each brace that opens closes, or nothing when that cannot be told of the whole file.
 fn cs_bodies(d: [u8]) -> Map<u64, u64> {
     let out: Map<u64, u64> = Map.new()
@@ -1127,6 +1133,8 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
     let outer: u64 = 0
     let within: Vec<str> = []
     let quotes = cs_quotes(d)
+    // `$"{f("a")} {B.C}"` has strings in a string, so where text ends is not known in this file.
+    let filled = quotes.any({ q => cs_fills(d, q.0) && cs_open(d[q.0..q.1]) })
     // Properties and fields, which can have the name of a class.
     let held: Set<str> = Set.new()
     for i in 1..words.len() {
@@ -1193,6 +1201,9 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
         }
         while quoted < quotes.len() && quotes[quoted].1 < words[i].from { quoted += 1 }
         let said = quoted < quotes.len() && quotes[quoted].0 < words[i].from
+        // Text says no type, but for what is filled in, and a name with dots that a type can be found by.
+        let text_ = said && !filled && !cs_fills(d, quotes[quoted].0) && !(at(d, words[i].from - 1) == '.' || at(d, words[i].to) == '.')
+        if text_ && words[i].from >= bound { continue }
         if upper(at(std.bytes.of_str(w), 0)) && !(i > 0 && cs_property(d, words[i - 1], words[i])) {
             let on = cs_called_on(d, words, i)
             if on.is_empty() || held.contains(on) { if !cs_declared(d, words, i) { f.refs.push(w.clone()) } } else { f.refs.push("!on $on $w") }
