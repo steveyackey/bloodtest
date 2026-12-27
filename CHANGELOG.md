@@ -1,3 +1,11 @@
+## 0.4.6 (2026-12-27)
+
+### Fixed
+
+- A word such as record in a string of C# declares nothing
+- Pages, set-ups without a project and tests found by reflection count only for the C# tests that can use them
+- C# tests with a base for browsers in another project are browser tests
+
 ## 0.4.5 (2026-12-26)
 
 ### Fixed
