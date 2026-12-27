@@ -1209,6 +1209,13 @@ fn Plan.cs_named(p: Plan, nodes: Vec<Node>, declared: Map<str, Vec<u64>>, v: CsV
     out
 }
 
+/// The first folder of a path that begins with a dot, or nothing.
+fn dotted_dir(path: str) -> str {
+    let parts = path.split("/")
+    for k in 0..parts.len() - 1 { if parts[k].starts_with(".") && parts[k] != ".." { return parts[k].clone() } }
+    ""
+}
+
 fn hold_at_name(mut m: Map<str, Vec<u64>>, k: str, i: u64) {
     let held = m.remove(k) ?? []
     held.push(i)
@@ -1276,6 +1283,13 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, given: Set<u64>, mut p: Plan) {
         if nodes[i].lang != .Cs { continue }
         let home = nearest(dir_name(nodes[i].path), dirs) ?? {
             if told.known && !told.listed && dirs.len() > 0 && !shared_file(nodes[i].path, told.shared) { view.lost[i] = true }
+            continue
+        }
+        // No project takes in what is in a folder such as `.claude`, unless it says so.
+        let own = nodes[i].path[(if home.is_empty() { 0 } else { home.len() + 1 })..nodes[i].path.len()].clone()
+        let hidden = dotted_dir(own)
+        if told.known && !hidden.is_empty() && !man.keys_view().any({ m => ends_with_any(m, [".csproj", ".props", ".targets"]) && (man.get(m) ?? "").contains(hidden) }) {
+            view.lost[i] = true
             continue
         }
         if !shared_file(nodes[i].path, told.shared) { p.graph.home[i] = number.get(home) ?? 0 }
@@ -1361,7 +1375,8 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, given: Set<u64>, mut p: Plan) {
         let made = given.contains(i) || view.on && !types.is_empty() && types.all({ d => (makers.get(d) ?? []).any({ k => k != i && view.can(p.graph.home, k, i) }) })
         // A request that is known to reach an IStore does not say who made the Store.
         if made { for b in nodes[i].facts.bases { for j in declared.get(b) ?? [] { if view.can(p.graph.home, i, j) { hold_at(mut p.behind, j, i) } } } }
-        if !nodes[i].facts.tests && !made { for b in nodes[i].facts.bases { if declared.get_view(b) is .Some(held) {
+        // What is in no project is not compiled, so nobody gets it.
+        if !nodes[i].facts.tests && !made && !view.lost[i] { for b in nodes[i].facts.bases { if declared.get_view(b) is .Some(held) {
             if bases[i] && !cs_interface(b) && held.all({ j => bases[j] }) { continue }
             // What stands in for a class of the app is named by the tests that use it, or by their set-up.
             let h = p.graph.home[i]

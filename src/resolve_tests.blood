@@ -1011,3 +1011,18 @@ test "c#: a type within a handler is not known to all that say its name" {
     assert uses(p, "T/UrlTests.cs") == "S/Urls.cs T/UrlTests.cs"
     assert uses(p, "T/PayTests.cs") == "S/Pay.cs T/PayTests.cs"
 }
+
+fn hidden(project: str) -> str {
+    uses(plan_of([
+        Src { path: "S/S.csproj", text: "<Project>$project</Project>" },
+        Src { path: "S/Order.cs", text: "public class Order { }" },
+        Src { path: "S/.notes/Shop.cs", text: "public class Shop : Order { }" },
+        Src { path: "T/T.csproj", text: "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../S/S.csproj\" /></Project>" },
+        Src { path: "T/ATests.cs", text: "public class ATests { [Test] public void A() { Order o; Shop s; } }" },
+    ]), "T/ATests.cs")
+}
+
+test "c#: what is in a folder with a dot is in no project, unless that says so" {
+    assert hidden("") == "S/Order.cs T/ATests.cs"
+    assert hidden("<ItemGroup><Compile Include=\".notes/**/*.cs\" /></ItemGroup>").contains("S/.notes/Shop.cs")
+}
