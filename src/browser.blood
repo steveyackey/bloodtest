@@ -479,6 +479,8 @@ fn behind(nodes: Vec<Node>, man: Map<str, str>, packages: Vec<JsPackage>, b: Bro
     for i in 0..nodes.len() {
         if tests.contains(i) { continue }
         let n = nodes[i].clone()
+        // How it is built, by a file further up.
+        if dirs.len() > 0 && p.pages.contains(i) && ends_with_any(n.path, [".props", ".targets"]) && (all_cs || dirs.any({ d => under(d, dir_name(n.path)) })) { p.graph.link(set, i) }
         let said = places.any { d => n.path == d || under(n.path, d) }
         let cs = dirs.len() > 0 && (dirs.any({ d => under(n.path, d) }) || (n.lang == .Cs && (all_cs || shared_file(n.path, projects.shared))))
         let js = s.js.len() > 0 && (n.lang == .Ts || n.lang == .Data || n.lang == .Inert) && s.js.contains(package_above(dir_name(n.path), man) ?? "/")

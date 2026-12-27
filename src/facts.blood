@@ -1152,6 +1152,8 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
     let starts = has(d, "ProcessStartInfo") || has(d, "Process.Start")
     if loads.any({ l => has(d, l) }) || (starts && (has(d, "dotnet") || has(d, ".exe") || cs_own_library(d))) { f.refs.push("!loads") }
     let builds = ["Microsoft.Build", "MSBuildWorkspace", "ProjectCollection", "Buildalyzer", "AnalyzerManager", "CliWrap", "Cli.Wrap", "SimpleExec"].any { l => has(d, l) }
+    // It may look at how projects are built, as text.
+    if ["csproj", ".props", ".targets"].any({ l => has(d, l) }) { f.refs.push("!built") }
     for p in places(d, ".csproj") {
         let s = p
         while s > 0 && (is_word(d[s - 1]) || d[s - 1] == '.' || d[s - 1] == '-') { s -= 1 }

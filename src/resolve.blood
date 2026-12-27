@@ -1326,6 +1326,68 @@ fn Plan.cs_settings(mut p: Plan, nodes: Vec<Node>, man: Map<str, str>, dirs: Set
     }
 }
 
+/// What of a project file has a say in what is built: not its comments, nor how its lines are laid out, nor
+/// the empty folders that an editor shows.
+fn built_text(text: str, folders: bool) -> str {
+    let out = ""
+    let rest = text.clone()
+    loop {
+        let at = std.text.find(rest, "<!--") ?? break
+        let end = std.text.find(rest[at..rest.len()], "-->") ?? break
+        out = "$out${rest[0..at]}"
+        rest = rest[at + end + 3..rest.len()].clone()
+    }
+    out = "$out$rest"
+    let parts = out.split("<")
+    let kept: Vec<str> = []
+    for k in 0..parts.len() {
+        let t = parts[k].trim_end()
+        // What stands between tags is text, but for the space before the next.
+        if k > 0 && !folders && t.starts_with("Folder ") && t.ends_with("/>") { continue }
+        kept.push(t.clone())
+    }
+    let text = std.text.join(kept, "<")
+    while text.contains("<ItemGroup></ItemGroup>") { text = text.replace("<ItemGroup></ItemGroup>", "") }
+    text
+}
+
+/// Links a project file to who builds it: the code of its project and of those that refer to that. One such
+/// as `Directory.Build.props` counts for the projects below its folder. Any that others name in another way
+/// counts for all, and code that has the name of such files in it sees them all.
+fn Plan.cs_built(mut p: Plan, nodes: Vec<Node>, man: Map<str, str>, dirs: Set<str>, number: Map<str, u64>, v: CsView) {
+    let files = [m.clone() for m in man.keys_view() if ends_with_any(m, [".csproj", ".props", ".targets"])]
+    if files.is_empty() { return }
+    let folders = files.any { m => (man.get(m) ?? "").contains("@(Folder") }
+    let read = nodes.any { n => n.facts.refs.contains("!built") }
+    for i in 0..nodes.len() {
+        let path = nodes[i].path.clone()
+        if nodes[i].lang != .Data || !man.contains(path) || !ends_with_any(path, [".csproj", ".props", ".targets"]) { continue }
+        if !read { p.graph.hash[i] = hash_of(std.bytes.of_str(built_text(man.get(path) ?? "", folders))) }
+        if !v.on { continue }
+        let name = base_name(path)
+        let dir = dir_name(path)
+        let of: Vec<u64> = []
+        if path.ends_with(".csproj") { of.push(number.get(dir) ?? continue) } else if name.starts_with("Directory.") {
+            for d in dirs.items_view() { if d == dir || under(d, dir) { of.push(number.get(d) ?? continue) } }
+        } else { continue }
+        // One that has it in another way than by a reference: a task that builds it, or an import.
+        let apart = files.any { m =>
+            if m == path || !(man.get(m) ?? "").contains(name) { false } else if path.ends_with(".csproj") {
+                let k = number.get(dir_name(m)) ?? 0
+                !m.ends_with(".csproj") || k == 0 || v.sees[k].len() == 0 || !v.sees[k][of[0]]
+            } else { !(m == dir || under(m, dir)) }
+        }
+        if apart || of.len() == dirs.len() { continue }
+        let set = p.graph.set("c# who builds $path")
+        p.pages.insert(i, set)
+        for j in 0..nodes.len() {
+            if nodes[j].lang != .Cs || v.lost[j] { continue }
+            let h = p.graph.home[j]
+            if h == 0 || v.free[h] || v.loads[j] || nodes[j].facts.refs.contains("!built") || of.any({ k => k == h || v.sees[h][k] }) { p.graph.link(j, set) }
+        }
+    }
+}
+
 /// Links pages and resources to who can use them: the code of their project, what names one, other
 /// pages, and apps, which take in those of all that they refer to.
 fn Plan.cs_paged(mut p: Plan, nodes: Vec<Node>, man: Map<str, str>, declared: Map<str, Vec<u64>>, dirs: Set<str>, number: Map<str, u64>, v: CsView) {
@@ -1640,6 +1702,7 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, given: Set<u64>, mut p: Plan) {
             if h == 0 || h == k || view.free[h] || view.free[k] || view.loads[i] || h >= view.sees.len() || view.sees[h][k] || (h < view.sees[k].len() && view.sees[k][h]) { p.graph.link(i, set) }
         }
     }
+    p.cs_built(nodes, man, dirs, number, view)
     if view.on { p.sees = view.sees.clone() }
     // Classes that are `static` wherever their name is declared.
     let still: Set<str> = Set.new()

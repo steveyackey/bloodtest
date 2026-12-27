@@ -1347,3 +1347,45 @@ test "c#: what stands behind an interface is only a class that has this one and 
     assert uses(p, "T/ATests.cs").contains("S/AStore.cs")
     assert !uses(p, "T/ATests.cs").contains("S/BStore.cs")
 }
+
+/// The tests of T, U and V that count when `path` changes: T refers to S, U to nothing, and V is below `V`.
+fn built_by(path: str, more: str, says: str) -> str {
+    let of = "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../S/S.csproj\" /></Project>"
+    let bare = "<Project><PackageReference Include=\"NUnit\" />$more</Project>"
+    let body = "public class ATests { [Test] public void A() { } }"
+    let p = plan_of([
+        Src { path: "S/S.csproj", text: "<Project></Project>" },
+        Src { path: "S/Shop.cs", text: "public class Shop { }" },
+        Src { path: "T/T.csproj", text: of },
+        Src { path: "T/TTests.cs", text: body.clone() },
+        Src { path: "U/U.csproj", text: bare.clone() },
+        Src { path: "U/UTests.cs", text: body.replace("{ [", "{ $says [") },
+        Src { path: "V/Directory.Build.props", text: "<Project></Project>" },
+        Src { path: "V/V.csproj", text: "<Project><PackageReference Include=\"NUnit\" /></Project>" },
+        Src { path: "V/VTests.cs", text: body },
+        Src { path: "Directory.Build.props", text: "<Project></Project>" },
+    ])
+    let to = p.graph.index.get(path) ?? 0
+    std.text.join([base_name(u.name) for u in p.units if reach(p.graph, u.node)[to].is_some()], " ")
+}
+
+test "c#: a project file counts for who builds it" {
+    assert built_by("S/S.csproj", "", "") == "TTests.cs"
+    assert built_by("U/U.csproj", "", "") == "UTests.cs"
+    assert built_by("V/Directory.Build.props", "", "") == "VTests.cs"
+    assert built_by("Directory.Build.props", "", "") == "TTests.cs UTests.cs VTests.cs"
+    // In another way than by a reference.
+    let all = "TTests.cs UTests.cs VTests.cs"
+    for x in ["<Exec Command=\"dotnet build ../S/S.csproj\" />", "<MSBuild Projects=\"../S/S.csproj\" />"] { assert built_by("S/S.csproj", "<Target Name=\"A\">$x</Target>", "") == all }
+    assert built_by("V/Directory.Build.props", "<Import Project=\"../V/Directory.Build.props\" />", "") == all
+    // Code that looks at them as text.
+    assert built_by("S/S.csproj", "", "[Test] public void L() { Look(\"*.csproj\"); }") == "TTests.cs UTests.cs"
+}
+
+test "c#: comments, layout and the folders of an editor are no part of a project" {
+    let plain = built_text("<Project><ItemGroup><None Include=\"a b\" /></ItemGroup></Project>", false)
+    assert built_text("<Project>\n  <!-- why -->\n  <ItemGroup>\n    <None Include=\"a b\" />\n  </ItemGroup>\n  <ItemGroup>\n    <Folder Include=\"Old\\\" />\n  </ItemGroup>\n</Project>\n", false) == plain
+    assert built_text("<Project><ItemGroup><None Include=\"a  b\" /></ItemGroup></Project>", false) != plain
+    // A target that asks for them.
+    assert built_text("<Folder Include=\"a\" />", true) != built_text("<Folder Include=\"b\" />", true)
+}

@@ -177,3 +177,9 @@ test "c#: a class for browsers by way of a project without tests" {
     let kinds = kinds_of(nodes, p)
     for k in 0..p.units.len() { assert kinds[k] == [if p.units[k].name == "T/ATests.cs" { Kind.E2e } else { Kind.Unit }] }
 }
+
+test "how an app is built counts for the browser tests of that app" {
+    let p = shop("export default { webServer: { command: 'dotnet run --project ../api/Api', port: 5 } }", [Src { path: "api/Directory.Build.props", text: "<Project />" }, Src { path: "mail/Directory.Build.props", text: "<Project />" }])
+    let seen = behind_it(p)
+    assert seen.contains("api/Directory.Build.props") && !seen.contains("mail/")
+}
