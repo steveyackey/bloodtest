@@ -187,4 +187,57 @@ only Web/Pick.cs 'n = 1' 'n = 3' "PairTests PickTests"
 only N.Tests/KindTests.cs 'One = 1' 'One = 1, Two = 2' KindTests
 only N.Tests/StandIn.cs '2' '4' ""
 
+# Pages and resources, sentences in strings, a set-up that no project has, tests that look for types, and
+# tests of a browser whose base is elsewhere.
+new pages
+put .gitignore <<<$'bin/\nobj/\n'
+lib() { echo "<Project Sdk=\"Microsoft.NET.Sdk$1\"><PropertyGroup>$props</PropertyGroup><ItemGroup>$2</ItemGroup></Project>"; }
+nunit='<PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.0" /><PackageReference Include="NUnit" Version="4.3.2" /><PackageReference Include="NUnit3TestAdapter" Version="5.0.0" />'
+put Lib/Lib.csproj <<<"$(lib "" "")"
+put Lib/Saver.cs <<<'namespace Lib; public class Saver { public string Say(int id) => $"Saving order record for {id}"; }'
+put Lib/Price.cs <<<'namespace Lib; public class Price { public int N => 1; }'
+put Lib/Finder.cs <<<'namespace Lib; public class Finder { public int Of<T>() => typeof(T).Assembly.GetTypes().Count(t => t.Name.EndsWith("Mark")); }'
+put Parts/Parts.csproj <<<"$(lib .Razor '<FrameworkReference Include="Microsoft.AspNetCore.App" />')"
+put Parts/Part.cs <<<'namespace Parts; public class Part { }'
+put Parts/Widget.razor <<<'<b>widget</b>'
+put Web/Web.csproj <<<"$(lib .Web '<ProjectReference Include="../Parts/Parts.csproj" />')"
+put Web/Program.cs <<<'var app = WebApplication.CreateBuilder(args).Build(); app.Run();'
+put Web/Mark.cs <<<'namespace Web; public class Mark { }'
+put Web/Counter.razor <<<'<p>count @Fmt.Money(1)</p>'
+put Web/Fmt.cs <<<'namespace Web; public static class Fmt { public static string Money(int n) => "$" + n; }'
+put Web/Shell.razor <<<$'@using Parts\n<Widget />'
+put Web/Words.resx <<<'<root><resheader name="resmimetype"><value>text/microsoft-resx</value></resheader><resheader name="version"><value>2.0</value></resheader><resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms</value></resheader><resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms</value></resheader><data name="Hi"><value>hello</value></data></root>'
+put Help/Help.csproj <<<"$(lib "" '<PackageReference Include="Microsoft.Playwright" Version="1.51.0" />')"
+put Help/Pages.cs <<<'namespace Help; public class Pages { protected Microsoft.Playwright.IPage? Page; }'
+put Mid/Mid.csproj <<<"$(lib "" '<ProjectReference Include="../Help/Help.csproj" />')"
+put Mid/ShopPages.cs <<<'namespace Mid; public class ShopPages : Help.Pages { }'
+put L.Tests/L.Tests.csproj <<<"$(lib "" "$nunit<ProjectReference Include=\"../Lib/Lib.csproj\" /><ProjectReference Include=\"../Mid/Mid.csproj\" />")"
+put L.Tests/PriceTests.cs <<<$'using NUnit.Framework;\npublic class PriceTests { [Test] public void T() => Assert.That(new Lib.Price().N, Is.EqualTo(1)); }'
+put L.Tests/FinderTests.cs <<<$'using NUnit.Framework;\npublic class FinderTests { [Test] public void T() => Assert.That(new Lib.Finder().Of<FinderTests>(), Is.EqualTo(1)); }'
+put L.Tests/ListTests.cs <<<$'using NUnit.Framework;\npublic class ListTests { public class BigMark { } [Test] public void T() => Assert.That(Directory.GetFiles(Environment.GetEnvironmentVariable("SCRIPTS") ?? "/"), Is.Not.Null); }'
+put L.Tests/LoginTests.cs <<<$'using NUnit.Framework;\npublic class LoginTests : Mid.ShopPages { [Test] public void T() => Assert.That(Page, Is.Null); }'
+put W.Tests/W.Tests.csproj <<<"$(lib "" "$nunit<FrameworkReference Include=\"Microsoft.AspNetCore.App\" /><ProjectReference Include=\"../Web/Web.csproj\" />")"
+draws() { echo "using NUnit.Framework; using Microsoft.AspNetCore.Components.Web; using Microsoft.Extensions.DependencyInjection; using Microsoft.Extensions.Logging;
+public class $1 { [Test] public async Task T() { var s = new ServiceCollection().AddLogging().BuildServiceProvider(); await using var r = new HtmlRenderer(s, s.GetRequiredService<ILoggerFactory>()); Assert.That(await r.Dispatcher.InvokeAsync(async () => (await r.RenderComponentAsync<Web.$2>()).ToHtmlString()), Does.Contain(\"$3\")); } }"; }
+put W.Tests/CounterTests.cs <<<"$(draws CounterTests Counter 'count $1')"
+put W.Tests/ShellTests.cs <<<"$(draws ShellTests Shell widget)"
+put W.Tests/WordsTests.cs <<<$'using NUnit.Framework;\npublic class WordsTests { [Test] public void T() => Assert.That(new System.Resources.ResourceManager("Web.Words", typeof(Web.Mark).Assembly).GetString("Hi"), Is.EqualTo("hello")); }'
+put W.Tests/PlainTests.cs <<<$'using NUnit.Framework;\npublic class PlainTests { [Test] public void T() => Assert.That(1, Is.EqualTo(1)); }'
+put Old.Tests/OldSetUp.cs <<<'using NUnit.Framework; [SetUpFixture] public class OldSetUp { }'
+put scripts/a.js <<<'export const a = 1'
+"$bin" graph >/dev/null
+git add -A
+git -c user.name=a -c user.email=a@a commit -qm x
+expect "all pass" "$(failed --e2e)" 0
+breaks Web/Counter.razor count gone CounterTests
+breaks Web/Fmt.cs '"\$"' '"E"' CounterTests
+breaks Web/Words.resx hello bye WordsTests
+breaks Parts/Widget.razor widget gone ShellTests
+breaks L.Tests/ListTests.cs 'class BigMark' 'class BigSign' FinderTests
+expect "all pass again" "$(failed --e2e)" 0
+only Lib/Saver.cs Saving Storing "FinderTests ListTests"
+only Old.Tests/OldSetUp.cs 'OldSetUp { }' 'OldSetUp { int a; }' ListTests
+only scripts/a.js 1 2 ListTests
+expect "tests of a browser" "$("$bin" list --all --e2e --json | grep -oE '"path":"[^"]*","kinds":\["e2e"\]' | cut -d'"' -f4)" L.Tests/LoginTests.cs
+
 [ $fails = 0 ] && echo "all as expected" || { echo "$fails wrong"; exit 1; }

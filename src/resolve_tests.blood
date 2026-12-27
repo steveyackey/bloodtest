@@ -538,7 +538,7 @@ test "c#: a library does not refer to the tests of it" {
     assert price_uses([other.clone(), lookup.clone(), Src { path: "S/Order.cs", text: "public class Order { Lookup l; }" }]) == "S/Lookup.cs S/Order.cs T/PriceTests.cs"
     assert price_uses([other.clone(), lookup.clone(), Src { path: "S/Order.cs", text: "public class Order { int N => typeof(Order).Assembly.GetTypes().Length; }" }]) == "S/Lookup.cs S/Order.cs T/PriceTests.cs"
     // Another can choose the type, such as one of the tests.
-    assert price_uses([other.clone(), lookup.clone(), Src { path: "S/Order.cs", text: "public class Order { int N<T>() => typeof(T).Assembly.GetTypes().Length; }" }]).contains("T/OtherTests.cs")
+    assert price_uses([other.clone(), lookup.clone(), Src { path: "S/Order.cs", text: "public class Order { int N<T>() => typeof(T).Assembly.GetTypes().Length; }" }]) == "S/Lookup.cs S/Order.cs T/PriceTests.cs"
     // Names that many declare.
     let many: Vec<Src> = [Src { path: "S/$n.cs", text: "public class Lookup { }" } for n in ["A", "B", "C"]]
     many.push(other)
@@ -708,4 +708,144 @@ test "c#: a Startup among the tests is for all of them" {
         Src { path: "T/ATests.cs", text: "public class ATests { [Fact] public void A() { } }" },
     ])
     assert uses(p, "T/ATests.cs").contains("T/Fake.cs")
+}
+
+test "c#: a set-up in no project is for no tests" {
+    let p = plan_of([
+        Src { path: "T/T.csproj", text: "<Project><PackageReference Include=\"NUnit\" /></Project>" },
+        Src { path: "T/ATests.cs", text: "public class ATests { [Test] public void A() { } }" },
+        Src { path: "T/SetUp.cs", text: "[SetUpFixture] public class SetUp { }" },
+        Src { path: "Old/SetUp.cs", text: "[SetUpFixture] public class SetUp { }" },
+    ])
+    assert uses(p, "T/ATests.cs") == "T/ATests.cs T/SetUp.cs"
+}
+
+test "c#: a page counts for the tests that use its project" {
+    let a = "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../W/W.csproj\" /></Project>"
+    let b = a.replace("W", "L")
+    let p = plan_of([
+        Src { path: "W/W.csproj", text: "<Project></Project>" },
+        Src { path: "W/Home.cs", text: "public class Home { }" },
+        Src { path: "W/Views/Index.cshtml", text: "<p>a</p>" },
+        Src { path: "L/L.csproj", text: "<Project></Project>" },
+        Src { path: "L/Lib.cs", text: "public class Lib { }" },
+        Src { path: "T/T.csproj", text: a },
+        Src { path: "T/HomeTests.cs", text: "public class HomeTests { [Test] public void A() { new Home(); } }" },
+        Src { path: "U/U.csproj", text: b },
+        Src { path: "U/LibTests.cs", text: "public class LibTests { [Test] public void A() { new Lib(); } }" },
+    ])
+    let page = p.graph.index.get("W/Views/Index.cshtml") ?? 0
+    for u in p.units { assert reach(p.graph, u.node)[page].is_some() == (u.name == "T/HomeTests.cs") }
+}
+
+test "c#: tests found by reflection count where they can be loaded" {
+    let of = "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../S/S.csproj\" /></Project>"
+    let p = plan_of([
+        Src { path: "S/S.csproj", text: "<Project></Project>" },
+        Src { path: "S/Finder.cs", text: "public class Finder { int N<T>() => typeof(T).Assembly.GetTypes().Length; }" },
+        Src { path: "T/T.csproj", text: of.clone() },
+        Src { path: "T/ATests.cs", text: "public class ATests { [Test] public void A() { new Finder(); } }" },
+        Src { path: "T/BTests.cs", text: "public class BTests { [Test] public void A() { } }" },
+        Src { path: "U/U.csproj", text: of },
+        Src { path: "U/CTests.cs", text: "public class CTests { [Test] public void A() { } }" },
+    ])
+    let of_b = p.graph.index.get("what T/BTests.cs declares") ?? 0
+    let of_c = p.graph.index.get("what U/CTests.cs declares") ?? 0
+    for u in p.units {
+        if u.name != "T/ATests.cs" { continue }
+        let via = reach(p.graph, u.node)
+        assert via[of_b].is_some() && via[of_c].is_none()
+    }
+}
+
+test "c#: reflection finds the tests, and not what they use" {
+    let p = plan_of([
+        Src { path: "S/S.csproj", text: "<Project></Project>" },
+        Src { path: "S/Finder.cs", text: "public class Finder { object o = AppDomain.CurrentDomain.GetAssemblies(); }" },
+        Src { path: "S/Other.cs", text: "public class Other { }" },
+        Src { path: "T/T.csproj", text: "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../S/S.csproj\" /></Project>" },
+        Src { path: "T/ATests.cs", text: "public class ATests { [Test] public void A() { new Finder(); } }" },
+        Src { path: "T/BTests.cs", text: "public class BTests { [Test] public void A() { Directory.GetFiles(place); } }" },
+        Src { path: "T/Fake.cs", text: "public class Fake { }" },
+        Src { path: "docs/a.txt", text: "a" },
+    ])
+    assert uses(p, "T/ATests.cs") == "S/Finder.cs S/Other.cs T/ATests.cs T/Fake.cs"
+    assert texts(p, "T/ATests.cs").contains("what T/BTests.cs declares")
+}
+
+/// The tests that a change to the page reaches, of projects W and L without tests and T and U with.
+fn paged(page: str, more: Vec<Src>) -> str {
+    let all: Vec<Src> = [
+        Src { path: "W/W.csproj", text: "<Project><ProjectReference Include=\"../L/L.csproj\" /></Project>" },
+        Src { path: "W/Home.cs", text: "public class Home { }" },
+        Src { path: "L/L.csproj", text: "<Project></Project>" },
+        Src { path: "T/T.csproj", text: "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../W/W.csproj\" /></Project>" },
+        Src { path: "T/HomeTests.cs", text: "public class HomeTests { [Test] public void A() { new Home(); } }" },
+        Src { path: "T/CounterTests.cs", text: "public class CounterTests { [Test] public void A() { Render<Counter>(); } }" },
+        Src { path: "T/PlainTests.cs", text: "public class PlainTests { [Test] public void A() { } }" },
+        Src { path: "U/U.csproj", text: "<Project><PackageReference Include=\"NUnit\" /></Project>" },
+        Src { path: "U/OtherTests.cs", text: "public class OtherTests { [Test] public void A() { Render<Counter>(); } }" },
+        Src { path: page.clone(), text: "<p>a</p>" },
+    ]
+    for m in more {
+        all = [a.clone() for a in all if a.path != m.path]
+        all.push(m.clone())
+    }
+    let p = plan_of(all)
+    let i = p.graph.index.get(page) ?? 0
+    std.text.join([base_name(u.name) for u in p.units if reach(p.graph, u.node)[i].is_some()], " ")
+}
+
+test "c#: a component counts for who names it, uses it in a page, or runs the app" {
+    assert paged("W/Counter.razor", []) == "CounterTests.cs HomeTests.cs"
+    assert paged("W/Shared/Index.cshtml", []) == "HomeTests.cs"
+    // Of a library, named by a test, by the pages of another project, or by none and in an app.
+    let code = Src { path: "L/Lib.cs", text: "public class Lib { }" }
+    assert paged("L/Counter.razor", [code.clone()]) == "CounterTests.cs"
+    assert paged("L/Widget.razor", [code.clone()]) == ""
+    assert paged("L/Widget.razor", [code.clone(), Src { path: "W/Index.razor", text: "<Widget />" }]) == "HomeTests.cs"
+    assert paged("L/Widget.razor", [code.clone(), Src { path: "W/Home.cs", text: "public class Home { } public class Program { }" }]) == "HomeTests.cs"
+    // Without code of its own nothing else says who uses it.
+    assert paged("L/Widget.razor", []) == "CounterTests.cs HomeTests.cs PlainTests.cs"
+}
+
+test "c#: resources that another project takes in count for all" {
+    let all = "CounterTests.cs HomeTests.cs PlainTests.cs OtherTests.cs"
+    assert paged("L/Words.resx", [Src { path: "L/Lib.cs", text: "public class Lib { }" }]) == ""
+    assert paged("L/Words.resx", [Src { path: "U/U.csproj", text: "<Project><PackageReference Include=\"NUnit\" /><EmbeddedResource Include=\"..\\L\\Words.resx\" /></Project>" }]) == all
+    assert paged("L/Words.resx", [Src { path: "Directory.Build.props", text: "<Project><EmbeddedResource Include=\"L/*.resx\" /></Project>" }]) == all
+}
+
+test "c#: tests found by reflection in one project do not count with what they use" {
+    let p = plan_of([
+        Src { path: "S/S.csproj", text: "<Project></Project>" },
+        Src { path: "S/Near.cs", text: "public class Near { }" },
+        Src { path: "T/T.csproj", text: "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../S/S.csproj\" /></Project>" },
+        Src { path: "T/ATests.cs", text: "public class ATests { [Test] public void A() { typeof(ATests).Assembly.GetTypes(); } }" },
+        Src { path: "T/BTests.cs", text: "public class BTests { [Test] public void A() { Directory.GetFiles(place); } } public class Handler { Near n; }" },
+        Src { path: "docs/a.txt", text: "a" },
+    ])
+    assert uses(p, "T/ATests.cs") == "S/Near.cs T/ATests.cs"
+    assert texts(p, "T/ATests.cs").contains("what T/BTests.cs declares")
+}
+
+test "c#: what a page uses counts for who shows it" {
+    let uses_of = shown_uses("<p>@Fmt.Money(1)</p>")
+    assert uses_of == "HomeTests.cs: W/Home.cs | CounterTests.cs: W/Fmt.cs | AppTests.cs: W/Fmt.cs W/Program.cs"
+    assert shown_uses("<p>1</p>") == "HomeTests.cs: W/Home.cs | CounterTests.cs:  | AppTests.cs: W/Program.cs"
+}
+
+fn shown_uses(page: str) -> str {
+    let p = plan_of([
+        Src { path: "W/W.csproj", text: "<Project></Project>" },
+        Src { path: "W/Home.cs", text: "public class Home { }" },
+        Src { path: "W/Fmt.cs", text: "public class Fmt { }" },
+        Src { path: "W/Program.cs", text: "app.Run();" },
+        Src { path: "W/Counter.razor", text: page.clone() },
+        Src { path: "T/T.csproj", text: "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../W/W.csproj\" /></Project>" },
+        Src { path: "T/HomeTests.cs", text: "public class HomeTests { [Test] public void A() { new Home(); } }" },
+        Src { path: "T/CounterTests.cs", text: "public class CounterTests { [Test] public void A() { Render<Counter>(); } }" },
+        Src { path: "T/AppTests.cs", text: "public class AppTests { [Test] public void A() { new Host<Program>(); } }" },
+    ])
+    std.text.join(["$t: ${std.text.join([f.clone() for f in uses(p, "T/$t").split(" ") if f.starts_with("W/")], " ")}" for t in ["HomeTests.cs", "CounterTests.cs", "AppTests.cs"]], " | ")
 }

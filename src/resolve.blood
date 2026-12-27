@@ -55,6 +55,8 @@ pub struct Graph {
     pub fences: Vec<Vec<bool>>
     /// The fence of a unit's node, if it has one.
     pub fence: Map<u64, u64>
+    /// The C# project of nodes that stand for a file and are none.
+    pub tied: Map<u64, u64>
     pub files: u64
     /// Endings of React Native that files here have, such as `.ios`.
     pub platforms: Vec<str>
@@ -90,6 +92,10 @@ pub struct Plan {
     pub browsed: Set<u64> = Set.new()
     /// Files of C# that may load any project.
     pub loaders: Vec<u64> = []
+    /// Pages and resources of C#, and what stands for those of their project.
+    pages: Map<u64, u64> = Map.new()
+    /// Which projects of C# each can use, by their numbers, or nothing when that is not known.
+    pub sees: Vec<Vec<bool>> = []
     /// Units that can reach one of those, and which: they are not held to what their project refers to.
     pub loose: Map<u64, u64> = Map.new()
 }
@@ -945,7 +951,7 @@ fn Plan.cs_link(mut p: Plan, v: CsView, held: Vec<u64>, i: u64, name: str, up: b
 }
 
 /// By its name, as all of .NET writes them: `IStore`.
-fn cs_interface(name: str) -> bool {
+pub fn cs_interface(name: str) -> bool {
     let b = std.bytes.of_str(name)
     b.len() > 1 && b[0] == 'I' && b[1] >= 'A' && b[1] <= 'Z'
 }
@@ -998,6 +1004,111 @@ fn Plan.cs_apps(mut p: Plan, nodes: Vec<Node>, declared: Map<str, Vec<u64>>, v: 
                 next.push(i)
             }
         }
+    }
+}
+
+fn cs_pages() -> Vec<str> { [".cshtml", ".razor", ".resx"] }
+
+/// Pages that projects take in from elsewhere, as shared_file wants them, or nothing when one of them
+/// does not say from where.
+fn pages_taken(man: Map<str, str>) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    for m in man.keys_view() {
+        let own = m.ends_with(".csproj")
+        if !own && !m.ends_with(".props") && !m.ends_with(".targets") { continue }
+        for tag in ["EmbeddedResource", "Content", "None", "AdditionalFiles", "RazorComponent", "RazorGenerate"] {
+            for c in includes(man.get(m) ?? "", tag) {
+                if !c.contains("*") && !ends_with_any(c, cs_pages()) { continue }
+                let c = c.replace(r"$(MSBuildThisFileDirectory)", "").replace(r"$(MSBuildProjectDirectory)/", "")
+                if own && !c.contains("..") && !c.contains(r"$(") { continue }
+                // Of a pattern only one that can be of pages.
+                let last = base_name(c)
+                if last.contains(".") && !last.ends_with("*") && !ends_with_any(last, cs_pages()) { continue }
+                if c.contains(r"$(") || !own { return .None }
+                out.push(norm("${dir_name(m)}/$c") ?? return .None)
+            }
+        }
+    }
+    .Some(out)
+}
+
+/// Links pages and resources to who can use them: the code of their project, what names one, other
+/// pages, and apps, which take in those of all that they refer to.
+fn Plan.cs_paged(mut p: Plan, nodes: Vec<Node>, man: Map<str, str>, declared: Map<str, Vec<u64>>, dirs: Set<str>, number: Map<str, u64>, v: CsView) {
+    if !v.on || !nodes.any({ n => n.lang == .Data && ends_with_any(n.path, cs_pages()) }) { return }
+    let taken = pages_taken(man) ?? return
+    // By the number of a project: what stands for its pages, their names, and whether some use others.
+    let sets: Map<u64, u64> = Map.new()
+    let names: Map<str, Vec<u64>> = Map.new()
+    // The code that the pages of a project use, which counts for who shows them.
+    let live: Map<u64, u64> = Map.new()
+    let shown: Map<str, Vec<u64>> = Map.new()
+    let known: Set<str> = Set.new()
+    for i in 0..nodes.len() {
+        if nodes[i].lang != .Data || !ends_with_any(nodes[i].path, cs_pages()) || shared_file(nodes[i].path, taken) { continue }
+        let d = nearest(dir_name(nodes[i].path), dirs) ?? continue
+        let k = number.get(d) ?? continue
+        let set = p.graph.set("c# pages of $d")
+        sets.insert(k, set)
+        p.pages.insert(i, set)
+        let name = base_name(nodes[i].path).split(".")[0].clone()
+        if !nodes[i].path.ends_with(".resx") {
+            let code = p.graph.set("c# code in pages of $d")
+            live.insert(k, code)
+            for t in cs_words(std.bytes.of_str(man.get(nodes[i].path) ?? "")) {
+                let held = declared.get_view(t.word) ?? continue
+                if !known.insert("$k ${t.word}") { continue }
+                for j in held.view_of() { if !v.lost[j] && (v.free[k] || p.graph.home[j] == 0 || v.sees[k][p.graph.home[j]]) { p.graph.link(code, j) } }
+            }
+        }
+        if nodes[i].path.ends_with(".razor") {
+            let held = shown.remove(name) ?? []
+            if !held.contains(k) { held.push(k) }
+            shown.insert(name.clone(), move held)
+        }
+        let held = names.remove(name) ?? []
+        if !held.contains(k) { held.push(k) }
+        names.insert(name, move held)
+    }
+    let coded: Set<u64> = Set.new()
+    for i in 0..nodes.len() { if nodes[i].lang == .Cs { coded.insert(p.graph.home[i]) } }
+    for i in 0..nodes.len() {
+        if nodes[i].lang != .Cs || v.lost[i] { continue }
+        let h = p.graph.home[i]
+        let open = h == 0 || v.free[h] || v.loads[i]
+        if sets.get_cloned(h) is .Some(set) { p.graph.link(i, set) }
+        let app = nodes[i].facts.defs.contains("Program") || nodes[i].facts.defs.contains("Startup")
+        for k in sets.keys_view() {
+            // One without code can be reached by no other way.
+            if k != h && (app || !coded.contains(k)) && (open || v.sees[h][k]) { p.graph.link(i, sets.get(k) ?? continue) }
+        }
+        if app { for k in live.keys_view() { if k == h || open || v.sees[h][k] { p.graph.link(i, live.get(k) ?? continue) } } }
+        for r in nodes[i].facts.refs {
+            if shown.get_view(r) is .Some(held) { for k in held.view_of() { if k == h || open || v.sees[h][k] { p.graph.link(i, live.get(k) ?? continue) } } }
+            if names.get_view(r) is .Some(held) { for k in held.view_of() { if k != h && (open || v.sees[h][k]) { p.graph.link(i, sets.get(k) ?? continue) } } }
+        }
+    }
+    // A page can show those of all that its project refers to.
+    for h in live.keys_view() {
+        for k in sets.keys_view() {
+            if k == h || !(v.free[h] || v.sees[h][k]) { continue }
+            p.graph.link(sets.get(h) ?? continue, sets.get(k) ?? continue)
+            p.graph.link(live.get(h) ?? continue, live.get(k) ?? continue)
+        }
+    }
+}
+
+/// What stands for a file with tests where types are looked for, if there is such a node.
+fn Graph.found(g: Graph, i: u64) -> u64 { if i < g.files && g.home[i] > 0 { g.index.get_cloned("what ${g.names[i]} declares") ?? i } else { i } }
+
+/// Makes those nodes. Who finds the types runs none of the tests, so what those use does not count. The
+/// classes that others in the file use are found in the same way.
+fn Plan.cs_found(mut p: Plan, nodes: Vec<Node>, v: CsView) {
+    for i in 0..nodes.len() {
+        if nodes[i].lang != .Cs || !nodes[i].facts.tests || p.graph.home[i] == 0 || v.lost[i] { continue }
+        let t = p.graph.set("what ${nodes[i].path} declares")
+        p.graph.hash[t] = p.graph.raw[i].clone()
+        p.graph.tied.insert(t, p.graph.home[i])
     }
 }
 
@@ -1078,6 +1189,9 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
     let tested: Set<u64> = Set.new()
     for i in 0..nodes.len() { if nodes[i].lang == .Cs && nodes[i].facts.tests && p.graph.home[i] > 0 { tested.insert(p.graph.home[i]) } }
     let bases = test_bases(nodes, declared, p.graph.home, view)
+    p.cs_found(nodes, view)
+    p.cs_paged(nodes, man, declared, dirs, number, view)
+    if view.on { p.sees = view.sees.clone() }
     for i in 0..nodes.len() {
         if nodes[i].lang != .Cs { continue }
         for r in nodes[i].facts.refs { if declared.get_view(r) is .Some(held) { p.cs_link(view, held.clone(), i, r, false, 3, mut whole) } }
@@ -1112,7 +1226,7 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
             let known = p.graph.names.len()
             let set = p.graph.set("any cs file for ${nearest(dir_name(nodes[k].path), dirs) ?? ""}")
             p.graph.link(i, set)
-            if set == known { for j in 0..nodes.len() { if nodes[j].lang == .Cs && !test_name(nodes[j].path, .Cs) && view.can(p.graph.home, k, j) { p.graph.link(set, j) } } }
+            if set == known { for j in 0..nodes.len() { if nodes[j].lang == .Cs && !test_name(nodes[j].path, .Cs) && view.can(p.graph.home, k, j) { p.graph.link(set, p.graph.found(j)) } } }
         }
     }
     p.cs_apps(nodes, declared, view, mut whole)
@@ -1170,6 +1284,8 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
     for i in 0..nodes.len() {
         // Xunit.DependencyInjection finds a class by the name of Startup.
         if nodes[i].lang != .Cs || !(nodes[i].facts.refs.contains("!setup") || nodes[i].facts.defs.contains("Startup") && tested.contains(p.graph.home[i])) { continue }
+        // In no project, so it runs with none.
+        if view.lost[i] { continue }
         if p.graph.home[i] == 0 { ambient.push(i) } else if nearest(dir_name(nodes[i].path), dirs) is .Some(home) { setups.push((i, home.clone())) }
     }
     for i in 0..nodes.len() {
@@ -2000,7 +2116,7 @@ fn Plan.told(mut p: Plan, nodes: Vec<Node>, dirs: Set<str>, rules: Vec<Rule>, i:
 /// Works out who depends on whom. `man` has the text of the manifests by path.
 /// `env` has the variables that are set, by name.
 pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
-    let g = Graph { names: [], hash: [], out: [], index: Map.new(), raw: [n.raw.clone() for n in nodes], home: Vec.filled(nodes.len(), 0), fences: [[]], fence: Map.new(), files: nodes.len(), platforms: [], stems: Map.new(), js_tests: Set.new(), js_settings: Map.new() }
+    let g = Graph { names: [], hash: [], out: [], index: Map.new(), raw: [n.raw.clone() for n in nodes], home: Vec.filled(nodes.len(), 0), fences: [[]], fence: Map.new(), tied: Map.new(), files: nodes.len(), platforms: [], stems: Map.new(), js_tests: Set.new(), js_settings: Map.new() }
     for i in 0..nodes.len() {
         g.names.push(nodes[i].path.clone())
         g.hash.push(nodes[i].code.clone())
@@ -2044,7 +2160,9 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
     cs(nodes, man, mut p)
     for l in code_langs() {
         let any = p.graph.set(any_of(l))
-        for i in 0..nodes.len() { if (nodes[i].lang == l && !p.lost.contains(i) && !test_name(nodes[i].path, l) && !p.graph.js_tests.contains(nodes[i].path)) || (nodes[i].lang == .Inert && l == .Ts && ends_with_any(nodes[i].path, loads)) { p.graph.link(any, i) } }
+        for i in 0..nodes.len() {
+            if (nodes[i].lang == l && !p.lost.contains(i) && !test_name(nodes[i].path, l) && !p.graph.js_tests.contains(nodes[i].path)) || (nodes[i].lang == .Inert && l == .Ts && ends_with_any(nodes[i].path, loads)) { p.graph.link(any, if l == .Cs { p.graph.found(i) } else { i }) }
+        }
     }
     for i in 0..nodes.len() {
         if nodes[i].lang == .Inert {
@@ -2089,6 +2207,11 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
             }
             if is_script(nodes[i].path) {
                 scripts.push(i)
+                continue
+            }
+            // A page is compiled into its project, so it counts for who uses that.
+            if p.pages.get_cloned(i) is .Some(set) {
+                p.graph.link(set, i)
                 continue
             }
             let to = if data_scope(nodes[i].path) is .Some(l) { p.graph.set(data_of(l)) } else { shared }
@@ -2255,11 +2378,15 @@ pub fn is_script(path: str) -> bool {
 /// The manifests that `build` wants the text of.
 pub fn is_manifest(path: str) -> bool {
     let b = base_name(path)
-    b == "package.json" || b.ends_with(".nix") || (is_script(path) && Lang.of(path) == .Data) || path == RULES_FILE || is_browser_config(path) || is_jest_json(path) || ["pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"].any({ x => x == b }) || b.starts_with(".mocharc.") || (b.starts_with("tsconfig") && b.ends_with(".json")) || b == "jsconfig.json" || b.ends_with(".csproj") || b.ends_with(".props") || b.ends_with(".targets") || b == "global.json" || b == "go.mod" || b == "Cargo.toml" || b == "package.blood" || b == "workspace.blood" || b == "lakefile.toml" || b == "lakefile.lean" || (b.ends_with(".cfg") && b != "setup.cfg")
+    b == "package.json" || b.ends_with(".nix") || (is_script(path) && Lang.of(path) == .Data) || path == RULES_FILE || is_browser_config(path) || is_jest_json(path) || ["pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"].any({ x => x == b }) || b.starts_with(".mocharc.") || (b.starts_with("tsconfig") && b.ends_with(".json")) || b == "jsconfig.json" || b.ends_with(".csproj") || b.ends_with(".props") || b.ends_with(".targets") || b == "global.json" || b == "go.mod" || b == "Cargo.toml" || b == "package.blood" || b == "workspace.blood" || b == "lakefile.toml" || b == "lakefile.lean" || b.ends_with(".razor") || b.ends_with(".cshtml") || (b.ends_with(".cfg") && b != "setup.cfg")
 }
 
 /// Whether a process behind the fence can load the file. Sets of files are open to all.
-pub fn Graph.open_to(g: Graph, fence: u64, node: u64) -> bool { fence == 0 || node >= g.files || g.home[node] == 0 || g.fences[fence][g.home[node]] }
+pub fn Graph.open_to(g: Graph, fence: u64, node: u64) -> bool {
+    if fence == 0 { return true }
+    let home = if node < g.files { g.home[node] } else { g.tied.get(node) ?? 0 }
+    home == 0 || g.fences[fence][home]
+}
 
 const UNSEEN: u64 = std.u64.MAX
 
