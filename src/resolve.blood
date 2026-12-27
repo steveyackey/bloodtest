@@ -1275,6 +1275,12 @@ fn Plan.cs_named(p: Plan, nodes: Vec<Node>, declared: Map<str, Vec<u64>>, v: CsV
     out
 }
 
+/// Whether a project file, in small letters, has a tool for tests. Its name stands at the start of a value:
+/// `opportunity.sql` has the letters of TUnit too.
+fn says_test_tool(text: str) -> bool {
+    text.contains("<istestproject>true") || ["microsoft.net.test.sdk", "xunit", "nunit", "mstest", "tunit"].any({ t => text.contains("\"$t") || text.contains("'$t") })
+}
+
 /// Whether a project file can take in what is in a folder with a dot of the project in `home`: it names that,
 /// has files listed by a `*` of its own, or changes what is left out.
 fn takes_hidden(path: str, text: str, home: str, hidden: str) -> bool {
@@ -1523,7 +1529,7 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, given: Set<u64>, mut p: Plan) {
         for h in projects.keys_view() {
             let file_ = projects.get(h) ?? ""
             let text = std.text.ascii_lower_str(man.get(file_) ?? "")
-            if std.text.ascii_lower_str(base_name(file_)).contains("test") || ["microsoft.net.test.sdk", "xunit", "nunit", "mstest", "tunit", "<istestproject>true"].any({ t => text.contains(t) }) { helps.insert(number.get(h) ?? 0) }
+            if std.text.ascii_lower_str(base_name(file_)).contains("test") || says_test_tool(text) { helps.insert(number.get(h) ?? 0) }
         }
         for k in number.len() + 1..view.sees.len() { helps.insert(k) }
         p.cs_asks(nodes, declared, view, helps)

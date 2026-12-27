@@ -1189,3 +1189,8 @@ test "python: a browser test counts for all code, and no other test does" {
     }
     for f in ["W/Home.cs", "app/views.py", "ui/main.ts"] { assert !code_seen(p, "unit/test_c.py", f) }
 }
+
+test "c#: a project is for tests by its tools and not by letters of a file's name" {
+    for t in ["<packagereference include=\"tunit\" />", "<packagereference include='xunit.assert' />", "<project sdk=\"mstest.sdk/3.8\">", "<istestproject>true</istestproject>"] { assert says_test_tool(t) }
+    assert !says_test_tool("<content include=\"sql/get_active_opportunity.sql\" />")
+}
