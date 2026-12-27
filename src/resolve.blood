@@ -1163,12 +1163,12 @@ fn Plan.cs_found(mut p: Plan, nodes: Vec<Node>, v: CsView) {
 /// A test that asks for a type by a call may get it from a container that was filled where no name leads.
 /// So that reaches what stands behind the type, and behind all that this uses. Code of the app that asks
 /// is handed its container by who starts it, and a test that has one filled reaches who does that.
-/// `tested`: the projects with tests.
+/// `tested`: the projects with tests, or that say they are for those.
 fn Plan.cs_asks(mut p: Plan, nodes: Vec<Node>, declared: Map<str, Vec<u64>>, v: CsView, tested: Set<u64>) {
     let next: Vec<u64> = []
     let met: Set<u64> = Set.new()
     for i in 0..nodes.len() {
-        if nodes[i].lang != .Cs || (v.on && !v.lost[i] && !nodes[i].facts.tests && !tested.contains(p.graph.home[i])) { continue }
+        if nodes[i].lang != .Cs || (v.on && !v.lost[i] && !nodes[i].facts.tests && p.graph.home[i] > 0 && !tested.contains(p.graph.home[i])) { continue }
         let all = nodes[i].facts.refs.contains("!asks")
         let names: Vec<str> = []
         for r in nodes[i].facts.refs { if r.starts_with("!asks ") { names.push(r[6..r.len()].clone()) } else if all { names.push(r.clone()) } }
@@ -1209,6 +1209,15 @@ fn Plan.cs_named(p: Plan, nodes: Vec<Node>, declared: Map<str, Vec<u64>>, v: CsV
     out
 }
 
+/// Whether a project file can take in what is in a folder with a dot of the project in `home`: it names that,
+/// has files listed by a `*` of its own, or changes what is left out.
+fn takes_hidden(path: str, text: str, home: str, hidden: str) -> bool {
+    if !ends_with_any(path, [".csproj", ".props", ".targets"]) { return false }
+    if text.contains(hidden) || text.contains("DefaultItemExcludesInProjectFolder") { return true }
+    if path.ends_with(".csproj") && dir_name(path) != home { return false }
+    includes(text, "Compile").any { c => c.contains("*") && !c.starts_with("..") }
+}
+
 /// The first folder of a path that begins with a dot, or nothing.
 fn dotted_dir(path: str) -> str {
     let parts = path.split("/")
@@ -1216,10 +1225,57 @@ fn dotted_dir(path: str) -> str {
     ""
 }
 
-fn hold_at_name(mut m: Map<str, Vec<u64>>, k: str, i: u64) {
-    let held = m.remove(k) ?? []
-    held.push(i)
-    m.insert(k.clone(), move held)
+/// A type within another goes by the name of that, but for who has it as a base in another file. That one
+/// says the outer name too, or has it by its own bases, as another part of it, or by a `using` for all
+/// files: a `Request` in each of many handlers is no base of the others.
+fn cs_inner(nodes: Vec<Node>, mut declared: Map<str, Vec<u64>>) {
+    // By the outer and the inner name.
+    let within: Map<str, Vec<u64>> = Map.new()
+    let inner: Set<str> = Set.new()
+    for i in 0..nodes.len() {
+        if nodes[i].lang != .Cs { continue }
+        for d in nodes[i].facts.defs {
+            if !d.starts_with("~") { continue }
+            let name = d[1..d.len()].clone()
+            for o in nodes[i].facts.defs {
+                if o.starts_with("~") { continue }
+                let held = within.remove("$o.$name") ?? []
+                held.push(i)
+                within.insert("$o.$name", move held)
+            }
+            inner.insert(name)
+        }
+    }
+    if inner.is_empty() { return }
+    let all: Set<str> = Set.new()
+    for n in nodes { if n.lang == .Cs && n.facts.ambient { for r in n.facts.refs { all.insert(r.clone()) } } }
+    let found: Set<str> = Set.new()
+    for k in 0..nodes.len() {
+        if nodes[k].lang != .Cs { continue }
+        let bases = [b.clone() for b in nodes[k].facts.bases if inner.contains(b)]
+        if bases.is_empty() { continue }
+        let says: Set<str> = Set.new()
+        for r in nodes[k].facts.refs { says.insert(r.clone()) }
+        for r in nodes[k].facts.defs { says.insert(r.clone()) }
+        for r in all.items_view() { says.insert(r.clone()) }
+        // What a base has within is known below it by its bare name.
+        let next = nodes[k].facts.bases.clone()
+        let met: Set<str> = Set.new()
+        while next.len() > 0 {
+            let b = next.pop() ?? break
+            if !met.insert(b.clone()) { continue }
+            says.insert(b.clone())
+            for j in declared.get(b) ?? [] { next.append_cloned(nodes[j].facts.bases) }
+        }
+        for b in bases { for o in says.items_view() { for i in within.get("$o.$b") ?? [] { if i != k { found.insert("$i $b") } } } }
+    }
+    for f in found.items_view() {
+        let parts = f.split(" ")
+        let i = std.num.parse_u64(parts[0]) catch { std.Malformed { .. } => continue, std.Overflow { .. } => continue }
+        let held = declared.remove(parts[1]) ?? []
+        if !held.contains(i) { held.push(i) }
+        declared.insert(parts[1].clone(), move held)
+    }
 }
 
 fn hold_at(mut m: Map<u64, Vec<u64>>, k: u64, i: u64) {
@@ -1243,21 +1299,7 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, given: Set<u64>, mut p: Plan) {
             declared.insert(d.clone(), move held)
         }
     }
-    // A type within another goes by the name of that, but for who has it as a base in another file. That
-    // one says the outer name too: a `Request` in each of many handlers is no base of the others.
-    let heirs: Map<str, Vec<u64>> = Map.new()
-    for i in 0..nodes.len() { if nodes[i].lang == .Cs { for b in nodes[i].facts.bases { hold_at_name(mut heirs, b, i) } } }
-    for i in 0..nodes.len() {
-        if nodes[i].lang != .Cs { continue }
-        for d in nodes[i].facts.defs {
-            if !d.starts_with("~") { continue }
-            let outer = [o.clone() for o in nodes[i].facts.defs if !o.starts_with("~")]
-            if !(heirs.get(d[1..d.len()]) ?? []).any({ k => k != i && outer.any({ o => nodes[k].facts.refs.contains(o) }) }) { continue }
-            let held = declared.remove(d[1..d.len()]) ?? []
-            if !held.contains(i) { held.push(i) }
-            declared.insert(d[1..d.len()].clone(), move held)
-        }
-    }
+    cs_inner(nodes, mut declared)
     let projects: Map<str, str> = Map.new()
     let dirs: Set<str> = Set.new()
     for m in man.keys_view() {
@@ -1288,7 +1330,7 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, given: Set<u64>, mut p: Plan) {
         // No project takes in what is in a folder such as `.claude`, unless it says so.
         let own = nodes[i].path[(if home.is_empty() { 0 } else { home.len() + 1 })..nodes[i].path.len()].clone()
         let hidden = dotted_dir(own)
-        if told.known && !hidden.is_empty() && !man.keys_view().any({ m => ends_with_any(m, [".csproj", ".props", ".targets"]) && (man.get(m) ?? "").contains(hidden) }) {
+        if told.known && !told.listed && !hidden.is_empty() && !shared_file(nodes[i].path, told.shared) && !man.keys_view().any({ m => takes_hidden(m, man.get(m) ?? "", home, hidden) }) {
             view.lost[i] = true
             continue
         }
@@ -1408,7 +1450,17 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, given: Set<u64>, mut p: Plan) {
             if set == known { for j in 0..nodes.len() { if nodes[j].lang == .Cs && !test_name(nodes[j].path, .Cs) && view.can(p.graph.home, k, j) { p.graph.link(set, p.graph.found(j)) } } }
         }
     }
-    if p.behind.len() > 0 { p.cs_asks(nodes, declared, view, tested) }
+    if p.behind.len() > 0 {
+        // Helpers of tests can have a project of their own, and a file can be taken in by several.
+        let helps = tested.clone()
+        for h in projects.keys_view() {
+            let file_ = projects.get(h) ?? ""
+            let text = std.text.ascii_lower_str(man.get(file_) ?? "")
+            if std.text.ascii_lower_str(base_name(file_)).contains("test") || ["microsoft.net.test.sdk", "xunit", "nunit", "mstest", "tunit", "<istestproject>true"].any({ t => text.contains(t) }) { helps.insert(number.get(h) ?? 0) }
+        }
+        for k in number.len() + 1..view.sees.len() { helps.insert(k) }
+        p.cs_asks(nodes, declared, view, helps)
+    }
     p.cs_apps(nodes, declared, view, mut whole)
     for i in 0..nodes.len() { if view.lost[i] { p.lost.insert(i) } }
     // What a call finds by reflection: every class of a kind, also by way of another class.

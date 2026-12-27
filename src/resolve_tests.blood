@@ -1026,3 +1026,57 @@ test "c#: what is in a folder with a dot is in no project, unless that says so" 
     assert hidden("") == "S/Order.cs T/ATests.cs"
     assert hidden("<ItemGroup><Compile Include=\".notes/**/*.cs\" /></ItemGroup>").contains("S/.notes/Shop.cs")
 }
+
+test "c#: a type below another has what is within that as a base" {
+    let p = plan_of([
+        Src { path: "S/S.csproj", text: "<Project></Project>" },
+        Src { path: "S/Outer.cs", text: "public class Outer { public class Shared { } }" },
+        Src { path: "S/Mid.cs", text: "public class Mid : Outer { }" },
+        Src { path: "S/Use.cs", text: "public class Use { object o = new Mid(); }" },
+        Src { path: "S/Heir.cs", text: "public class Heir : Mid { class In : Shared { } }" },
+        Src { path: "T/T.csproj", text: "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../S/S.csproj\" /></Project>" },
+        Src { path: "T/ATests.cs", text: "public class ATests { [Test] public void A() { Outer.Shared s = Make.One(); } }" },
+    ])
+    assert uses(p, "T/ATests.cs").contains("S/Heir.cs")
+}
+
+test "c#: a type within another is a base by a using for all files" {
+    let p = plan_of([
+        Src { path: "S/S.csproj", text: "<Project></Project>" },
+        Src { path: "S/Outer.cs", text: "public class Outer { public class Shared { } }" },
+        Src { path: "S/Usings.cs", text: "global using static Outer;" },
+        Src { path: "S/Heir.cs", text: "public class Heir : Shared { }" },
+        Src { path: "T/T.csproj", text: "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../S/S.csproj\" /></Project>" },
+        Src { path: "T/ATests.cs", text: "public class ATests { [Test] public void A() { Outer.Shared s = Make.One(); } }" },
+    ])
+    assert uses(p, "T/ATests.cs").contains("S/Heir.cs")
+}
+
+test "c#: a type within another is a base by a using of the file" {
+    let p = plan_of([
+        Src { path: "S/S.csproj", text: "<Project></Project>" },
+        Src { path: "S/Outer.cs", text: "public class Outer { public class Shared { } }" },
+        Src { path: "S/Heir.cs", text: "using static Outer; public class Heir : Shared { }" },
+        Src { path: "T/T.csproj", text: "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../S/S.csproj\" /></Project>" },
+        Src { path: "T/ATests.cs", text: "public class ATests { [Test] public void A() { Outer.Shared s = Make.One(); } }" },
+    ])
+    assert uses(p, "T/ATests.cs").contains("S/Heir.cs")
+}
+
+test "c#: a project of helpers for tests that asks a container reaches what is in it" {
+    let p = plan_of([
+        Src { path: "S/S.csproj", text: "<Project></Project>" },
+        Src { path: "S/IStore.cs", text: "public interface IStore { }" },
+        Src { path: "S/Store.cs", text: "public class Store : IStore { }" },
+        Src { path: "S/Setup.cs", text: "public static class Setup { public static void Fill(C s) { s.Add<IStore, Store>(); } }" },
+        Src { path: "H/Test.Help.csproj", text: "<Project><ProjectReference Include=\"../S/S.csproj\" /></Project>" },
+        Src { path: "H/Help.cs", text: "public static class Help { public static object Get(P p) { return p.GetService<IStore>(); } }" },
+        Src { path: "T/T.csproj", text: "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../S/S.csproj\" /><ProjectReference Include=\"../H/Test.Help.csproj\" /></Project>" },
+        Src { path: "T/ATests.cs", text: "public class ATests { [Test] public void A() { Help.Get(p); } }" },
+    ])
+    assert uses(p, "T/ATests.cs").contains("S/Store.cs")
+}
+
+test "c#: a project that lists its files by a star takes in folders with a dot" {
+    for x in ["<Compile Include=\"**/*.cs\" />", "<DefaultItemExcludesInProjectFolder></DefaultItemExcludesInProjectFolder>"] { assert hidden(x).contains("S/.notes/Shop.cs") }
+}

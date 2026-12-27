@@ -1135,6 +1135,7 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
     let quotes = cs_quotes(d)
     // `$"{f("a")} {B.C}"` has strings in a string, so where text ends is not known in this file.
     let filled = quotes.any({ q => cs_fills(d, q.0) && cs_open(d[q.0..q.1]) })
+    let scripted = has(d, "CSharpScript")
     // Properties and fields, which can have the name of a class.
     let held: Set<str> = Set.new()
     for i in 1..words.len() {
@@ -1202,7 +1203,8 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
         while quoted < quotes.len() && quotes[quoted].1 < words[i].from { quoted += 1 }
         let said = quoted < quotes.len() && quotes[quoted].0 < words[i].from
         // Text says no type, but for what is filled in, and a name with dots that a type can be found by.
-        let text_ = said && !filled && !cs_fills(d, quotes[quoted].0) && !(at(d, words[i].from - 1) == '.' || at(d, words[i].to) == '.')
+        // One with a `;` can be code that a test compiles.
+        let text_ = said && !filled && !scripted && !cs_fills(d, quotes[quoted].0) && !(at(d, words[i].from - 1) == '.' || at(d, words[i].to) == '.') && !has(d[quotes[quoted].0..quotes[quoted].1], ";")
         if text_ && words[i].from >= bound { continue }
         if upper(at(std.bytes.of_str(w), 0)) && !(i > 0 && cs_property(d, words[i - 1], words[i])) {
             let on = cs_called_on(d, words, i)

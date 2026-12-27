@@ -323,3 +323,9 @@ test "c#: a word in a text is no use of the class with its name" {
     let d = r"$"
     for s in ["Result.Size", "\"x\" + Result.Size", "$d\"{Result.Size}\"", "$d@\"{Result.Size}\"", "$d\"{f(\"a\")} {Result.Size}\"", "Type.GetType(\"Shop.Result, Shop\")"] { assert facts("a.cs", "class A { string s = $s; }").refs.contains("Result") }
 }
+
+test "c#: code in a text still counts" {
+    for s in ["\"class B : Result { int N; }\"", "CSharpScript.EvaluateAsync(\"new Result()\")"] { assert facts("a.cs", "class A { object s = $s; }").refs.contains("Result") }
+    // A character that is a quote starts no text.
+    assert facts("a.cs", "class A { char c = '\"'; Result r = Result.Of('\"'); }").refs.contains("Result")
+}
