@@ -449,6 +449,10 @@ fn py_facts(path: str, d: [u8], mut f: Facts) {
             for name in move py_names(list) { f.refs.push(name) }
         }
     }
+    if has(d, ">>> ") { f.refs.push("!doctest") }
+    if ["entry_points(", "pkg_resources", "stevedore", "load_setuptools_entrypoints"].any({ w => has(d, w) }) { f.refs.push("!entries") }
+    // Django loads these by name, and `shop` alone is no module by its look.
+    let apps = has(d, "INSTALLED_APPS")
     // The fixture of pytest-playwright, which nothing imports.
     if has(d, "page.goto(") && text(d).lines().any({ l => l.trim().contains("def test") && std.text.split_whitespace(l.replace("(", " ").replace(",", " ").replace(")", " ").replace(":", " ")).contains("page") }) { f.refs.push("!browser") }
     // Modules named in strings: mock.patch("app.db.connect"), settings, plug-ins.
@@ -459,9 +463,50 @@ fn py_facts(path: str, d: [u8], mut f: Facts) {
         while e < d.len() && e - i < 200 && (is_word(d[e]) || d[e] == '.') { e += 1 }
         if at(d, e) != q { continue }
         let s = text(d[i + 1..e])
+        if apps && !s.is_empty() { f.refs.push("!app $s") }
         if is_dotted(s) { f.refs.push(s) }
     }
+    if starts_programs(.Py, d) { for w in py_started(d) { f.refs.push("!runs $w") } }
+    if base_name(path) == "setup.py" && has(d, "pytest11") { f.refs.push("!pytest11") }
+    if base_name(path) == "setup.py" { for l in py_strings(d) { if entry_of(l) is .Some(x) { f.refs.push("!entry ${x.0} ${x.1}") } } }
     if has(d, "import_module") || places(d, "__import__(").any({ p => at(d, p + 11) != '"' && at(d, p + 11) != '\'' }) || has(d, "pytest_plugins") || has(d, "iter_modules") || has(d, "run_module") { f.opaque = true }
+}
+
+/// The strings on one line each.
+fn py_strings(d: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < d.len() {
+        let q = d[i]
+        i += 1
+        if q != '"' && q != '\'' { continue }
+        let e = i
+        while e < d.len() && e - i < 300 && d[e] != q && d[e] != '\n' { e += 1 }
+        if at(d, e) != q || e == i { continue }
+        out.push(text(d[i..e]))
+        i = e + 1
+    }
+    out
+}
+
+/// The programs that strings can start: the first word of each.
+fn py_started(d: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in py_strings(d) {
+        let w = std.text.split_whitespace(s).get(0) ?? continue
+        if std.bytes.of_str(w).all({ c => is_word(c) || c == '-' }) && !out.contains(w) { out.push(w.clone()) }
+    }
+    out
+}
+
+/// Of `name = "a.b:run"`, as a line of settings or `name=a.b:run`, the name and the module.
+pub fn entry_of(line: str) -> Option<(str, str)> {
+    let at = line.find("=") ?? return .None
+    let name = line[0..at].trim().replace("\"", "").replace("'", "")
+    let rest = line[at + 1..line.len()].clone()
+    let to = rest.split("#")[0].split("[")[0].split(":")[0].trim().replace("\"", "").replace("'", "")
+    let plain = !name.is_empty() && !to.is_empty() && !name.contains(" ") && std.bytes.of_str(to).all({ c => is_word(c) || c == '.' })
+    if plain { .Some((name, to)) } else { .None }
 }
 
 fn upper(b: u8) -> bool { (b >= 'A' && b <= 'Z') || b == '_' || b >= 128 }

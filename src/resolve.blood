@@ -810,7 +810,57 @@ fn js(nodes: Vec<Node>, man: Map<str, str>, packages: Vec<JsPackage>, mut p: Pla
 
 // Python
 
-fn py(nodes: Vec<Node>, mut p: Plan) {
+/// Links code to the module of this name and the packages that it is in.
+fn py_link(mut g: Graph, modules: Map<str, Vec<u64>>, i: u64, to: str) {
+    let name = ""
+    for part in to.split(".") {
+        if !name.is_empty() { name.push(".") }
+        name.push(part)
+        if modules.get_view(name) is .Some(held) { for j in held.view_of() { g.link(i, j) } }
+    }
+}
+
+/// Links code to what is loaded by a name in settings: apps of Django, what an installed package offers,
+/// and the steps of Alembic.
+fn py_named(nodes: Vec<Node>, says: Vec<PySays>, modules: Map<str, Vec<u64>>, mut p: Plan) {
+    let entries: Vec<(str, str)> = []
+    for s in says { entries.append_cloned(s.entries) }
+    for n in nodes {
+        for r in n.facts.refs {
+            if !r.starts_with("!entry ") { continue }
+            let x = r.split(" ")
+            entries.push((x[1].clone(), x[2].clone()))
+        }
+    }
+    let steps: Vec<str> = []
+    for n in nodes { if base_name(n.path) == "env.py" && nodes.any({ o => under(o.path, in_dir(dir_name(n.path), "versions")) }) { steps.push(dir_name(n.path)) } }
+    for i in 0..nodes.len() {
+        if nodes[i].lang != .Py { continue }
+        for r in nodes[i].facts.refs {
+            if r == "!entries" { for e in entries { py_link(mut p.graph, modules, i, e.1) } }
+            if r.starts_with("!runs ") { for e in entries { if e.0 == r[6..r.len()] { py_link(mut p.graph, modules, i, e.1) } } }
+            if r.starts_with("!app ") {
+                let app = r[5..r.len()].clone()
+                for j in modules.get(app.split(".apps")[0]) ?? [] {
+                    if base_name(nodes[j].path) != "__init__.py" { continue }
+                    let set = p.graph.set("django app ${dir_name(nodes[j].path)}")
+                    p.graph.link(i, set)
+                    for k in 0..nodes.len() { if nodes[k].lang == .Py && under(nodes[k].path, dir_name(nodes[j].path)) && !test_name(nodes[k].path, .Py) && base_name(nodes[k].path) != "conftest.py" { p.graph.link(set, k) } }
+                }
+            }
+            if r == "alembic" || r.starts_with("alembic.") {
+                for d in steps {
+                    if under(nodes[i].path, d) { continue }
+                    let set = p.graph.set("alembic $d")
+                    p.graph.link(i, set)
+                    for k in 0..nodes.len() { if nodes[k].lang == .Py && under(nodes[k].path, d) { p.graph.link(set, k) } }
+                }
+            }
+        }
+    }
+}
+
+fn py(nodes: Vec<Node>, move says: Vec<PySays>, mut p: Plan) {
     // Which folder an import starts from depends on settings that are not read here, so a module
     // is found by any end of its path.
     let modules: Map<str, Vec<u64>> = Map.new()
@@ -831,6 +881,12 @@ fn py(nodes: Vec<Node>, mut p: Plan) {
     let marks: Vec<str> = ["pyproject.toml", "pytest.ini", "tox.ini", "setup.cfg", "setup.py"]
     for n in nodes { if marks.contains(base_name(n.path)) { homes.insert(dir_name(n.path)) } }
     let any = p.graph.set(any_of(.Py))
+    // An add-on of pytest that a `setup.py` here offers is loaded by every test once it is installed.
+    for n in nodes {
+        if !n.facts.refs.contains("!pytest11") { continue }
+        says.push(PySays { dir: dir_name(n.path), loads: [r.split(" ")[2].clone() for r in n.facts.refs if r.starts_with("!entry ")], doctests: false, entries: [] })
+    }
+    py_named(nodes, says, modules, mut p)
     for i in 0..nodes.len() {
         if nodes[i].lang != .Py { continue }
         let path = nodes[i].path.clone()
@@ -840,7 +896,7 @@ fn py(nodes: Vec<Node>, mut p: Plan) {
             let _ = p.graph.link_file(i, in_dir(d, "conftest.py"))
         }
         for r in nodes[i].facts.refs {
-            if r.starts_with("@") || r.starts_with("%") || r.starts_with(r"$") { continue }
+            if r.starts_with("@") || r.starts_with("%") || r.starts_with("!") || r.starts_with(r"$") { continue }
             if r.starts_with(".") {
                 let dots: u64 = 0
                 while dots < r.len() && r.byte(dots) == '.' { dots += 1 }
@@ -865,10 +921,12 @@ fn py(nodes: Vec<Node>, mut p: Plan) {
                 if modules.get_view(name) is .Some(held) { for j in held.view_of() { p.graph.link(i, j) } }
             }
         }
-        if (test_name(path, .Py) && nodes[i].facts.tests) || p.graph.js_tests.contains(path) {
+        let doctest = nodes[i].facts.refs.contains("!doctest") && says.any({ s => s.doctests && under(path, s.dir) })
+        if (test_name(path, .Py) && nodes[i].facts.tests) || p.graph.js_tests.contains(path) || doctest {
             let home = nearest(dir, homes) ?? ""
             let u = p.unit(.Pytest, home, below(path, home), path, .Py)
             p.graph.link(u, i)
+            for s in says { if under(path, s.dir) { for m in s.loads { py_link(mut p.graph, modules, u, m) } } }
         }
     }
 }
@@ -2884,7 +2942,7 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
     }
     js(nodes, man, packages, mut p)
     js_programs(nodes, man, mut p.graph)
-    py(nodes, mut p)
+    py(nodes, move py_says(man), mut p)
     readers(nodes, man, rules, mut p)
     go(nodes, man, mut p)
     packs(nodes, man, .Rust, "Cargo.toml", .Cargo, mut p)

@@ -159,6 +159,48 @@ fn py_tests(nodes: Vec<Node>, man: Map<str, str>, mut out: Set<str>) {
     }
 }
 
+/// What the settings of a folder of Python say that runs without an import: the modules that all its tests
+/// load, whether text with `>>>` is a test, and what an installed package offers by name.
+pub struct PySays { dir: str, loads: Vec<str>, doctests: bool, entries: Vec<(str, str)> }
+
+pub fn py_says(man: Map<str, str>) -> Vec<PySays> {
+    let out: Vec<PySays> = []
+    for m in man.keys_view() {
+        let known = ["pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"].any({ b => b == base_name(m) })
+        if !known { continue }
+        let s = PySays { dir: dir_name(m), loads: [], doctests: false, entries: [] }
+        let section = ""
+        let group = ""
+        for l in (man.get(m) ?? "").lines() {
+            let t = l.trim()
+            if t.starts_with("#") || t.starts_with(";") { continue }
+            if t.starts_with("[") && !t.contains("=") {
+                section = t.replace("[", "").replace("]", "").replace("\"", "").replace("'", "")
+                group = section.clone()
+                continue
+            }
+            if section.contains("pytest") {
+                if t.contains("--doctest-modules") { s.doctests = true }
+                if t.starts_with("DJANGO_SETTINGS_MODULE") { if entry_of(t) is .Some(x) { s.loads.push(x.1.clone()) } }
+                let words = std.text.split_whitespace(t.replace("\"", " ").replace("'", " ").replace(",", " ").replace("=", " "))
+                for i in 1..words.len() { if words[i - 1] == "-p" && !words[i].starts_with("no:") { s.loads.push(words[i].clone()) } }
+            }
+            let offers = ["scripts", "entry-points", "entry_points", "plugins"].any({ w => section.contains(w) })
+            if !offers { continue }
+            // In setup.cfg a group is a line of its own.
+            if t.ends_with("=") {
+                group = t[0..t.len() - 1].trim().clone()
+                continue
+            }
+            let x = entry_of(t) ?? continue
+            if group.contains("pytest11") { s.loads.push(x.1.clone()) }
+            s.entries.push((x.0.clone(), x.1.clone()))
+        }
+        if !s.loads.is_empty() || s.doctests || !s.entries.is_empty() { out.push(move s) }
+    }
+    out
+}
+
 /// What settings of Jest say of its tests: where they lie, and patterns of both kinds.
 struct JestSays { root: str, matches: Vec<str>, regexes: Vec<str> }
 

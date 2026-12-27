@@ -1418,3 +1418,69 @@ test "a test counts for the program that it starts" {
     assert uses(of, "test/built.test.ts").contains("src/deep.ts")
     assert uses(of, "test/says.test.ts") == "test/says.test.ts"
 }
+
+/// The tests in Python that count when `path` changes.
+fn py_hit(path: str, files: Vec<Src>) -> str {
+    let p = plan_of(files)
+    let to = p.graph.index.get(path) ?? 0
+    std.text.join([u.name.clone() for u in p.units if reach(p.graph, u.node)[to].is_some()], " ")
+}
+
+test "python: what settings name is loaded without an import" {
+    let one = Src { path: "tests/test_a.py", text: "def test_a(x): pass" }
+    let plug = Src { path: "app/plug.py", text: "import app.deep" }
+    let deep = Src { path: "app/deep.py", text: "" }
+    let empty = Src { path: "app/__init__.py", text: "" }
+    for s in [
+        ("pyproject.toml", "[tool.pytest.ini_options]\naddopts = \"-q -p app.plug\""),
+        ("pytest.ini", "[pytest]\naddopts = -p app.plug"),
+        ("pytest.ini", "[pytest]\nDJANGO_SETTINGS_MODULE = app.plug"),
+        ("pyproject.toml", "[project.entry-points.pytest11]\nx = \"app.plug\""),
+        ("setup.cfg", "[options.entry_points]\npytest11 =\n    x = app.plug"),
+        ("setup.py", "setup(entry_points={'pytest11': ['x = app.plug']})"),
+    ] { assert py_hit("app/deep.py", [one.clone(), plug.clone(), deep.clone(), empty.clone(), Src { path: s.0.clone(), text: s.1.clone() }]) == "tests/test_a.py" }
+    assert py_hit("app/deep.py", [one, plug, deep, empty, Src { path: "pytest.ini", text: "[pytest]\naddopts = -p no:app.plug" }]) == ""
+}
+
+test "python: what a package offers by name" {
+    let of: Vec<Src> = [
+        Src { path: "pyproject.toml", text: "[project]\nname = \"app\"\n[project.scripts]\ntool = \"app.cli:main\"\n[project.entry-points.\"app.plugs\"]\nred = \"app.red:Red\"" },
+        Src { path: "app/__init__.py", text: "" },
+        Src { path: "app/cli.py", text: "" },
+        Src { path: "app/red.py", text: "" },
+        Src { path: "app/load.py", text: "from importlib.metadata import entry_points\nALL = entry_points(group='app.plugs')" },
+        Src { path: "tests/test_cli.py", text: "import subprocess\ndef test_a(): subprocess.run(['tool', '-h'])" },
+        Src { path: "tests/test_load.py", text: "from app.load import ALL\ndef test_a(): pass" },
+        Src { path: "tests/test_none.py", text: "import app\ndef test_a(): print('tool')" },
+    ]
+    assert py_hit("app/cli.py", of) == "tests/test_cli.py tests/test_load.py"
+    assert py_hit("app/red.py", of) == "tests/test_load.py"
+}
+
+test "python: apps of django, steps of alembic and examples in text" {
+    let of: Vec<Src> = [
+        Src { path: "pytest.ini", text: "[pytest]\nDJANGO_SETTINGS_MODULE = proj.settings" },
+        Src { path: "proj/__init__.py", text: "" },
+        Src { path: "proj/settings.py", text: "INSTALLED_APPS = ['django.contrib.auth', 'shop', 'mail.apps.MailConfig']" },
+        Src { path: "shop/__init__.py", text: "" },
+        Src { path: "shop/views.py", text: "" },
+        Src { path: "mail/__init__.py", text: "" },
+        Src { path: "mail/apps.py", text: "" },
+        Src { path: "mail/models.py", text: "" },
+        Src { path: "other/__init__.py", text: "" },
+        Src { path: "other/a.py", text: "" },
+        Src { path: "tests/test_a.py", text: "def test_a(client): client.get('/')" },
+    ]
+    assert py_hit("shop/views.py", of) == "tests/test_a.py" && py_hit("mail/models.py", of) == "tests/test_a.py" && py_hit("other/a.py", of) == ""
+    let steps: Vec<Src> = [
+        Src { path: "pytest.ini", text: "[pytest]" },
+        Src { path: "db/env.py", text: "from alembic import context" },
+        Src { path: "db/versions/001_a.py", text: "from alembic import op" },
+        Src { path: "tests/test_up.py", text: "from alembic import command\ndef test_a(): command.upgrade(c, 'head')" },
+        Src { path: "tests/test_no.py", text: "def test_a(): pass" },
+    ]
+    assert py_hit("db/versions/001_a.py", steps) == "tests/test_up.py"
+    let says = Src { path: "app/a.py", text: "def f():\n    \"\"\"\n    >>> f()\n    1\n    \"\"\"\n    return 1" }
+    assert py_hit("app/a.py", [says.clone(), Src { path: "pytest.ini", text: "[pytest]\naddopts = --doctest-modules" }]) == "app/a.py"
+    assert py_hit("app/a.py", [says, Src { path: "pytest.ini", text: "[pytest]" }]) == ""
+}
