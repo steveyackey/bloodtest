@@ -239,3 +239,14 @@ test "c#: what is called or run without its name being said" {
     for s in ["[Before(Assembly)]", "[Before(TestSession)]", "[BeforeEvery(Test)]", "[BeforeTestRun]"] { assert facts("a.cs", "class A { $s public static void B() { } }").refs.contains("!setup") }
     assert !facts("a.cs", "class A { [Before(Test)] public void B() { } }").refs.contains("!setup")
 }
+
+test "c#: a sentence in a string declares nothing" {
+    let q = "\""
+    for s in ["Log($q Saving order record for {OrderId}$q)", "Log($q the class Name (x)$q)", "Log(@$q a $q$q record for {A}$q)", "Log($q$q$q a $q record for {A}$q$q$q)", "Log($q a \\$q record for {A}$q)"] {
+        let f = facts("a.cs", "class A { void F() { $s; } } class B { }")
+        assert f.defs == ["A", "B"] && !f.ambient
+    }
+    // What is no string ends in its line, and then all counts.
+    assert facts("a.cs", "class A { } $q\n class B { }").defs == ["A", "B"]
+    assert facts("a.cs", "class A { char c = '$q'; } class order { }").ambient
+}

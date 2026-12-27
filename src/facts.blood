@@ -469,7 +469,7 @@ fn upper(b: u8) -> bool { (b >= 'A' && b <= 'Z') || b == '_' || b >= 128 }
 struct Tok { word: str, from: u64, to: u64 }
 
 /// The identifiers outside strings.
-fn cs_words(d: [u8]) -> Vec<Tok> {
+pub fn cs_words(d: [u8]) -> Vec<Tok> {
     let words: Vec<Tok> = []
     let i: u64 = 0
     while i < d.len() {
@@ -767,6 +767,56 @@ fn cs_method_of(d: [u8], from: u64) -> str {
     text(d[s..e])
 }
 
+/// Where the strings start and end, or nothing when that cannot be told of the whole file.
+fn cs_quotes(d: [u8]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < d.len() {
+        if d[i] == '\'' {
+            // A character: 'x', '\n', '\u0041'.
+            let e = i + 1
+            while e < d.len() && d[e] != '\'' && d[e] != '\n' { e += if d[e] == '\\' { 2 } else { 1 } }
+            i = e + 1
+            continue
+        }
+        if d[i] != '"' {
+            i += 1
+            continue
+        }
+        let s = i
+        let whole = i > 0 && d[i - 1] == '@' || i > 1 && d[i - 1] == '$' && d[i - 2] == '@'
+        let n: u64 = 0
+        while at(d, i + n) == '"' { n += 1 }
+        if n >= 3 && !whole {
+            // It ends where as many quotes stand again.
+            i += n
+            let run: u64 = 0
+            while i < d.len() && (run < n || d[i] == '"') {
+                run = if d[i] == '"' { run + 1 } else { 0 }
+                i += 1
+            }
+            if run < n { return [] }
+        } else {
+            i += 1
+            while i < d.len() {
+                if d[i] == '"' {
+                    if !whole || at(d, i + 1) != '"' { break }
+                    i += 1
+                } else if !whole {
+                    // Such a string ends in its line, so this was none.
+                    if d[i] == '\n' { return [] }
+                    if d[i] == '\\' { i += 1 }
+                }
+                i += 1
+            }
+            if i >= d.len() { return [] }
+            i += 1
+        }
+        out.push((s, i - 1))
+    }
+    out
+}
+
 /// The name of the delegate that is declared at a word: what its parameters follow, not what it gives
 /// back, as in `delegate Task<Run> Find<T>(T a);`.
 fn cs_delegate(d: [u8], words: Vec<Tok>, from: u64) -> str {
@@ -862,6 +912,8 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
     let marks = cs_attributes(d)
     let filed: Vec<str> = []
     let parted = words.any({ t => t.word == "partial" })
+    let quotes = cs_quotes(d)
+    let quoted: u64 = 0
     for i in 0..words.len() {
         if words[i].from < past { continue }
         let w = words[i].word.clone()
@@ -923,7 +975,9 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
             f.refs.push(w.clone())
             if words[i].from < bound { f.refs.push("&$w") }
         }
-        if kinds.contains(w) && i + 1 < words.len() {
+        while quoted < quotes.len() && quotes[quoted].1 < words[i].from { quoted += 1 }
+        let said = quoted < quotes.len() && quotes[quoted].0 < words[i].from
+        if !said && kinds.contains(w) && i + 1 < words.len() {
             let j = i + 1
             if kinds.contains(words[j].word) && j + 1 < words.len() { j += 1 }
             let gap = d[words[i].to..words[j].from]
