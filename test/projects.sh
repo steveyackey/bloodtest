@@ -2,7 +2,7 @@
 # Which projects of .NET can see each other, what reflection finds, and that nothing is missed: each
 # break is run with what was picked and with all there is. Takes the network for NuGet.
 #
-#     nix develop -c test/projects.sh [path of bloodtest]
+#     nix develop -c test/projects.sh [path of bloodtest [solution...]]
 set -euo pipefail
 
 bin=$(realpath "${1:-build/bloodtest}")
@@ -18,6 +18,31 @@ expect() {
     if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "WRONG $1"; echo "      wanted: $3"; echo "      got:    $2"; fails=$((fails + 1)); fi
 }
 
+picked() { "$bin" list --since HEAD | sed -n 's/^  \([^ ]*\)\.cs  (.*/\1/p' | sed 's/.*\///' | xargs; }
+failed() { { "$bin" run "$@" 2>&1 || true; } | sed -n 's/.* \([0-9]*\) failed.*/\1/p' | tail -1; }
+# breaks FILE FROM TO TESTS: these are picked at least, and no others fail in a run of all.
+breaks() {
+    swap "$1" "$2" "$3"
+    local got t
+    got=" $(picked) "
+    for t in $4; do case "$got" in *" $t "*) ;; *) expect "$1 picks $t" "$got" "$t" ;; esac; done
+    local some
+    some=$(failed)
+    expect "$1: what fails had been picked" "$some" "$(failed --all)"
+    expect "$1: and it does fail" "$([ "$some" -gt 0 ] && echo yes)" yes
+    git checkout -q "$1"
+}
+# only FILE FROM TO TESTS: exactly these are picked.
+only() {
+    swap "$1" "$2" "$3"
+    expect "$1 picks no more than it must" "$(picked)" "$4"
+    git checkout -q "$1"
+}
+props='<TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings>'
+lib() { echo "<Project Sdk=\"Microsoft.NET.Sdk$1\"><PropertyGroup>$props</PropertyGroup><ItemGroup>$2</ItemGroup></Project>"; }
+nunit='<PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.0" /><PackageReference Include="NUnit" Version="4.3.2" /><PackageReference Include="NUnit3TestAdapter" Version="5.0.0" />'
+
+shop() {
 new shop
 put .gitignore <<<$'bin/\nobj/\n'
 put Core/Core.csproj <<<'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings></PropertyGroup><ItemGroup></ItemGroup></Project>'
@@ -65,22 +90,8 @@ put B.Tests/UserTests.cs <<<$'using NUnit.Framework;\npublic class UserTests : D
 git add -A
 git -c user.name=a -c user.email=a@a commit -qm x
 
-picked() { "$bin" list --since HEAD | sed -n 's/^  \([^ ]*\)\.cs  (.*/\1/p' | sed 's/.*\///' | xargs; }
-failed() { { "$bin" run "$@" 2>&1 || true; } | sed -n 's/.* \([0-9]*\) failed.*/\1/p' | tail -1; }
 expect "all pass" "$(failed)" 0
 
-# breaks FILE FROM TO TESTS: these are picked at least, and no others fail in a run of all.
-breaks() {
-    swap "$1" "$2" "$3"
-    local got t
-    got=" $(picked) "
-    for t in $4; do case "$got" in *" $t "*) ;; *) expect "$1 picks $t" "$got" "$t" ;; esac; done
-    local some
-    some=$(failed)
-    expect "$1: what fails had been picked" "$some" "$(failed --all)"
-    expect "$1: and it does fail" "$([ "$some" -gt 0 ] && echo yes)" yes
-    git checkout -q "$1"
-}
 breaks A.Tests/FakeTests.cs 'Size() => 5' 'Size() => 6' "FakeTests AllScanTests GenericScanTests HandedScanTests OneKitTests AliasTests"
 breaks Core/PartOne.cs 21 22 "OwnScanTests ShapeTests"
 breaks B.Tests/DbBase.cs '=> 1' '=> 3' "ChatTests UserTests"
@@ -93,12 +104,6 @@ breaks Kit/Info.cs 4 5 TwoKitTests
 
 expect "all pass again" "$(failed)" 0
 
-# only FILE FROM TO TESTS: exactly these are picked.
-only() {
-    swap "$1" "$2" "$3"
-    expect "$1 picks no more than it must" "$(picked)" "$4"
-    git checkout -q "$1"
-}
 only samples/Greeting.cs 100 101 ""
 only B.Tests/ThisTests.cs '=> 1' '=> 2' ThisTests
 only B.Tests/GreetTests.cs 28 29 GreetTests
@@ -136,11 +141,12 @@ only web/b.ts 1 2 ""
 only B.Tests/WordsTests.cs Not.Empty Not.Null WordsTests
 only samples/Greeting.cs 100 101 ""
 breaks docs/api/a.md one two DocsTests
+}
 
 # Tests that start an app, and code that is reached by a name that is easy to misread.
+host() {
 new host
 put .gitignore <<<$'bin/\nobj/\n'
-props='<TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings>'
 put Web/Web.csproj <<<"<Project Sdk=\"Microsoft.NET.Sdk.Web\"><PropertyGroup>$props</PropertyGroup></Project>"
 put Kit/Kit.csproj <<<"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup>$props</PropertyGroup><ItemGroup><PackageReference Include=\"Microsoft.AspNetCore.Mvc.Testing\" Version=\"10.0.0\" /></ItemGroup></Project>"
 put N.Tests/N.Tests.csproj <<<"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup>$props</PropertyGroup><ItemGroup><PackageReference Include=\"Microsoft.NET.Test.Sdk\" Version=\"17.14.0\" /><PackageReference Include=\"NUnit\" Version=\"4.3.2\" /><PackageReference Include=\"NUnit3TestAdapter\" Version=\"5.0.0\" /><PackageReference Include=\"Microsoft.AspNetCore.Mvc.Testing\" Version=\"10.0.0\" /><ProjectReference Include=\"../Web/Web.csproj\" /><ProjectReference Include=\"../Kit/Kit.csproj\" /></ItemGroup></Project>"
@@ -186,13 +192,13 @@ expect "all pass again" "$(failed)" 0
 only Web/Pick.cs 'n = 1' 'n = 3' "PairTests PickTests"
 only N.Tests/KindTests.cs 'One = 1' 'One = 1, Two = 2' KindTests
 only N.Tests/StandIn.cs '2' '4' ""
+}
 
 # Pages and resources, sentences in strings, a set-up that no project has, tests that look for types, and
 # tests of a browser whose base is elsewhere.
+pages() {
 new pages
 put .gitignore <<<$'bin/\nobj/\n'
-lib() { echo "<Project Sdk=\"Microsoft.NET.Sdk$1\"><PropertyGroup>$props</PropertyGroup><ItemGroup>$2</ItemGroup></Project>"; }
-nunit='<PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.0" /><PackageReference Include="NUnit" Version="4.3.2" /><PackageReference Include="NUnit3TestAdapter" Version="5.0.0" />'
 put Lib/Lib.csproj <<<"$(lib "" "")"
 put Lib/Saver.cs <<<'namespace Lib; public class Saver { public string Say(int id) => $"Saving order record for {id}"; }'
 put Lib/Price.cs <<<'namespace Lib; public class Price { public int N => 1; }'
@@ -239,8 +245,10 @@ only Lib/Saver.cs Saving Storing "FinderTests ListTests"
 only Old.Tests/OldSetUp.cs 'OldSetUp { }' 'OldSetUp { int a; }' ListTests
 only scripts/a.js 1 2 ListTests
 expect "tests of a browser" "$("$bin" list --all --e2e --json | grep -oE '"path":"[^"]*","kinds":\["e2e"\]' | cut -d'"' -f4)" L.Tests/LoginTests.cs
+}
 
 # What says the name of a type and does not use it, and what uses one without its name.
+names() {
 new names
 put .gitignore <<<$'bin/\nobj/\n'
 put Lib/Lib.csproj <<<"$(lib "" '<PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.0" />')"
@@ -302,5 +310,20 @@ only Lib/Routes.cs '\/order' '\/other' "FinderTests RouteTests"
 only Lib/Apps.cs '= 1' '= 4' "AppTests FinderTests"
 only Lib/Order.cs '=> 1' '=> 3' "FinderTests OrderTests RouteTests"
 only db/1.sql 'n int' 'n bigint' ""
+}
 
-[ $fails = 0 ] && echo "all as expected" || { echo "$fails wrong"; exit 1; }
+# Side by side, each in a folder of its own, and one after the other said.
+all=(shop host pages names)
+if [ $# -gt 1 ]; then all=("${@:2}"); fi
+pids=()
+for s in "${all[@]}"; do
+    ("$s"; [ $fails = 0 ]) >"$work/$s.said" 2>&1 &
+    pids+=($!)
+done
+bad=0
+for i in "${!all[@]}"; do
+    wait "${pids[$i]}" || bad=1
+    echo "== ${all[$i]}"
+    cat "$work/${all[$i]}.said"
+done
+[ $bad = 0 ] && echo "all as expected"
