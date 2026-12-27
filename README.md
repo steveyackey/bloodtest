@@ -136,6 +136,9 @@ It works in the comments of any language, and `reads nothing` is possible. For f
     reads  lab/scripts/leaves.py   -> looks/** addons/looks/**
     data   looks/**                -> crates/look/** web/**
     data   scripts/deploy-*        -> infra/**
+    finds  src/Tasks/Runner.cs     -> src/**/*Task.cs
+
+`finds` is for code that looks for types by reflection, which otherwise depends on all code that it can get at. It names all that such a file can find. Who only knows the interface of a class on the right then no longer depends on that class.
 
 Without a `data` rule, a file of unknown kind concerns all tests. With one, it concerns the code on the right and whoever uses that.
 

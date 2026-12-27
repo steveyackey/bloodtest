@@ -7,14 +7,16 @@ namespace bloodtest;
 //     link   web/src/orders/**   -> api/Orders/**
 //     reads  tests/looks.rs      -> looks/**
 //     data   looks/**            -> crates/look/** web/**
+//     finds  src/Tasks.cs        -> src/**/*Task.cs
 //
 // The first three add what is depended on. The others take the place of a guess, so a wrong one can
-// hide a failure: `reads` says all that a file reads, `data` all that some data matters to.
+// hide a failure: `reads` says all that a file reads, `data` all that some data matters to, and `finds`
+// all the code that a file gets at by reflection.
 
 pub const RULES_FILE: str = "bloodtest.rules"
 
 @derive(Copy, Eq)
-pub enum Act { Link, Call, Route, Reads, Data }
+pub enum Act { Link, Call, Route, Reads, Data, Finds }
 
 pub struct Rule {
     pub act: Act
@@ -41,14 +43,14 @@ pub fn parse_rules(text: str) -> Vec<Rule> fails { Failed } {
         let line = l.trim().clone()
         if line.is_empty() || line.starts_with("#") { continue }
         let words = std.text.split_whitespace(line)
-        let act: Act = if words[0] == "link" { .Link } else if words[0] == "call" { .Call } else if words[0] == "route" { .Route } else if words[0] == "reads" { .Reads } else if words[0] == "data" { .Data } else { fail bad_rule(n, "a rule starts with link, call, route, reads or data") }
+        let act: Act = if words[0] == "link" { .Link } else if words[0] == "call" { .Call } else if words[0] == "route" { .Route } else if words[0] == "reads" { .Reads } else if words[0] == "data" { .Data } else if words[0] == "finds" { .Finds } else { fail bad_rule(n, "a rule starts with link, call, route, reads, data or finds") }
         let arrow = std.text.rfind(line, " -> ") ?? fail bad_rule(n, "there is no -> in it")
         let to = line[arrow + 4..line.len()].trim().clone()
         if words.len() < 4 || to.is_empty() || words[1] == "->" { fail bad_rule(n, "it needs files, and something after ->") }
         let files = words[1].clone()
         let head = line[words[0].len()..arrow].trim().clone()
         let find = head[files.len()..head.len()].trim().clone()
-        if act == .Reads || act == .Data {
+        if act == .Reads || act == .Data || act == .Finds {
             if !find.is_empty() { fail bad_rule(n, "${words[0]} takes files -> files, and more of them with spaces") }
             out.push(Rule { act, files, find, method: "", to, text: one_space(line) })
             continue
@@ -99,8 +101,8 @@ pub fn reading(rules: Vec<Rule>) -> str {
 /// Links files as the rules say. Answers those rules that find nothing.
 fn apply_links(nodes: Vec<Node>, rules: Vec<Rule>, mut p: Plan) {
     for r in rules {
-        if r.act == .Reads || r.act == .Data {
-            let known = [n.path.clone() for n in nodes if in_files(r.files, n.path) && (r.act == .Reads || n.lang == .Data)]
+        if r.act == .Reads || r.act == .Data || r.act == .Finds {
+            let known = [n.path.clone() for n in nodes if in_files(r.files, n.path) && (r.act == .Reads || (r.act == .Finds && n.facts.opaque) || (r.act == .Data && n.lang == .Data))]
             if known.is_empty() || std.text.split_whitespace(r.to).any({ t => t != "nothing" && !nodes.any({ n => in_files(t, n.path) }) }) { p.idle.push(r.text.clone()) }
             continue
         }

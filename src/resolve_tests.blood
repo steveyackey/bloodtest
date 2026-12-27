@@ -917,3 +917,24 @@ test "c#: what is called on a static class is no extension method" {
     assert called("static class", "App Config { get; } [Test] public void A() { Config.Start(); }").contains("S/Apps.cs")
     assert called("static class", "[Test] public void A() { app.Config.Start(); }").contains("S/Apps.cs")
 }
+
+fn ran(rule: str) -> str {
+    uses(plan_of([
+        Src { path: "bloodtest.rules", text: rule.clone() },
+        Src { path: "S/S.csproj", text: "<Project></Project>" },
+        Src { path: "S/ITask.cs", text: "public interface ITask { }" },
+        Src { path: "S/MailTask.cs", text: "public class MailTask : ITask { }" },
+        Src { path: "S/Other.cs", text: "public class Other { }" },
+        Src { path: "S/Runner.cs", text: "public class Runner { object o = AppDomain.CurrentDomain.GetAssemblies(); }" },
+        Src { path: "S/Queue.cs", text: "public class Queue { ITask next; }" },
+        Src { path: "T/T.csproj", text: "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../S/S.csproj\" /></Project>" },
+        Src { path: "T/RunTests.cs", text: "public class RunTests { [Test] public void A() { new Runner(); } }" },
+        Src { path: "T/QueueTests.cs", text: "public class QueueTests { [Test] public void A() { new Queue(); } }" },
+    ]), "T/RunTests.cs")
+}
+
+test "a rule says what is found by reflection" {
+    assert ran("").contains("S/Other.cs")
+    let used = ran("finds S/Runner.cs -> S/*Task.cs")
+    assert used.contains("S/MailTask.cs") && !used.contains("S/Other.cs")
+}

@@ -1157,7 +1157,8 @@ fn Plan.cs_found(mut p: Plan, nodes: Vec<Node>, v: CsView) {
     }
 }
 
-fn cs(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
+/// `given`: files of which a rule says who finds them.
+fn cs(nodes: Vec<Node>, man: Map<str, str>, given: Set<u64>, mut p: Plan) {
     let declared: Map<str, Vec<u64>> = Map.new()
     let ambient: Vec<u64> = []
     let marked: Vec<u64> = []
@@ -1273,7 +1274,7 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
         // Who uses IStore gets Store at run time and never names it. But who makes a Store does, and then
         // a test that gets one reaches that, so this is for a Store that none is seen to make. Nothing gets a class with tests by
         // asking for its base.
-        let made = view.on && nodes[i].facts.defs.any({ d => !cs_interface(d) }) && nodes[i].facts.defs.all({ d => cs_interface(d) || (makers.get(d) ?? []).any({ k => k != i && view.can(p.graph.home, k, i) }) })
+        let made = given.contains(i) || view.on && nodes[i].facts.defs.any({ d => !cs_interface(d) }) && nodes[i].facts.defs.all({ d => cs_interface(d) || (makers.get(d) ?? []).any({ k => k != i && view.can(p.graph.home, k, i) }) })
         if !nodes[i].facts.tests && !made { for b in nodes[i].facts.bases { if declared.get_view(b) is .Some(held) {
             if bases[i] && !cs_interface(b) && held.all({ j => bases[j] }) { continue }
             // What stands in for a class of the app is named by the tests that use it, or by their set-up.
@@ -1285,7 +1286,7 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
         } } }
         // What it finds by reflection in its own project and those that this refers to.
         let h = p.graph.home[i]
-        if !view.on || !nodes[i].facts.opaque || !nodes[i].facts.refs.contains("!own") || h == 0 || view.free[h] || view.loads[i] { continue }
+        if p.found.contains(i) || !view.on || !nodes[i].facts.opaque || !nodes[i].facts.refs.contains("!own") || h == 0 || view.free[h] || view.loads[i] { continue }
         p.found.insert(i)
         // It looks in its own project, or in those of the types that it names for that.
         let from: Vec<u64> = []
@@ -2234,7 +2235,25 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
             for x in inert_exts() { if (r.ends_with(x) || r.contains("$x?")) && !loads.contains(x) { loads.push(x.clone()) } }
         }
     }
-    cs(nodes, man, mut p)
+    // What is found by reflection, where a rule says it.
+    let given: Set<u64> = Set.new()
+    for r in rules {
+        if r.act != .Finds { continue }
+        let of = [i for i in 0..nodes.len() if nodes[i].facts.opaque && in_files(r.files, nodes[i].path)]
+        if of.is_empty() { continue }
+        let set = p.graph.set("rule: ${r.text}")
+        let to = std.text.split_whitespace(r.to)
+        for i in of {
+            p.found.insert(i)
+            p.graph.link(i, set)
+        }
+        for j in 0..nodes.len() {
+            if nodes[j].lang == .Data || nodes[j].lang == .Inert || !to.any({ t => in_files(t, nodes[j].path) }) { continue }
+            given.insert(j)
+            p.graph.link(set, j)
+        }
+    }
+    cs(nodes, man, given, mut p)
     for l in code_langs() {
         let any = p.graph.set(any_of(l))
         for i in 0..nodes.len() {
