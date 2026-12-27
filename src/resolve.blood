@@ -780,7 +780,13 @@ fn js(nodes: Vec<Node>, man: Map<str, str>, packages: Vec<JsPackage>, mut p: Pla
     for i in 0..nodes.len() {
         let path = nodes[i].path.clone()
         if nodes[i].lang == .Ts && base_name(path).contains(".cy.") { p.left += 1 }
-        if nodes[i].lang != .Ts || !tests.contains(path) { continue }
+        if nodes[i].lang != .Ts { continue }
+        if !tests.contains(path) {
+            if !nodes[i].facts.refs.contains("!inside") { continue }
+            let k = js_home(packages, path) ?? continue
+            let c = vitest_settings(nodes, packages[k]) ?? continue
+            if !nodes[c].facts.refs.contains("!sources") { continue }
+        }
         if browser.contains(path) { continue }
         if nodes[i].facts.refs.contains("detox") || (deps.contains("detox") && has_part(path, "e2e")) {
             p.left += 1

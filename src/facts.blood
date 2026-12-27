@@ -375,6 +375,10 @@ fn js_facts(path: str, d: [u8], auto: bool, mut f: Facts) {
         }
     }
     if has(d, "require.context") { f.opaque = true }
+    // Pages and layouts that a plug-in finds in their folder.
+    if ["vue-router/auto-routes", "~pages", "virtual:generated-pages", "virtual:generated-layouts", "virtual:pages"].any({ m => f.refs.contains(m) }) { f.opaque = true }
+    // Vitest runs the tests in code itself where its settings say so.
+    if has(d, "import.meta.vitest") { f.refs.push("!inside") }
     for p in places(d, "import.meta.glob") {
         let i = p
         while i < d.len() && d[i] != '(' { i += 1 }
@@ -1734,6 +1738,7 @@ pub fn facts_of(path: str, lang: Lang, code: [u8], auto: bool) -> Facts {
     let says = if base_name(path).starts_with("vite") { vitest_says(code) } else { VitestSays { only: .None, skip: [] } }
     for g in says.skip { f.refs.push("!skip:$g") }
     if has(code, "mergeConfig") { f.refs.push("!merged") }
+    if has(code, "includeSource") { f.refs.push("!sources") }
     if says.only is .Some(only) {
         f.refs.push("!only")
         for g in only { f.refs.push("!test:$g") }

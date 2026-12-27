@@ -1524,3 +1524,21 @@ test "rust: files that a macro or a tool takes in" {
         assert s.1 == "src" || hit == [s.1.clone()]
     }
 }
+
+test "vitest: tests in the code itself, and pages that a plug-in finds" {
+    let files: Vec<Src> = [
+        Src { path: "package.json", text: "{\"devDependencies\":{\"vitest\":\"1\"}}" },
+        Src { path: "vitest.config.ts", text: "export default { test: { includeSource: ['src/**/*.ts'] } }" },
+        Src { path: "src/n.ts", text: "import './m'\nif (import.meta.vitest) { const { it } = import.meta.vitest; it('a', () => {}) }" },
+        Src { path: "src/m.ts", text: "" },
+        Src { path: "src/pages/home.vue", text: "<template><b/></template>" },
+        Src { path: "src/routes.ts", text: "import { routes } from 'vue-router/auto-routes'\nexport const all = routes" },
+        Src { path: "test/routes.test.ts", text: "import { all } from '../src/routes'" },
+    ]
+    let p = plan_of(files)
+    assert [u.name.clone() for u in p.units] == ["src/n.ts", "test/routes.test.ts"]
+    assert uses(p, "src/n.ts") == "src/m.ts src/n.ts vitest.config.ts"
+    assert uses(p, "test/routes.test.ts").contains("src/pages/home.vue")
+    files[1] = Src { path: "vitest.config.ts", text: "export default { }" }
+    assert [u.name.clone() for u in plan_of(files).units] == ["test/routes.test.ts"]
+}
