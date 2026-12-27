@@ -71,6 +71,9 @@ pub fn is_js(path: str) -> bool {
 
 fn has_part(path: str, part: str) -> bool { path.starts_with("$part/") || path.contains("/$part/") }
 
+/// What a test of .NET compares its result with, by Verify or ApprovalTests: `ATests.Draws.verified.png`.
+fn is_approved(base: str) -> bool { (base.contains(".verified.") || base.contains(".approved.")) && !base.ends_with(".cs") }
+
 pub fn Lang.of(path: str) -> Lang {
     let base = base_name(path)
     let fixture = has_part(path, "testdata") || has_part(path, "fixtures") || has_part(path, "__fixtures__") || has_part(path, "__snapshots__")
@@ -85,6 +88,7 @@ pub fn Lang.of(path: str) -> Lang {
     if path.ends_with(".lean") { return .Lean }
     if path.ends_with(".tla") { return .Tla }
     if fixture { return .Data }
+    if is_approved(base) { return .Data }
     if ends_with_any(base, inert_exts()) || ends_with_any(base, foreign_exts()) { return .Inert }
     if base.starts_with("LICENSE") || base == "NOTICE" || base == "CODEOWNERS" || base == ".gitignore" || base == ".gitattributes" || base == ".editorconfig" { return .Inert }
     if path.starts_with(".github/") || path.starts_with(".vscode/") || path.starts_with(".idea/") || path.starts_with(".claude/") { return .Inert }
@@ -105,7 +109,7 @@ pub fn data_scope(path: str) -> Option<Lang> {
     if ends_with_any(base, [".esproj"]) { return .Some(.Ts) }
     if ends_with_any(base, [".csproj", ".sln", ".slnx", ".props", ".targets", ".cshtml", ".razor", ".resx", ".runsettings"]) { return .Some(.Cs) }
     let cs: Vec<str> = ["global.json", "nuget.config", "NuGet.config", "NuGet.Config", "packages.lock.json"]
-    if cs.contains(base) || is_app_settings(path) { return .Some(.Cs) }
+    if cs.contains(base) || is_approved(base) || is_app_settings(path) { return .Some(.Cs) }
     let py: Vec<str> = ["pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini", "uv.lock", "poetry.lock", "Pipfile", "Pipfile.lock", ".python-version"]
     if py.contains(base) || (base.contains("requirements") && base.ends_with(".txt")) { return .Some(.Py) }
     let go: Vec<str> = ["go.mod", "go.sum", "go.work", "go.work.sum"]

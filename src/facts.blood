@@ -1145,6 +1145,8 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
     let words = cs_words(d)
     let kinds: Vec<str> = ["class", "struct", "interface", "enum", "record"]
     let finders = cs_finders()
+    // It reads files, or what was put into a library.
+    if ["GetManifestResource", "FileProvider", "File.", "Directory.", "FileStream", "StreamReader", "FileInfo", "DirectoryInfo", "UseStaticFiles"].any({ w => has(d, w) }) { f.refs.push("!takes") }
     // It may start or load what its project does not refer to.
     let loads: Vec<str> = ["LoadFrom(", "LoadFile(", "LoadFromAssemblyPath", "UnsafeLoadFrom", "AssemblyResolve"]
     let starts = has(d, "ProcessStartInfo") || has(d, "Process.Start")
@@ -1899,7 +1901,7 @@ fn facts_from(path: str, lang: Lang, code: [u8], auto: bool) -> Facts {
         path_facts(lang, code, test_name(path, lang) || has_part(path, "tests"), mut f)
         if style_exts().any({ x => has(code, "$x\"") || has(code, "$x'") || has(code, "$x`") || has(code, "$x?") }) { f.refs.push("@styles") }
         let low = std.text.ascii_lower_str(text(code))
-        let stores: Vec<str> = ["sql", "postgres", "pgx", "database", "gorm", "dbcontext", "sequelize", "prisma", "insert into"]
+        let stores: Vec<str> = ["sql", "postgres", "pgx", "database", "gorm", "dbcontext", "sequelize", "prisma", "insert into", "getmanifestresourcenames"]
         // Code of C# says `database` of much else: an IDatabaseFactory, or a message that one is down.
         let ways: Vec<str> = [".database.", ".database\n", ".database .", "databasefacade", "migrat", "dbup", "respawn", "evolve", "marten", "oledb", "odbc", "dataadapter", "dbprovider", "ormlite", "petapoco", "npoco", "repodb", "dbconnection", "dbcommand", "dbtransaction", "dbset", "entityframework", "nhibernate", "dapper", "linq2db", "testcontainers", "adddatabase"]
         let known = lang != .Cs || ways.any({ x => low.contains(x) })

@@ -1239,3 +1239,37 @@ test "c#: code that takes part in a build" {
     assert generated("<Project><ProjectReference Include=\"../G/G.csproj\" OutputItemType=\"Analyzer\" ReferenceOutputAssembly=\"false\" /></Project>")
     assert generated("<Project><ProjectReference Include=\"..\\G\\G.csproj\"><OutputItemType>Analyzer</OutputItemType></ProjectReference></Project>")
 }
+
+/// The tests that count when `path` changes, of one that reads by a name it puts together, one that lists
+/// a folder by a helper in L and one that reads nothing.
+fn taken(path: str, items: str) -> str {
+    let p = plan_of([
+        Src { path: "L/L.csproj", text: "<Project><ItemGroup>$items</ItemGroup></Project>" },
+        Src { path: "L/Say.cs", text: "public class Say { public string Of(string n) => Get(typeof(Say).Assembly.GetManifestResourceStream($$\"L.Say.{n}.md\")); }" },
+        Src { path: "L/All.cs", text: "public class All { public int Of(string d) => Directory.GetFiles(d).Length; }" },
+        Src { path: path.clone(), text: "" },
+        Src { path: "F/F.fsproj", text: "<Project />" },
+        Src { path: "T/T.csproj", text: "<Project><ItemGroup><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../L/L.csproj\" /><ProjectReference Include=\"../F/F.fsproj\" /><None Include=\"Data/**\"><CopyToOutputDirectory>Always</CopyToOutputDirectory></None></ItemGroup></Project>" },
+        Src { path: "T/SayTests.cs", text: "public class SayTests { [Test] public void A() { new Say().Of(\"a\"); } }" },
+        Src { path: "T/AllTests.cs", text: "public class AllTests { [Test] public void A() { new All().Of(\"Data\"); } }" },
+        Src { path: "T/NoTests.cs", text: "public class NoTests { [Test] public void A() { } }" },
+    ])
+    let out: Vec<str> = []
+    for u in p.units {
+        let via = reach(p.graph, u.node)
+        for i in 0..p.graph.names.len() { if via[i].is_some() && p.graph.names[i].replace("text of ", "") == path && !out.contains(base_name(u.name)) { out.push(base_name(u.name)) } }
+    }
+    out.sort()
+    std.text.join(out, " ")
+}
+
+test "c#: files that a project takes in, of a kind that is no code" {
+    assert taken("L/Say/a.md", "<EmbeddedResource Include=\"Say\\*.md\" />").contains("SayTests.cs")
+    assert !taken("L/Say/a.md", "<EmbeddedResource Include=\"Say\\*.md\" />").contains("NoTests.cs")
+    assert taken("T/Data/a.png", "").contains("AllTests.cs")
+    // Packed, and not beside the code.
+    assert taken("L/README.md", "<None Include=\"README.md\" Pack=\"true\" />") == ""
+    // Both compare with a file that no code names, and code in F# is no C#.
+    let all = "AllTests.cs NoTests.cs SayTests.cs"
+    assert taken("T/SayTests.A.verified.png", "") == all && taken("F/A.fs", "") == all
+}
