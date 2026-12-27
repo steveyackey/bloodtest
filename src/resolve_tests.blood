@@ -1389,3 +1389,32 @@ test "c#: comments, layout and the folders of an editor are no part of a project
     // A target that asks for them.
     assert built_text("<Folder Include=\"a\" />", true) != built_text("<Folder Include=\"b\" />", true)
 }
+
+test "a test counts for the program that it starts" {
+    let of = plan_of([
+        Src { path: "package.json", text: "{\"name\":\"@x/all\",\"bin\":{\"tool\":\"./bin/tool.js\",\"built\":\"./dist/built.js\"},\"devDependencies\":{\"vitest\":\"1\"}}" },
+        Src { path: "bin/tool.js", text: "import '../src/deep'" },
+        Src { path: "src/deep.ts", text: "" },
+        Src { path: "scripts/a.mjs", text: "" },
+        Src { path: "scripts/b.py", text: "" },
+        Src { path: "test/node.test.ts", text: "import { execSync } from 'child_process'\ntest('a', () => { execSync('node scripts/a.mjs --x') })" },
+        Src { path: "test/tsx.test.ts", text: "import { execSync } from 'child_process'\ntest('a', () => { execSync(`cd . && npx tsx src/deep.ts`) })" },
+        Src { path: "test/py.test.ts", text: "import { exec } from 'child_process'\ntest('a', () => { exec(\"python3 ./scripts/b.py\") })" },
+        Src { path: "test/npx.test.ts", text: "import { execSync } from 'child_process'\ntest('a', () => { execSync('npx tool --help') })" },
+        Src { path: "test/spawn.test.ts", text: "import { spawnSync } from 'child_process'\ntest('a', () => { spawnSync('tool', []) })" },
+        Src { path: "test/built.test.ts", text: "import { spawnSync } from 'child_process'\ntest('a', () => { spawnSync('built', []) })" },
+        Src { path: "test/join.test.ts", text: "import { fork } from 'child_process'\ntest('a', () => { fork(join(__dirname, '..', 'bin', 'tool.js')) })" },
+        Src { path: "test/module.test.ts", text: "import { exec } from 'child_process'\ntest('a', () => { exec('python -m scripts.b') })" },
+        Src { path: "test/says.test.ts", text: "test('a', () => { say('node scripts/a.mjs'); say('tool') })" },
+    ])
+    assert uses(of, "test/node.test.ts") == "scripts/a.mjs test/node.test.ts"
+    assert uses(of, "test/tsx.test.ts") == "src/deep.ts test/tsx.test.ts"
+    assert uses(of, "test/py.test.ts") == "scripts/b.py test/py.test.ts"
+    assert uses(of, "test/npx.test.ts") == "bin/tool.js src/deep.ts test/npx.test.ts"
+    assert uses(of, "test/spawn.test.ts") == "bin/tool.js src/deep.ts test/spawn.test.ts"
+    assert uses(of, "test/join.test.ts") == "bin/tool.js src/deep.ts test/join.test.ts"
+    assert uses(of, "test/module.test.ts") == "scripts/b.py test/module.test.ts"
+    // What only a build writes stands for the whole package.
+    assert uses(of, "test/built.test.ts").contains("src/deep.ts")
+    assert uses(of, "test/says.test.ts") == "test/says.test.ts"
+}

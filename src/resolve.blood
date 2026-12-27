@@ -235,6 +235,37 @@ fn js_package(path: str, text: str) -> JsPackage {
     p
 }
 
+/// Links code that starts a program to the file that a `package.json` here has for its name, or to the whole
+/// package when that is what a build writes.
+fn js_programs(nodes: Vec<Node>, man: Map<str, str>, mut g: Graph) {
+    let programs: Map<str, Vec<(str, str)>> = Map.new()
+    for m in man.keys_view() {
+        if base_name(m) != "package.json" || !(man.get(m) ?? "").contains("\"bin\"") { continue }
+        let v = std.json.Value.parse(man.get(m) ?? "") ?? continue
+        let name = if v.get_view("name") is .Some(n) { n.as_str() ?? "" } else { "" }
+        let bin = v.get_view("bin") ?? continue
+        let found: Vec<(str, str)> = []
+        if bin.as_str() is .Some(to) { found.push((name.split("/")[name.split("/").len() - 1].clone(), to.clone())) }
+        if bin is .Object { keys, .. } { for k in 0..keys.len() { if bin.get_view(keys[k]) is .Some(to) { if to.as_str() is .Some(t) { found.push((keys[k].clone(), t.clone())) } } } }
+        for f in found {
+            let held = programs.remove(f.0) ?? []
+            held.push((norm("${dir_name(m)}/${f.1}") ?? "", name.clone()))
+            programs.insert(f.0.clone(), move held)
+        }
+    }
+    if programs.is_empty() { return }
+    for i in 0..nodes.len() {
+        for r in nodes[i].facts.refs {
+            if !r.starts_with("!runs ") { continue }
+            for to in programs.get(r[6..r.len()]) ?? [] {
+                if js_link(mut g, i, to.0) { continue }
+                let set = g.set("package ${to.1}")
+                g.link(i, set)
+            }
+        }
+    }
+}
+
 /// Links code to what `name/rest` of a package here leads to. When the manifest names only what a
 /// build writes, and the usual places are empty, that is the whole package.
 fn js_use(mut g: Graph, from: u64, k: JsPackage, rest: str) {
@@ -2612,6 +2643,14 @@ fn readers(nodes: Vec<Node>, man: Map<str, str>, rules: Vec<Rule>, mut p: Plan) 
         }
         let named: Set<str> = Set.new()
         for r in n.facts.refs { if r.starts_with("%") { for w in r[1..r.len()].clone().split("/") { named.insert(w.clone()) } } }
+        let runs = n.facts.refs.contains("!runner")
+        // A path that is put together of its parts: `join(here, "..", "scripts", "a.mjs")`.
+        if runs { for r in n.facts.refs { if r.starts_with("!runs ") { named.insert(r[6..r.len()].clone()) } } }
+        if runs { for j in 0..nodes.len() {
+            if !(nodes[j].lang == .Ts || nodes[j].lang == .Py) || j == i { continue }
+            let base = base_name(nodes[j].path)
+            if named.contains(base) && named.contains(base_name(dir_name(nodes[j].path))) { p.graph.link(i, j) }
+        } }
         for r in n.facts.refs {
             if !r.starts_with("%") { continue }
             let s = r[1..r.len()].clone()
@@ -2622,6 +2661,8 @@ fn readers(nodes: Vec<Node>, man: Map<str, str>, rules: Vec<Rule>, mut p: Plan) 
                 let to = norm("$d/$s") ?? continue
                 if to == n.path || to.is_empty() { continue }
                 p.graph.link_text(i, to)
+                // A script that it starts, with what that imports.
+                if runs { if p.graph.index.get_cloned(to) is .Some(j) { if j < p.graph.files && (nodes[j].lang == .Ts || nodes[j].lang == .Py) { p.graph.link(i, j) } } }
                 // `app` is crates/app only where crates is named too.
                 let near = d == dir || (d == home && (n.lang == .Rust || n.lang == .Ts))
                 if !near && ((follows && n.lang != .Blood && is_test && !given.contains(d)) || (!d.is_empty() && !named.contains(base_name(d)))) { continue }
@@ -2842,6 +2883,7 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
         }
     }
     js(nodes, man, packages, mut p)
+    js_programs(nodes, man, mut p.graph)
     py(nodes, mut p)
     readers(nodes, man, rules, mut p)
     go(nodes, man, mut p)

@@ -1515,7 +1515,7 @@ fn is_command(d: [u8], p: u64, shell: bool, ticks: bool) -> bool {
 /// Whether code can start other programs. Without that, a command in a string is something to print.
 fn starts_programs(lang: Lang, d: [u8]) -> bool {
     let ways: Vec<str> = match lang {
-        .Ts => ["exec", "spawn", "zx"],
+        .Ts => ["exec", "spawn", "zx", "fork("],
         .Py => ["subprocess", "os.system", "Popen", "os.exec", "os.spawn", "check_output"],
         .Cs => ["Process.Start", "ProcessStartInfo"],
         .Go => ["exec.Command"],
@@ -1525,6 +1525,40 @@ fn starts_programs(lang: Lang, d: [u8]) -> bool {
         .Tla | .Data | .Inert => [],
     }
     ways.any({ w => has(d, w) })
+}
+
+/// What the commands in strings start: `%` and the path of a script, `!runs` and the name of a program.
+fn command_facts(lang: Lang, d: [u8], mut refs: Vec<str>) {
+    let tools: Vec<str> = ["npx", "bunx", "pnpx", "uvx", "pnpm", "yarn", "npm", "exec", "dlx", "x", "run", "uv", "poetry", "env", "sudo", "--", "-y", "--yes"]
+    // The paths in it can be of what it starts.
+    refs.push("!runner")
+    let i: u64 = 0
+    while i < d.len() {
+        let q = d[i]
+        i += 1
+        if q != '"' && !(q == '\'' && (lang == .Ts || lang == .Py)) && !(q == 96 && (lang == .Ts || lang == .Go)) { continue }
+        // Each quote may open a string, so this looks at none twice only when it is short.
+        let e = i
+        while e < d.len() && e - i < 200 && d[e] != q && d[e] != '\n' && d[e] != '\\' { e += 1 }
+        if at(d, e) != q || e == i { continue }
+        let first = true
+        for part in text(d[i..e]).replace(";", " && ").replace("|", " && ").split("&&") {
+            let words = std.text.split_whitespace(part)
+            let named = false
+            for k in 0..words.len() {
+                let w = words[k].clone()
+                if k > 0 && words[k - 1] == "-m" && words[0].starts_with("py") {
+                    let at = w.replace(".", "/")
+                    refs.append_cloned(["%$at.py", "%$at/__main__.py"])
+                }
+                let plain = !w.is_empty() && std.bytes.of_str(w).all({ c => is_word(c) || c == '-' || c == '.' || c == '/' || c == '@' })
+                if plain && words.len() > 1 && (is_js(w) || is_script(w) || w.ends_with(".py")) { refs.push("%$w") }
+                if named || !plain || tools.contains(w) || w.contains("=") { continue }
+                named = true
+                if !w.contains("/") && !w.contains(".") { refs.push("!runs $w") }
+            }
+        }
+    }
 }
 
 fn word_with_dashes(d: [u8], from: u64) -> str {
@@ -1926,6 +1960,7 @@ fn facts_from(path: str, lang: Lang, code: [u8], auto: bool) -> Facts {
         env_facts(code, mut f)
         // What starts servers for a browser is followed by browser.blood.
         if !is_browser_config(path) && starts_programs(lang, code) { tool_facts(code, false, lang == .Ts || lang == .Go, mut f.refs) }
+        if starts_programs(lang, code) || (lang == .Py && (has(code, "runpy") || has(code, "spec_from_file_location"))) { command_facts(lang, code, mut f.refs) }
         // Of Rust its tests and the rest are looked at apart.
         if lang != .Rust { reach_facts(lang, code, listers(lang), mut f) }
     }
