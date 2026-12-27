@@ -849,3 +849,27 @@ fn shown_uses(page: str) -> str {
     ])
     std.text.join(["$t: ${std.text.join([f.clone() for f in uses(p, "T/$t").split(" ") if f.starts_with("W/")], " ")}" for t in ["HomeTests.cs", "CounterTests.cs", "AppTests.cs"]], " | ")
 }
+
+test "c#: a file that another project takes in counts for those that have it" {
+    let nunit = "<PackageReference Include=\"NUnit\" />"
+    let test_of = "[Test] public void A() { Helper.Go(); } }"
+    let files: Vec<Src> = [
+        Src { path: "S/S.csproj", text: "<Project>$nunit<ProjectReference Include=\"../L/L.csproj\" /></Project>" },
+        Src { path: "S/Helper.cs", text: "public static class Helper { public static void Go() { new Lib(); new Far(); } }" },
+        Src { path: "S/OwnTests.cs", text: "public class OwnTests { $test_of" },
+        Src { path: "T/T.csproj", text: "<Project>$nunit<Compile Include=\"..\\S\\Helper.cs\" /></Project>" },
+        Src { path: "T/TakenTests.cs", text: "public class TakenTests { $test_of" },
+        Src { path: "L/L.csproj", text: "<Project></Project>" },
+        Src { path: "L/Lib.cs", text: "public class Lib { }" },
+        Src { path: "U/U.csproj", text: "<Project>$nunit</Project>" },
+        Src { path: "U/Far.cs", text: "public class Far { }" },
+        Src { path: "U/OtherTests.cs", text: "public class OtherTests { $test_of" },
+    ]
+    let p = plan_of(files.clone())
+    assert uses(p, "S/OwnTests.cs") == "L/Lib.cs S/Helper.cs S/OwnTests.cs"
+    assert uses(p, "T/TakenTests.cs") == "S/Helper.cs T/TakenTests.cs"
+    assert uses(p, "U/OtherTests.cs") == "U/OtherTests.cs"
+    // From a file that says so for more projects, it can be any.
+    files.push(Src { path: "Directory.Build.props", text: "<Project><Compile Include=\"S/Helper.cs\" /></Project>" })
+    assert uses(plan_of(files), "U/OtherTests.cs").contains("S/Helper.cs")
+}

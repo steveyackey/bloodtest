@@ -856,12 +856,13 @@ fn includes(text: str, tag: str) -> Vec<str> {
 /// `known`: the project files say all there is to say. `shared`: files that a project takes in from
 /// outside of its folder, as paths that may have a `*`.
 /// `unsure`: projects of which only the build knows what they take in.
+/// `takes`: the same with the folder of the project that does so, or nothing when it can be any.
 /// `listed`: what is compiled can be in a list that is made elsewhere in a project file.
-struct Projects { known: bool, listed: bool, unsure: Set<str>, refers: Map<str, Vec<str>>, shared: Vec<str> }
+struct Projects { known: bool, listed: bool, unsure: Set<str>, refers: Map<str, Vec<str>>, shared: Vec<str>, takes: Vec<(str, Option<str>)> }
 
 /// What each project refers to, by folder.
 fn cs_projects(man: Map<str, str>) -> Projects {
-    let out = Projects { known: true, listed: false, unsure: Set.new(), refers: Map.new(), shared: [] }
+    let out = Projects { known: true, listed: false, unsure: Set.new(), refers: Map.new(), shared: [], takes: [] }
     let by_name: Map<str, Vec<str>> = Map.new()
     for m in man.keys_view() {
         if !m.ends_with(".csproj") { continue }
@@ -886,7 +887,12 @@ fn cs_projects(man: Map<str, str>) -> Projects {
             if [r"$(IntermediateOutputPath)", r"$(BaseIntermediateOutputPath)", r"$(OutputPath)", r"$(OutDir)", "obj/"].any({ x => c.starts_with(x) }) { continue }
             let c = c.replace(r"$(MSBuildThisFileDirectory)", "").replace(r"$(MSBuildProjectDirectory)/", "")
             if own && !c.contains("..") && !c.contains(r"$(") { continue }
-            if norm("$dir/$c") is .Some(to) { if !c.contains(r"$(") { out.shared.push(to) } else { open = true } } else { open = true }
+            if norm("$dir/$c") is .Some(to) {
+                if !c.contains(r"$(") {
+                    out.takes.push((to.clone(), if own { .Some(dir.clone()) } else { .None }))
+                    out.shared.push(to)
+                } else { open = true }
+            } else { open = true }
         }
         let held: Vec<str> = []
         for r in includes(text, "ProjectReference") {
@@ -917,6 +923,45 @@ fn shared_file(path: str, shared: Vec<str>) -> bool {
         if if at < s.len() { path.starts_with(s[0..at]) } else { path == s } { return true }
     }
     false
+}
+
+/// A file that other projects take in counts for its own and for those, as if it were a project that they
+/// all refer to, and that refers to what they do. One with tests or a set-up, or that looks for types, is
+/// left open to all, as are those of which it is not known who takes them in.
+fn Plan.cs_shared(mut p: Plan, nodes: Vec<Node>, told: Projects, dirs: Set<str>, number: Map<str, u64>, mut v: CsView) {
+    if !v.on { return }
+    let made: Map<str, u64> = Map.new()
+    for i in 0..nodes.len() {
+        let f = nodes[i].facts
+        if nodes[i].lang != .Cs || p.graph.home[i] != 0 || v.lost[i] || v.loads[i] || f.tests || f.opaque || f.refs.contains("!setup") { continue }
+        let by: Vec<str> = []
+        if nearest(dir_name(nodes[i].path), dirs) is .Some(d) { by.push(d) }
+        let sure = true
+        let taken = false
+        for t in told.takes {
+            if !shared_file(nodes[i].path, [t.0.clone()]) { continue }
+            taken = true
+            if t.1 is .Some(d) { by.push(d.clone()) } else { sure = false }
+        }
+        if !sure || !taken { continue }
+        by.sort()
+        by.dedup()
+        let key = std.text.join(by, "|")
+        if made.get_cloned(key) is .Some(k) {
+            p.graph.home[i] = k
+            continue
+        }
+        let k = v.sees.len()
+        let of = [number.get(d) ?? 0 for d in by]
+        let own: Vec<bool> = Vec.filled(k + 1, false)
+        for j in 0..k { if of.any({ m => v.sees[m].len() > j && v.sees[m][j] }) { own[j] = true } }
+        own[k] = true
+        for j in 0..k { if v.sees[j].len() > 0 { v.sees[j].push(of.any({ m => v.sees[j][m] })) } }
+        v.free.push(of.any({ m => v.free[m] }))
+        v.sees.push(move own)
+        made.insert(key, k)
+        p.graph.home[i] = k
+    }
 }
 
 /// Which files of C# another can refer to: those of its own project and of what that refers to.
@@ -1185,6 +1230,7 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
         view.sees[k] = move seen
         view.free[k] = free
     }
+    p.cs_shared(nodes, told, dirs, number, mut view)
     let whole: Map<str, bool> = Map.new()
     let tested: Set<u64> = Set.new()
     for i in 0..nodes.len() { if nodes[i].lang == .Cs && nodes[i].facts.tests && p.graph.home[i] > 0 { tested.insert(p.graph.home[i]) } }
