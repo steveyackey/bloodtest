@@ -240,7 +240,7 @@ Before that, old commits of one large repository were put back under their later
 ## What it does not see
 
 - Databases, the network, and versions of tools other than those named above. Use `run --all` after changing those.
-- C# is matched by name, without Roslyn: equal names in different namespaces of the same projects count as one, which runs too much. Dependency injection that is only wired up in a file no test reaches is missed, unless an interface or base class connects the two. A class among the tests that stands in for one of the app counts for the tests and set-ups that name it.
+- C# is matched by name, without Roslyn: equal names in different namespaces of the same projects count as one, which runs too much. Dependency injection that is only wired up in a file no test reaches is missed, unless the test asks the container for the type (`GetRequiredService<IStore>()`), or no file is seen to make the class and an interface or base class connects the two. A class among the tests that stands in for one of the app counts for the tests and set-ups that name it.
 - Tests with unusual names are found through `python_files` of pytest and through `testMatch` and `testRegex` of Jest, in JSON or in `testMatch` of `jest.config.*`. A `testRegex` in a JavaScript file, or one with lookaheads or `{n}`, is not read.
 - Tests of Cypress and Detox are not run; their number is said.
 - TUnit runs a whole project. tlapm is written but has not been tried.
@@ -249,6 +249,7 @@ Before that, old commits of one large repository were put back under their later
 
 | | |
 |---|---|
+| `test/fast.sh` | after each change, in seconds: `blood test`, and `test/breaks.py`, which puts known breaks into real repositories and sees that what fails there is picked. Which tests fail was recorded once (`test/breaks/`), so nothing of them is built |
 | `blood test` | the parts |
 | `test/grow.sh` | an application grown step by step, each file changed once, against what a person says has to run |
 | `test/e2e.sh` | every language with its real tools |
