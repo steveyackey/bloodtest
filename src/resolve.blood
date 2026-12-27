@@ -96,6 +96,9 @@ pub struct Plan {
     pages: Map<u64, u64> = Map.new()
     /// Which projects of C# each can use, by their numbers, or nothing when that is not known.
     pub sees: Vec<Vec<bool>> = []
+    /// Classes of C# that are not linked to the types that they stand behind, by the files of those, as
+    /// who makes them is seen.
+    pub behind: Map<u64, Vec<u64>> = Map.new()
     /// Units that can reach one of those, and which: they are not held to what their project refers to.
     pub loose: Map<u64, u64> = Map.new()
 }
@@ -1157,6 +1160,59 @@ fn Plan.cs_found(mut p: Plan, nodes: Vec<Node>, v: CsView) {
     }
 }
 
+/// Who asks for a type by a call may get it from a container that was filled where no name leads. So
+/// that reaches what stands behind the type, and behind all that this uses.
+fn Plan.cs_asks(mut p: Plan, nodes: Vec<Node>, declared: Map<str, Vec<u64>>, v: CsView) {
+    let next: Vec<u64> = []
+    let met: Set<u64> = Set.new()
+    for i in 0..nodes.len() {
+        if nodes[i].lang != .Cs { continue }
+        let all = nodes[i].facts.refs.contains("!asks")
+        let names: Vec<str> = []
+        for r in nodes[i].facts.refs { if r.starts_with("!asks ") { names.push(r[6..r.len()].clone()) } else if all { names.push(r.clone()) } }
+        if names.is_empty() { continue }
+        for j in p.cs_named(nodes, declared, v, i, names) {
+            let to = p.graph.set("what stands behind ${nodes[j].path}")
+            p.graph.link(i, to)
+            if met.insert(j) { next.push(j) }
+        }
+    }
+    while next.len() > 0 {
+        let i = next.pop() ?? break
+        let from = p.graph.set("what stands behind ${nodes[i].path}")
+        let to = p.cs_named(nodes, declared, v, i, nodes[i].facts.refs)
+        for j in p.behind.get(i) ?? [] {
+            p.graph.link(from, j)
+            to.push(j)
+        }
+        for j in to {
+            let set = p.graph.set("what stands behind ${nodes[j].path}")
+            p.graph.link(from, set)
+            if met.insert(j) { next.push(j) }
+        }
+    }
+}
+
+/// The files that declare what a file names, among those that it can use.
+fn Plan.cs_named(p: Plan, nodes: Vec<Node>, declared: Map<str, Vec<u64>>, v: CsView, i: u64, names: Vec<str>) -> Vec<u64> {
+    // `Set<User>()` of a database only says what a User is.
+    let data = nodes[i].facts.bases.any({ b => describes(b) })
+    let out: Vec<u64> = []
+    for r in names {
+        if data && !cs_interface(r) { continue }
+        if declared.get_view(r) is .Some(held) { for j in held.view_of() { if j != i && v.can(p.graph.home, i, j) { out.push(j) } } }
+    }
+    out.sort_u64()
+    out.dedup()
+    out
+}
+
+fn hold_at(mut m: Map<u64, Vec<u64>>, k: u64, i: u64) {
+    let held = m.remove(k) ?? []
+    if !held.contains(i) { held.push(i) }
+    m.insert(k, move held)
+}
+
 /// `given`: files of which a rule says who finds them.
 fn cs(nodes: Vec<Node>, man: Map<str, str>, given: Set<u64>, mut p: Plan) {
     let declared: Map<str, Vec<u64>> = Map.new()
@@ -1170,6 +1226,18 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, given: Set<u64>, mut p: Plan) {
             let held = declared.remove(d) ?? []
             held.push(i)
             declared.insert(d.clone(), move held)
+        }
+    }
+    // A type within another goes by the name of that, but for who has it as a base.
+    let based: Set<str> = Set.new()
+    for n in nodes { if n.lang == .Cs { for b in n.facts.bases { based.insert(b.clone()) } } }
+    for i in 0..nodes.len() {
+        if nodes[i].lang != .Cs { continue }
+        for d in nodes[i].facts.defs {
+            if !d.starts_with("~") || !based.contains(d[1..d.len()]) { continue }
+            let held = declared.remove(d[1..d.len()]) ?? []
+            if !held.contains(i) { held.push(i) }
+            declared.insert(d[1..d.len()].clone(), move held)
         }
     }
     let projects: Map<str, str> = Map.new()
@@ -1241,11 +1309,15 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, given: Set<u64>, mut p: Plan) {
     if view.on { p.sees = view.sees.clone() }
     // Classes that are `static` wherever their name is declared.
     let still: Set<str> = Set.new()
+    // Names of properties and fields, which a class can have from its base in another file.
+    let had: Set<str> = Set.new()
+    for n in nodes { if n.lang == .Cs { for r in n.facts.refs { if r.starts_with("!has ") { had.insert(r[5..r.len()].clone()) } } } }
     for i in 0..nodes.len() {
         if nodes[i].lang != .Cs { continue }
         for r in nodes[i].facts.refs {
-            if !r.starts_with("!static ") || still.contains(r[8..r.len()]) { continue }
-            if (declared.get(r[8..r.len()]) ?? []).all({ j => nodes[j].facts.refs.contains(r) }) { still.insert(r[8..r.len()].clone()) }
+            if !r.starts_with("!static ") || had.contains(r[8..r.len()]) || still.contains(r[8..r.len()]) { continue }
+            let all = declared.get(r[8..r.len()]) ?? []
+            if !all.is_empty() && all.all({ j => nodes[j].facts.refs.contains(r) }) { still.insert(r[8..r.len()].clone()) }
         }
     }
     // The files of the app that make something of a type by its name.
@@ -1271,10 +1343,13 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, given: Set<u64>, mut p: Plan) {
             }
             if declared.get_view(name) is .Some(held) { p.cs_link(view, held.clone(), i, name, false, 3, mut whole) }
         }
-        // Who uses IStore gets Store at run time and never names it. But who makes a Store does, and then
-        // a test that gets one reaches that, so this is for a Store that none is seen to make. Nothing gets a class with tests by
-        // asking for its base.
-        let made = given.contains(i) || view.on && nodes[i].facts.defs.any({ d => !cs_interface(d) }) && nodes[i].facts.defs.all({ d => cs_interface(d) || (makers.get(d) ?? []).any({ k => k != i && view.can(p.graph.home, k, i) }) })
+        // Who uses IStore gets Store at run time and never names it. But who makes a Store does, and a test
+        // that gets one reaches that, so this is for a Store that none is seen to make. Nothing gets a
+        // class with tests by asking for its base.
+        let types = [d.clone() for d in nodes[i].facts.defs if !d.starts_with("~") && !cs_interface(d)]
+        let made = given.contains(i) || view.on && !types.is_empty() && types.all({ d => (makers.get(d) ?? []).any({ k => k != i && view.can(p.graph.home, k, i) }) })
+        // A request that is known to reach an IStore does not say who made the Store.
+        if made { for b in nodes[i].facts.bases { for j in declared.get(b) ?? [] { if view.can(p.graph.home, i, j) { hold_at(mut p.behind, j, i) } } } }
         if !nodes[i].facts.tests && !made { for b in nodes[i].facts.bases { if declared.get_view(b) is .Some(held) {
             if bases[i] && !cs_interface(b) && held.all({ j => bases[j] }) { continue }
             // What stands in for a class of the app is named by the tests that use it, or by their set-up.
@@ -1307,6 +1382,7 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, given: Set<u64>, mut p: Plan) {
             if set == known { for j in 0..nodes.len() { if nodes[j].lang == .Cs && !test_name(nodes[j].path, .Cs) && view.can(p.graph.home, k, j) { p.graph.link(set, p.graph.found(j)) } } }
         }
     }
+    if p.behind.len() > 0 { p.cs_asks(nodes, declared, view) }
     p.cs_apps(nodes, declared, view, mut whole)
     for i in 0..nodes.len() { if view.lost[i] { p.lost.insert(i) } }
     // What a call finds by reflection: every class of a kind, also by way of another class.
@@ -1336,7 +1412,7 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, given: Set<u64>, mut p: Plan) {
                 if of_base.get_cloned(name) is .Some(held) {
                     for j in held {
                         p.graph.link(set, j)
-                        for d in nodes[j].facts.defs { names.push(d.clone()) }
+                        for d in nodes[j].facts.defs { names.push(d.replace("~", "")) }
                     }
                 }
                 // Other parts of a partial class.

@@ -242,7 +242,7 @@ pub fn app_of(nodes: Vec<Node>, p: Plan, node: u64) -> App {
         from.sort_u64()
         from.dedup()
         let key = std.text.join(["$f" for f in from], " ")
-        if !memo.contains(key) { memo.insert(key.clone(), reached(g, nodes, mine, from)) }
+        if !memo.contains(key) { memo.insert(key.clone(), reached(p, nodes, mine, from)) }
         let files = memo.get_cloned(key) ?? []
         for f in files { if f < nodes.len() { led[f] = true } }
         app.behind.push(files)
@@ -294,7 +294,8 @@ fn by_bracket(from: str, defs: Vec<str>, to: Node) -> bool {
 }
 
 /// All nodes with content that some files lead to, among the C# of an application and beside it.
-fn reached(g: Graph, nodes: Vec<Node>, mine: Vec<bool>, from: Vec<u64>) -> Vec<u64> {
+fn reached(p: Plan, nodes: Vec<Node>, mine: Vec<bool>, from: Vec<u64>) -> Vec<u64> {
+    let g = p.graph
     let out: Vec<u64> = []
     // 1: as a description of data, 2: as code that runs.
     let level: Map<u64, u64> = Map.new()
@@ -308,7 +309,9 @@ fn reached(g: Graph, nodes: Vec<Node>, mine: Vec<bool>, from: Vec<u64>) -> Vec<u
         level.insert(i, how)
         if was == 0 && !g.hash[i].is_empty() { out.push(i) }
         let down = if file && nodes[i].facts.bases.any({ b => describes(b) }) { 1 } else { how }
-        for j in g.out[i] {
+        let to = g.out[i].clone()
+        if file { to.append_copy(p.behind.get(i) ?? []) }
+        for j in to {
             if how == 1 && j < nodes.len() {
                 let named = file && nodes[j].facts.defs.any { d => nodes[i].facts.refs.contains(d) }
                 if !named && by_bracket(g.names[i], if file { nodes[i].facts.defs.clone() } else { [] }, nodes[j]) { continue }

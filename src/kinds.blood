@@ -68,10 +68,11 @@ fn browser_files(nodes: Vec<Node>, p: Plan, back: Vec<Vec<u64>>, given: Set<u64>
         for i in fresh {
             held.insert(i)
             for d in nodes[i].facts.defs {
+                let d = d.replace("~", "")
                 if cs_interface(d) { continue }
                 let homes = kin.remove(d) ?? []
                 homes.push(g.home[i])
-                kin.insert(d.clone(), move homes)
+                kin.insert(d, move homes)
             }
         }
         fresh = []

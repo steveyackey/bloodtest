@@ -240,4 +240,67 @@ only Old.Tests/OldSetUp.cs 'OldSetUp { }' 'OldSetUp { int a; }' ListTests
 only scripts/a.js 1 2 ListTests
 expect "tests of a browser" "$("$bin" list --all --e2e --json | grep -oE '"path":"[^"]*","kinds":\["e2e"\]' | cut -d'"' -f4)" L.Tests/LoginTests.cs
 
+# What says the name of a type and does not use it, and what uses one without its name.
+new names
+put .gitignore <<<$'bin/\nobj/\n'
+put Lib/Lib.csproj <<<"$(lib "" '<PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.0" />')"
+put Lib/Order.cs <<<'namespace Lib; public class Order { public int N => 1; }'
+put Lib/Routes.cs <<<'namespace Lib; public static class Routes { public static class Order { public const string Page = "/order"; } }'
+put Lib/IStore.cs <<<'namespace Lib; public interface IStore { int Get(); }'
+put Lib/DiskStore.cs <<<'namespace Lib; public class DiskStore : IStore { public int Get() => 7; }'
+put Lib/Shop.cs <<<'namespace Lib; public class Shop(IStore s) { public int Two() => s.Get() * 2; }'
+put Lib/Setup.cs <<<$'using Microsoft.Extensions.DependencyInjection;\nnamespace Lib; public static class Setup { public static IServiceCollection AddShop(this IServiceCollection s) => s.AddSingleton<IStore, DiskStore>().AddTransient<Shop>(); }'
+put Lib/App.cs <<<'namespace Lib; public class App { public int N; }'
+put Lib/Apps.cs <<<'namespace Lib; public static class Apps { public static void Start(this App a) => a.N = 1; }'
+put Lib/Config.cs <<<'namespace Lib; public static class Config { public static int Size; public static void Start(int n) => Size = n; }'
+put Lib/Maker.cs <<<'namespace Lib; public class Maker { public static T Make<T>() => Activator.CreateInstance<T>(); }'
+put Lib/Finder.cs <<<'namespace Lib; public class Finder { public static object Get(string s) => Activator.CreateInstance(Type.GetType(s)!)!; }'
+put Lib/Stop.cs <<<'namespace Lib; public class Stop : Exception { public Stop() : base("database is down") { } }'
+put Lib/ITask.cs <<<'namespace Lib; public interface ITask { int Go(); }'
+put Lib/MailTask.cs <<<'namespace Lib; public class MailTask : ITask { public int Go() => 5; }'
+put Lib/Runner.cs <<<'namespace Lib; public class Runner { public static int All() => typeof(Runner).Assembly.GetTypes().Where(t => t.IsClass && typeof(ITask).IsAssignableFrom(t)).Sum(t => ((ITask)Activator.CreateInstance(t)!).Go()); }'
+put db/1.sql <<<'create table orders (n int);'
+put A.Tests/A.Tests.csproj <<<"$(lib "" "$nunit<ProjectReference Include=\"../Lib/Lib.csproj\" />")"
+put B.Tests/B.Tests.csproj <<<"$(lib "" "$nunit<Compile Include=\"../A.Tests/Helper.cs\" />")"
+put C.Tests/C.Tests.csproj <<<"$(lib "" "$nunit")"
+put A.Tests/Helper.cs <<<'public static class Helper { public static int One => 1; }'
+nut() { echo "using NUnit.Framework; $2public class $1 { [Test] public void T() { $3 } }"; }
+put A.Tests/OwnTests.cs <<<"$(nut OwnTests "" 'Assert.That(Helper.One, Is.EqualTo(1));')"
+put B.Tests/TakenTests.cs <<<"$(nut TakenTests "" 'Assert.That(Helper.One, Is.EqualTo(1));')"
+put C.Tests/ElseTests.cs <<<"$(nut ElseTests "public class Helper { } " 'Assert.That(new Helper(), Is.Not.Null);')"
+put A.Tests/OrderTests.cs <<<"$(nut OrderTests "using Lib; " 'Assert.That(new Order().N, Is.EqualTo(1));')"
+put A.Tests/RouteTests.cs <<<"$(nut RouteTests "using Lib; " 'Assert.That(Routes.Order.Page, Is.EqualTo("/order"));')"
+put A.Tests/FakeTests.cs <<<"$(nut FakeTests "class Fake : Lib.IStore { public int Get() => 2; } " 'Assert.That(new Lib.Shop(new Fake()).Two(), Is.EqualTo(4));')"
+put A.Tests/RealTests.cs <<<"$(nut RealTests "using Lib; using Microsoft.Extensions.DependencyInjection; " 'Assert.That(new ServiceCollection().AddShop().BuildServiceProvider().GetRequiredService<Shop>().Two(), Is.EqualTo(14));')"
+put A.Tests/AppTests.cs <<<"$(nut AppTests "using Lib; " 'var a = new App(); a.Start(); Assert.That(a.N, Is.EqualTo(1));')"
+put A.Tests/ConfigTests.cs <<<"$(nut ConfigTests "using Lib; " 'Config.Start(2); Assert.That(Config.Size, Is.EqualTo(2));')"
+put A.Tests/MakerTests.cs <<<"$(nut MakerTests "" 'Assert.That(Lib.Maker.Make<Random>(), Is.Not.Null);')"
+put A.Tests/FinderTests.cs <<<"$(nut FinderTests "" 'Assert.That(((dynamic)Lib.Finder.Get("Lib.Or" + "der, Lib")).N, Is.EqualTo(1));')"
+put A.Tests/StopTests.cs <<<"$(nut StopTests "" 'Assert.That(new Lib.Stop().Message, Does.Contain("down"));')"
+put A.Tests/RunnerTests.cs <<<"$(nut RunnerTests "" 'Assert.That(Lib.Runner.All(), Is.EqualTo(5));')"
+put A.Tests/OuterTests.cs <<<$'using NUnit.Framework;\npublic class OuterTests { public class Shared { protected virtual int N => 3; [Test] public void S() => Assert.That(N, Is.EqualTo(3)); } public class Inner { [Test] public void T() => Assert.That(3, Is.EqualTo(3)); } }'
+put A.Tests/HeirTests.cs <<<'public class HeirTests : OuterTests.Shared { }'
+put bloodtest.rules <<<'finds Lib/Runner.cs -> Lib/*Task.cs'
+"$bin" graph >/dev/null
+git add -A
+git -c user.name=a -c user.email=a@a commit -qm x
+expect "all pass" "$(failed)" 0
+expect "each file of tests ran" "$("$bin" run --all 2>&1 | grep -c 'ran no test' || true)" 0
+breaks A.Tests/Helper.cs '=> 1' '=> 2' "OwnTests TakenTests"
+breaks Lib/DiskStore.cs 7 8 RealTests
+breaks Lib/Routes.cs '\/order' '\/orders' RouteTests
+breaks Lib/Apps.cs '= 1' '= 3' AppTests
+breaks Lib/Order.cs '=> 1' '=> 2' "OrderTests FinderTests"
+breaks Lib/MailTask.cs 5 6 RunnerTests
+breaks A.Tests/OuterTests.cs 'N => 3' 'N => 4' "OuterTests HeirTests"
+breaks A.Tests/OuterTests.cs 'That(3' 'That(4' OuterTests
+expect "all pass again" "$(failed)" 0
+# Other changes than those above: what has passed with a change is not run for it again.
+only A.Tests/Helper.cs '=> 1' '=> 11' "FinderTests OwnTests TakenTests"
+only Lib/DiskStore.cs 7 9 "FinderTests RealTests"
+only Lib/Routes.cs '\/order' '\/other' "FinderTests RouteTests"
+only Lib/Apps.cs '= 1' '= 4' "AppTests FinderTests"
+only Lib/Order.cs '=> 1' '=> 3' "FinderTests OrderTests RouteTests"
+only db/1.sql 'n int' 'n bigint' ""
+
 [ $fails = 0 ] && echo "all as expected" || { echo "$fails wrong"; exit 1; }

@@ -636,16 +636,69 @@ fn cs_attributes(d: [u8]) -> Set<u64> {
     out
 }
 
-/// Whether a type is named as where one is made or handed to what makes it: `new X`, `<IX, X>`, `typeof(X)`.
-fn cs_made(d: [u8], words: Vec<Tok>, i: u64) -> bool {
+/// Whether a type is named as where one is made or handed to what makes it: `new X(`, `Add<IX, X>(`,
+/// `typeof(X)`. In `List<X>` or `typeof(X).Assembly` it is only spoken of.
+/// Gives who that is, or nothing. `within`: also when X is in the brackets of another type there.
+fn cs_maker(d: [u8], words: Vec<Tok>, i: u64, within: bool) -> str {
     let s = i
     // The first part of `A.B.X`.
     while s > 0 && words[s - 1].to + 1 == words[s].from && d[words[s - 1].to] == '.' { s -= 1 }
-    if s == 0 { return false }
+    if s == 0 { return "" }
     let gap = std.bytes.trim_ascii(d[words[s - 1].to..words[s].from])
-    if gap.is_empty() { return words[s - 1].word == "new" }
+    if gap.is_empty() { return if words[s - 1].word == "new" { "new" } else { "" } }
     let c = gap[gap.len() - 1]
-    c == '<' || c == ',' || (c == '(' && words[s - 1].word == "typeof")
+    // Past what is in the brackets of X itself.
+    let e = skip_space(d, words[i].to)
+    let deep: u64 = 0
+    while at(d, e) == '<' || (deep > 0 && e < d.len()) {
+        if d[e] == '<' { deep += 1 }
+        if d[e] == '>' { deep -= 1 }
+        e = skip_space(d, e + 1)
+    }
+    if c == '(' && words[s - 1].word == "typeof" { return if at(d, e) == ')' && at(d, skip_space(d, e + 1)) != '.' { "typeof" } else { "" } }
+    if (c != '<' && c != ',') || (at(d, e) != ',' && at(d, e) != '>') { return "" }
+    // To the end of the brackets that it stands in, which those of a call are behind.
+    while e < d.len() && (is_word(d[e]) || deep > 0 || d[e] == ',' || d[e] == '.' || d[e] == '<' || d[e] == '?' || d[e] == '[' || d[e] == ']') {
+        if d[e] == '<' { deep += 1 }
+        if d[e] == '>' { deep -= 1 }
+        e = skip_space(d, e + 1)
+    }
+    while within && at(d, e) == '>' && at(d, skip_space(d, e + 1)) == '>' { e = skip_space(d, e + 1) }
+    if at(d, e) != '>' || at(d, skip_space(d, e + 1)) != '(' { return "" }
+    // `new List<X>()` makes a list.
+    let b = words[s].from
+    deep = 0
+    while b > 0 && (d[b - 1] != '<' || deep > 0) && d[b - 1] != ';' && d[b - 1] != '{' {
+        b -= 1
+        if d[b] == '>' { deep += 1 }
+        if d[b] == '<' { deep -= 1 }
+    }
+    if b == 0 || d[b - 1] != '<' { return "" }
+    let k = s
+    while k > 0 && words[k - 1].to > b - 1 { k -= 1 }
+    if k == 0 { return "" }
+    let who = words[k - 1].word.clone()
+    while k > 1 && words[k - 2].to + 1 == words[k - 1].from && d[words[k - 2].to] == '.' { k -= 1 }
+    if k > 1 && words[k - 2].word == "new" { "" } else { who }
+}
+
+fn cs_made(d: [u8], words: Vec<Tok>, i: u64) -> bool { !cs_maker(d, words, i, false).is_empty() }
+
+/// Whether a call may give an X, as `Resolve<X>()` does, and `Get(typeof(X))`. One that makes a
+/// stand-in does not, nor one that only looks at the type of what is there.
+fn cs_asked(d: [u8], words: Vec<Tok>, i: u64) -> bool {
+    let who = cs_maker(d, words, i, true)
+    let none: Vec<str> = ["", "new", "For", "ForPartsOf", "Of", "Mock", "Fake", "Dummy", "Any", "IsAny", "Is", "OfType", "Cast", "IsType", "IsNotType", "IsAssignableFrom", "BeOfType", "BeAssignableTo", "InstanceOf", "TypeOf", "Throw", "ThrowAsync", "ThrowExactly", "Throws", "ThrowsAsync", "ThrowsAny", "ThrowsAnyAsync", "ThrowsExactly"]
+    !none.contains(who)
+}
+
+/// Whether a container is asked for something that is not named there.
+fn cs_asks_all(d: [u8], words: Vec<Tok>, i: u64) -> bool {
+    let ways: Vec<str> = ["GetService", "GetServices", "GetRequiredService", "GetKeyedService", "GetKeyedServices", "GetRequiredKeyedService", "GetInstance", "GetAllInstances", "Resolve", "ResolveAll", "ResolveKeyed", "ResolveNamed"]
+    let e = skip_space(d, words[i].to)
+    if !ways.contains(words[i].word) || at(d, e) != '(' { return false }
+    let n = skip_space(d, e + 1)
+    !d[n..d.len()].starts_with(std.bytes.of_str("typeof"))
 }
 
 /// The X of the call `X.F(..)`, or nothing when it is no such call or X has something in front.
@@ -1071,6 +1124,7 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
     let parted = words.any({ t => t.word == "partial" })
     let bodies = cs_bodies(d)
     let outer: u64 = 0
+    let within: Vec<str> = []
     let quotes = cs_quotes(d)
     // Properties and fields, which can have the name of a class.
     let held: Set<str> = Set.new()
@@ -1143,7 +1197,9 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
             if on.is_empty() || held.contains(on) { if !cs_declared(d, words, i) { f.refs.push(w.clone()) } } else { f.refs.push("!on $on $w") }
             if words[i].from < bound && !said { f.refs.push("&$w") }
             if cs_made(d, words, i) { f.refs.push("!makes $w") }
-        }
+            if cs_asked(d, words, i) { f.refs.push("!asks $w") }
+            if cs_asks_all(d, words, i) { f.refs.push("!asks") }
+        } else if upper(at(std.bytes.of_str(w), 0)) { f.refs.push("!has $w") }
         if !said && kinds.contains(w) && i + 1 < words.len() {
             let j = i + 1
             if kinds.contains(words[j].word) && j + 1 < words.len() { j += 1 }
@@ -1155,7 +1211,7 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
                 let hidden = if parted { "" } else { cs_private(d, words, i) }
                 // Others say `Outer.Name`, or name the outer type as their base or in a `using`.
                 let inner = words[i].from < outer && w != "interface" && !cs_abstract(d, words, i)
-                if hidden.is_empty() && !inner { f.defs.push(name.clone()) }
+                if hidden.is_empty() { if inner { within.push(name.clone()) } else { f.defs.push(name.clone()) } }
                 if w == "class" && cs_static(d, words, i) { f.refs.push("!static $name") }
                 if words[i].from >= outer { outer = cs_body_end(d, words[j].to, bodies) }
                 // It can hold tests, which are run by its name.
@@ -1189,6 +1245,8 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
     if extends_all { for t in words { if at(d, t.to) == '(' || at(d, t.to) == '{' || at(d, t.to) == ' ' { f.defs.push(t.word.clone()) } } }
     f.defs = [x.clone() for x in f.defs if upper(at(std.bytes.of_str(x), 0))]
     if f.tests { for x in filed { f.defs.push("~$x") } }
+    // Its tests are run by its name, and it can be the base of others.
+    for x in within { if upper(at(std.bytes.of_str(x), 0)) { f.defs.push("~$x") } }
 }
 
 fn word_from(d: [u8], from: u64) -> str {
@@ -1775,7 +1833,7 @@ fn facts_from(path: str, lang: Lang, code: [u8], auto: bool) -> Facts {
         let low = std.text.ascii_lower_str(text(code))
         let stores: Vec<str> = ["sql", "postgres", "pgx", "database", "gorm", "dbcontext", "sequelize", "prisma", "insert into"]
         // Code of C# says `database` of much else: an IDatabaseFactory, or a message that one is down.
-        let ways: Vec<str> = [".database.", "dbconnection", "dbcommand", "dbtransaction", "dbset", "entityframework", "nhibernate", "dapper", "linq2db", "testcontainers", "adddatabase"]
+        let ways: Vec<str> = [".database.", ".database\n", ".database .", "databasefacade", "migrat", "dbup", "respawn", "evolve", "marten", "oledb", "odbc", "dataadapter", "dbprovider", "ormlite", "petapoco", "npoco", "repodb", "dbconnection", "dbcommand", "dbtransaction", "dbset", "entityframework", "nhibernate", "dapper", "linq2db", "testcontainers", "adddatabase"]
         let known = lang != .Cs || ways.any({ x => low.contains(x) })
         if stores.any({ x => (known || x != "database") && low.contains(x) }) { f.refs.push("@database") }
         env_facts(code, mut f)

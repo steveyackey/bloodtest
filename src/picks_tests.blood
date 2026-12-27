@@ -101,3 +101,12 @@ test "requests as they were written down" {
     let a = read_asks(r)
     assert a.len() == 1 && a.get("/r/a.spec.ts")? == ["fetch GET /api/todos/0", "http POST /login"]
 }
+
+test "a class behind an interface counts for the requests that reach that, though the program makes it" {
+    let files = [f.clone() for f in api() if f.path != "api/Todos.cs"]
+    files.push(Src { path: "api/ITodos.cs", text: "public interface ITodos { int N(); }" })
+    files.push(Src { path: "api/Todos.cs", text: "public class Todos(Db d) : ITodos { public int N() => 1; }" })
+    let todos = matters(files, ["fetch GET /api/todos"]).split(" ")
+    let users = matters(files, ["fetch GET /api/users/0"]).split(" ")
+    assert todos.contains("Todos") && todos.contains("ITodos") && !users.contains("Todos") && !users.contains("ITodos")
+}

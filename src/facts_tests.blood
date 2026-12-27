@@ -99,7 +99,7 @@ test "rust: only code in comments is an example" {
 test "c#: the name of a property is no use of a class" {
     let r = refs("a.cs", "class Db { DbSet<Todo> Todos => Set<Todo>(); public Tax Prices { get; set; } int M(object o) => o switch { Cat => 1, Dog { } => 2, _ => new Bird { get = 1 }.N }; }")
     for n in ["Todo", "Tax", "Cat", "Dog", "Bird"] { assert r.contains(n) }
-    assert !r.contains("Todos") && !r.contains("Prices")
+    assert facts("a.cs", "class Db { public Tax Prices { get; set; } }").refs == ["!has Prices", "Db", "Tax"]
 }
 
 test "a folder of the machine is none of the repository" {
@@ -226,7 +226,7 @@ test "c#: a type that is private to a file is not declared for others" {
     }
     assert facts("a.cs", "file class Kind { }").defs.is_empty()
     assert facts("a.cs", "class A { private sealed class Kind : IStore { } }").bases == ["IStore"]
-    for s in ["private protected class Kind { }", "public class Kind { }", "class Kind { }", "private int n; enum Kind { One }"] { assert facts("a.cs", "class A { $s }").defs == ["A"] }
+    for s in ["private protected class Kind { }", "public class Kind { }", "class Kind { }", "private int n; enum Kind { One }"] { assert facts("a.cs", "class A { $s }").defs == ["A", "~Kind"] }
 }
 
 test "c#: what is called or run without its name being said" {
@@ -271,7 +271,7 @@ test "c#: what is looked up is no attribute" {
 }
 
 test "c#: a type in another is known by the outer one" {
-    for s in ["public class File { }", "public static class File { public static class Money { } }", "public enum File { One }", "string s = \"{\"; char c = '{'; public class File { }"] { assert facts("a.cs", "public static class A { $s } public class B { }").defs == ["A", "B"] }
+    for s in ["public class File { }", "public static class File { public static class Money { } }", "public enum File { One }", "string s = \"{\"; char c = '{'; public class File { }"] { assert said_alone("public static class A { $s } public class B { }") == "A B" }
     assert facts("a.cs", "namespace N { public class A { } public class B { } }").defs == ["A", "B"]
     assert facts("a.cs", "public class A { public interface I { } public abstract class C { } }").defs == ["A", "C", "I"]
     // Not when it cannot be told where one ends.
@@ -295,5 +295,20 @@ test "c#: to hold an assembly against another finds no types" {
 
 test "c#: a schema matters to what gets at a database, and not to who says the word" {
     for s in ["IDatabaseFactory f;", "throw new Exception(\"database unavailable\");"] { assert !facts("a.cs", "class A { void F() { $s } }").refs.contains("@database") }
-    for s in ["db.Database.Migrate();", "new NpgsqlConnection(x);", "DbConnection database;", "c.Run(\"insert into a values (1)\");", "ShopDbContext c;"] { assert facts("a.cs", "class A { void F() { $s } }").refs.contains("@database") }
+    for s in ["db.Database.Migrate();", "db.Database\n    .EnsureCreated();", "new DatabaseMigrator();", "new NpgsqlConnection(x);", "DbConnection database;", "c.Run(\"insert into a values (1)\");", "ShopDbContext c;"] { assert facts("a.cs", "class A { void F() { $s } }").refs.contains("@database") }
+}
+
+/// The types that others name without that of another around them.
+fn said_alone(s: str) -> str { std.text.join([d.clone() for d in facts("a.cs", s).defs if !d.starts_with("~")], " ") }
+
+test "c#: what makes something of a type" {
+    for s in ["new Store()", "new N.Store(1)", "new Store { A = 1 }", "s.Add<IStore, Store>()", "s.Add<Store>(x)", "s.Add<N.IStore, N.Store>()", "s.Add<IStore<A, B>, Store<A>>()", "s.Add(typeof(IStore), typeof(Store<>))"] { assert facts("a.cs", "class A { object o = $s; }").refs.contains("!makes Store") }
+    for s in ["new List<Store>()", "new Map<int, Store>()", "Go(a, Store.Size)", "a < Store.Size", "typeof(Store).Assembly", "(List<Store>)x", "Store.Make()"] { assert !facts("a.cs", "class A { object o = $s; }").refs.contains("!makes Store") }
+}
+
+test "c#: what asks for a type by a call" {
+    for s in ["p.GetRequiredService<IStore>()", "Resolve<IStore>()", "p.GetServices<Lib.IStore>()", "Get<IEnumerable<IStore>>()", "p.GetService(typeof(IStore))"] { assert facts("a.cs", "class A { object o = $s; }").refs.contains("!asks IStore") }
+    for s in ["new Mock<IStore>()", "Mock.Of<IStore>()", "Substitute.For<IStore>()", "A.Fake<IStore>()", "It.IsAny<IStore>()", "Assert.IsType<IStore>(x)", "new List<IStore>()"] { assert !facts("a.cs", "class A { object o = $s; }").refs.contains("!asks IStore") }
+    assert facts("a.cs", "class A { object o = (IStore)p.GetService(t); }").refs.contains("!asks")
+    assert !facts("a.cs", "class A { object o = p.GetService(typeof(IStore)); }").refs.contains("!asks")
 }

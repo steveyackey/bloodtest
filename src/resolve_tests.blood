@@ -938,3 +938,45 @@ test "a rule says what is found by reflection" {
     let used = ran("finds S/Runner.cs -> S/*Task.cs")
     assert used.contains("S/MailTask.cs") && !used.contains("S/Other.cs")
 }
+
+test "c#: a type within another is known to who has it as a base" {
+    let p = plan_of([
+        Src { path: "T/T.csproj", text: "<Project><PackageReference Include=\"NUnit\" /></Project>" },
+        Src { path: "T/Outer.cs", text: "public class Outer { public class Shared { [Test] public void A() { } } [TestFixture] public class Inner { [Test] public void B() { } } }" },
+        Src { path: "T/Heir.cs", text: "public class Heir : Outer.Shared { }" },
+        Src { path: "T/Else.cs", text: "public class Else { Inner n; [Test] public void A() { } }" },
+    ])
+    // Its tests are run by its name, and inherited ones are tests too.
+    assert [u.target.clone() for u in p.units if u.name == "T/Outer.cs"] == ["Outer|Inner|Shared"]
+    assert uses(p, "T/Heir.cs") == "T/Heir.cs T/Outer.cs" && uses(p, "T/Else.cs") == "T/Else.cs"
+}
+
+test "c#: a property from a base with the name of a static class is no such class" {
+    let p = plan_of([
+        Src { path: "S/S.csproj", text: "<Project></Project>" },
+        Src { path: "S/Config.cs", text: "public static class Config { public static void Start(int a) { } }" },
+        Src { path: "S/Apps.cs", text: "public static class Apps { public static void Start(this App a) { } }" },
+        Src { path: "T/T.csproj", text: "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../S/S.csproj\" /></Project>" },
+        Src { path: "T/Base.cs", text: "public class Base { protected App Config { get; } }" },
+        Src { path: "T/ATests.cs", text: "public class ATests : Base { [Test] public void A() { Config.Start(); } }" },
+    ])
+    assert uses(p, "T/ATests.cs").contains("S/Apps.cs")
+}
+
+test "c#: who asks a container for a type reaches what stands behind it, wherever that is filled" {
+    let p = plan_of([
+        Src { path: "S/S.csproj", text: "<Project></Project>" },
+        Src { path: "S/IStore.cs", text: "public interface IStore { }" },
+        Src { path: "S/Store.cs", text: "public class Store(ILog l) : IStore { }" },
+        Src { path: "S/ILog.cs", text: "public interface ILog { }" },
+        Src { path: "S/Log.cs", text: "public class Log : ILog { }" },
+        Src { path: "S/Shop.cs", text: "public class Shop(IStore s) { }" },
+        Src { path: "S/Setup.cs", text: "public static class Setup { static void F(C s) { s.Add<IStore, Store>(); s.Add<ILog, Log>(); } }" },
+        Src { path: "T/T.csproj", text: "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../S/S.csproj\" /></Project>" },
+        Src { path: "T/ATests.cs", text: "public class ATests { [Test] public void A() { Resolve<Shop>(); } }" },
+        Src { path: "T/BTests.cs", text: "public class BTests { [Test] public void A() { new Shop(Mock.Of<IStore>()); } }" },
+        Src { path: "T/CTests.cs", text: "public class CTests { [Test] public void A() { var s = (IStore)p.GetService(t); } }" },
+    ])
+    for t in ["T/ATests.cs", "T/CTests.cs"] { assert uses(p, t).contains("S/Store.cs") && uses(p, t).contains("S/Log.cs") }
+    assert !uses(p, "T/BTests.cs").contains("S/Store.cs") && !uses(p, "T/BTests.cs").contains("S/Log.cs")
+}
