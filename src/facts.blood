@@ -688,8 +688,9 @@ fn cs_made(d: [u8], words: Vec<Tok>, i: u64) -> bool { !cs_maker(d, words, i, fa
 /// stand-in does not, nor one that only looks at the type of what is there.
 fn cs_asked(d: [u8], words: Vec<Tok>, i: u64) -> bool {
     let who = cs_maker(d, words, i, true)
-    let none: Vec<str> = ["", "new", "For", "ForPartsOf", "Of", "Mock", "Fake", "Dummy", "Any", "IsAny", "Is", "OfType", "Cast", "IsType", "IsNotType", "IsAssignableFrom", "BeOfType", "BeAssignableTo", "InstanceOf", "TypeOf", "Throw", "ThrowAsync", "ThrowExactly", "Throws", "ThrowsAsync", "ThrowsAny", "ThrowsAnyAsync", "ThrowsExactly"]
-    !none.contains(who)
+    let none: Vec<str> = ["", "new", "For", "ForPartsOf", "Of", "Mock", "Fake", "Dummy", "Any", "IsAny", "Is", "OfType", "Cast", "IsType", "IsNotType", "IsAssignableFrom", "BeOfType", "BeAssignableTo", "InstanceOf", "TypeOf", "Throw", "ThrowAsync", "ThrowExactly", "Throws", "ThrowsAsync", "ThrowsAny", "ThrowsAnyAsync", "ThrowsExactly", "Catch", "CatchAsync", "DoesNotThrow", "Matches", "AssignableTo", "AssignableFrom", "IsInstanceOf", "IsNotInstanceOf", "IsNotNull", "IsIn", "Callback", "Returns", "ReturnsAsync", "Empty", "FromResult", "Deserialize", "DeserializeAsync", "DeserializeObject", "GetCustomAttribute", "GetCustomAttributes"]
+    // `GetMock<X>()` and `AddFake<X>()` of a helper.
+    !none.contains(who) && ["Mock", "Fake", "Stub", "Substitute"].all({ w => !who.contains(w) })
 }
 
 /// Whether a container is asked for something that is not named there.

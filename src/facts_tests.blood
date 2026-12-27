@@ -312,3 +312,8 @@ test "c#: what asks for a type by a call" {
     assert facts("a.cs", "class A { object o = (IStore)p.GetService(t); }").refs.contains("!asks")
     assert !facts("a.cs", "class A { object o = p.GetService(typeof(IStore)); }").refs.contains("!asks")
 }
+
+test "c#: what gives a stand-in, a value or nothing is no container" {
+    for s in ["GetMock<IStore>()", "x.AddMock<IStore>()", "Make.FakeOf<IStore>()", "m.Callback<IStore>(f)", "Array.Empty<IStore>()", "Json.Deserialize<IStore>(s)"] { assert !facts("a.cs", "class A { object o = $s; }").refs.contains("!asks IStore") }
+    assert facts("a.cs", "class A { object o = Get<IStore>(); }").refs.contains("!asks IStore")
+}
