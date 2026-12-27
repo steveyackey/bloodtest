@@ -1160,13 +1160,15 @@ fn Plan.cs_found(mut p: Plan, nodes: Vec<Node>, v: CsView) {
     }
 }
 
-/// Who asks for a type by a call may get it from a container that was filled where no name leads. So
-/// that reaches what stands behind the type, and behind all that this uses.
-fn Plan.cs_asks(mut p: Plan, nodes: Vec<Node>, declared: Map<str, Vec<u64>>, v: CsView) {
+/// A test that asks for a type by a call may get it from a container that was filled where no name leads.
+/// So that reaches what stands behind the type, and behind all that this uses. Code of the app that asks
+/// is handed its container by who starts it, and a test that has one filled reaches who does that.
+/// `tested`: the projects with tests.
+fn Plan.cs_asks(mut p: Plan, nodes: Vec<Node>, declared: Map<str, Vec<u64>>, v: CsView, tested: Set<u64>) {
     let next: Vec<u64> = []
     let met: Set<u64> = Set.new()
     for i in 0..nodes.len() {
-        if nodes[i].lang != .Cs { continue }
+        if nodes[i].lang != .Cs || (v.on && !v.lost[i] && !nodes[i].facts.tests && !tested.contains(p.graph.home[i])) { continue }
         let all = nodes[i].facts.refs.contains("!asks")
         let names: Vec<str> = []
         for r in nodes[i].facts.refs { if r.starts_with("!asks ") { names.push(r[6..r.len()].clone()) } else if all { names.push(r.clone()) } }
@@ -1382,7 +1384,7 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, given: Set<u64>, mut p: Plan) {
             if set == known { for j in 0..nodes.len() { if nodes[j].lang == .Cs && !test_name(nodes[j].path, .Cs) && view.can(p.graph.home, k, j) { p.graph.link(set, p.graph.found(j)) } } }
         }
     }
-    if p.behind.len() > 0 { p.cs_asks(nodes, declared, view) }
+    if p.behind.len() > 0 { p.cs_asks(nodes, declared, view, tested) }
     p.cs_apps(nodes, declared, view, mut whole)
     for i in 0..nodes.len() { if view.lost[i] { p.lost.insert(i) } }
     // What a call finds by reflection: every class of a kind, also by way of another class.

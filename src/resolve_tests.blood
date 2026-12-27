@@ -980,3 +980,20 @@ test "c#: who asks a container for a type reaches what stands behind it, whereve
     for t in ["T/ATests.cs", "T/CTests.cs"] { assert uses(p, t).contains("S/Store.cs") && uses(p, t).contains("S/Log.cs") }
     assert !uses(p, "T/BTests.cs").contains("S/Store.cs") && !uses(p, "T/BTests.cs").contains("S/Log.cs")
 }
+
+test "c#: code of the app that asks a container does not reach all that can be in it" {
+    let p = plan_of([
+        Src { path: "S/S.csproj", text: "<Project></Project>" },
+        Src { path: "S/IStore.cs", text: "public interface IStore { }" },
+        Src { path: "S/Store.cs", text: "public class Store : IStore { }" },
+        Src { path: "S/Setup.cs", text: "public static class Setup { public static void Fill(C s) { s.Add<IStore, Store>(); } }" },
+        Src { path: "S/Start.cs", text: "public static class Start { public static int Size; public static void Go(P p) { p.GetService<IStore>(); } }" },
+        Src { path: "T/T.csproj", text: "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../S/S.csproj\" /></Project>" },
+        Src { path: "T/ATests.cs", text: "public class ATests { [Test] public void A() { Use(Start.Size); } }" },
+        Src { path: "T/BTests.cs", text: "public class BTests { [Test] public void A() { Setup.Fill(c); Start.Go(c.Build()); } }" },
+        Src { path: "T/CTests.cs", text: "public class CTests { [Test] public void A() { Host.Get<IStore>(); } }" },
+        Src { path: "T/Host.cs", text: "public static class Host { }" },
+    ])
+    assert !uses(p, "T/ATests.cs").contains("S/Store.cs")
+    for t in ["T/BTests.cs", "T/CTests.cs"] { assert uses(p, t).contains("S/Store.cs") }
+}
