@@ -138,3 +138,42 @@ test "kinds of tests" {
     for i in 0..p.units.len() { found.push("${p.units[i].name} ${if k[i].len() == 2 { "both" } else if k[i][0] == .Integration { "integration" } else if k[i][0] == .Unit { "unit" } else { "other" }}") }
     assert found == ["T/HttpTests.cs integration", "T/PlainTests.cs unit", "q integration", "s both", "p/A.lean other", "py/tests/integration/test_a.py integration", "py/tests/test_b.py unit"]
 }
+
+test "c#: a class for browsers in another project makes browser tests" {
+    let tests = "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../H/H.csproj\" /></Project>"
+    let nodes: Vec<Node> = []
+    let man: Map<str, str> = Map.new()
+    man.insert("H/H.csproj", "<Project><PackageReference Include=\"Microsoft.Playwright\" /></Project>")
+    man.insert("T/T.csproj", tests)
+    // Another with browser tests, whose names are not those of T.
+    man.insert("U/U.csproj", "<Project><PackageReference Include=\"Microsoft.Playwright\" /></Project>")
+    let files: Vec<(str, str)> = [
+        ("H/Pages.cs", "public class Pages { IPage page; }"),
+        ("H/Clock.cs", "public class Clock { }"),
+        ("H/IShot.cs", "public interface IShot { IPage Of(); }"),
+        ("T/Mine.cs", "public class Mine : Pages { }"),
+        ("T/ATests.cs", "public class ATests : Mine { [Test] public void A() { } }"),
+        ("T/BTests.cs", "public class BTests : Clock { [Test] public void A() { } }"),
+        ("U/Shop.cs", "public class Shop : IPageHolder { IPage page; }"),
+        ("T/DTests.cs", "public class DTests : Shop.Base { [Test] public void A() { } }"),
+        ("T/CTests.cs", "public class CTests { [Test] public void A() { } class Fake : IShot { } }"),
+    ]
+    for f in files { nodes.push(node_of(f.0, std.bytes.of_str(f.1), Mode.plain())) }
+    nodes.sort_by { a, b => a.path.cmp(b.path) }
+    let p = build(nodes, man, Map.new())
+    let kinds = kinds_of(nodes, p)
+    for k in 0..p.units.len() { assert kinds[k] == [if p.units[k].name == "T/ATests.cs" { Kind.E2e } else { Kind.Unit }] }
+}
+
+test "c#: a class for browsers by way of a project without tests" {
+    let nodes: Vec<Node> = []
+    let man: Map<str, str> = Map.new()
+    man.insert("H/H.csproj", "<Project><PackageReference Include=\"Microsoft.Playwright\" /></Project>")
+    man.insert("M/M.csproj", "<Project><ProjectReference Include=\"../H/H.csproj\" /></Project>")
+    man.insert("T/T.csproj", "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../M/M.csproj\" /></Project>")
+    let files: Vec<(str, str)> = [("H/Pages.cs", "public class Pages { IPage page; }"), ("M/Shop.cs", "public class Shop : Pages { }"), ("T/ATests.cs", "public class ATests : Shop { [Test] public void A() { } }"), ("T/BTests.cs", "public class BTests { [Test] public void A() { } }")]
+    for f in files { nodes.push(node_of(f.0, std.bytes.of_str(f.1), Mode.plain())) }
+    let p = build(nodes, man, Map.new())
+    let kinds = kinds_of(nodes, p)
+    for k in 0..p.units.len() { assert kinds[k] == [if p.units[k].name == "T/ATests.cs" { Kind.E2e } else { Kind.Unit }] }
+}

@@ -59,6 +59,33 @@ fn browser_files(nodes: Vec<Node>, p: Plan, back: Vec<Vec<u64>>, given: Set<u64>
     let g = p.graph
     let out: Set<u64> = Set.new()
     let next: Vec<u64> = [i for i in 0..nodes.len() if drives_browser(nodes[i], g.home[i] != 0 && given.contains(g.home[i]))]
+    // What derives from a class that drives one does so too, also in another project that refers to
+    // that of the class.
+    let kin: Map<str, Vec<u64>> = Map.new()
+    let held: Set<u64> = Set.new()
+    let fresh: Vec<u64> = [i for i in next if nodes[i].lang == .Cs]
+    while !fresh.is_empty() {
+        for i in fresh {
+            held.insert(i)
+            for d in nodes[i].facts.defs {
+                if cs_interface(d) { continue }
+                let homes = kin.remove(d) ?? []
+                homes.push(g.home[i])
+                kin.insert(d.clone(), move homes)
+            }
+        }
+        fresh = []
+        for i in 0..nodes.len() {
+            if nodes[i].lang != .Cs || g.home[i] == 0 || held.contains(i) { continue }
+            for b in nodes[i].facts.bases {
+                let homes = kin.get(b) ?? continue
+                if !homes.any({ h => h == g.home[i] || (g.home[i] < p.sees.len() && p.sees[g.home[i]][h]) }) { continue }
+                fresh.push(i)
+                next.push(i)
+                break
+            }
+        }
+    }
     while next.len() > 0 {
         let i = next.pop() ?? break
         if !out.insert(i) { continue }
