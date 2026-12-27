@@ -339,6 +339,12 @@ test "c#: who reads the settings of an app by a path of its own making" {
         ("b.SetBasePath(Root.Dir).AddJsonFile(\"appsettings.json\")", "!settings appsettings.json"),
         ("b.SetBasePath(Root.Dir).AddJsonFile($d\"appsettings.{env}.json\")", "!settings *"),
         ("b.AddJsonFile(\"appsettings.json\")", ""),
+        // A message has no path, whatever else it says.
+        ("new Error($d\"{name} is not set. Give the ARN/alias in appsettings.\")", ""),
+        ("new Error(\"Set Web/appsettings.json and/or the variable\")", "!settings *"),
+        ("File.ReadAllText(\"../My App/appsettings.json\")", "!settings *"),
+        ("File.ReadAllText($d\"{Root.Of(a, b)}/Web/appsettings.json\")", "!settings *"),
+        ("File.ReadAllText($d\"{(x ? \"a b\" : y)}/appsettings.{env}.json\")", "!settings *"),
         ("b.SetBasePath(AppContext.BaseDirectory).AddJsonFile(\"appsettings.json\")", ""),
         ("Path.Combine(AppContext.BaseDirectory, \"appsettings.json\")", ""),
     ]

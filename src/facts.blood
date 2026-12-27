@@ -1096,6 +1096,24 @@ fn cs_declares(d: [u8], to: u64) -> bool {
     c == '{' || c == ':' || c == '(' || c == '<' || c == ';' || word_at(d, i, "where")
 }
 
+/// A string without what is in its `{ }`, so that spaces there part no words.
+fn cs_holes_shut(s: str) -> str {
+    let out = ""
+    let deep: u64 = 0
+    let from: u64 = 0
+    let d = std.bytes.of_str(s)
+    for i in 0..d.len() {
+        if d[i] == '{' {
+            if deep == 0 { out = "$out${s[from..i + 1]}" }
+            deep += 1
+        } else if d[i] == '}' && deep > 0 {
+            deep -= 1
+            if deep == 0 { from = i }
+        }
+    }
+    if deep > 0 { out } else { "$out${s[from..s.len()]}" }
+}
+
 /// The settings of an app that code reads by a path of its own making: `!settings Web/appsettings.json`, or
 /// `!settings *` when the name is put together too. What is asked for in the folder that the program runs in
 /// was put there by a project file, which says so.
@@ -1111,6 +1129,8 @@ fn cs_settings_read(d: [u8], quotes: Vec<(u64, u64)>, mut refs: Vec<str>) {
                 continue
             }
             let s = text(d[quotes[q].0 + 1..quotes[q].1]).replace("\"", "").replace("\\\\", "/").replace("\\", "/")
+            // A message has the name as a word of its own, `set it in appsettings.`, where a path has a `/` at it.
+            if s.contains(" ") && !std.text.split_whitespace(cs_holes_shut(s)).any({ w => w.contains(word) && w.contains("/") }) { continue }
             if !away && !s.contains("/") { continue }
             while s.starts_with("../") || s.starts_with("./") || s.starts_with("/") { s = s[(s.find("/") ?? 0) + 1..s.len()].clone() }
             let sure = !s.contains("{") && !s.contains("*") && !s.contains(" ") && is_app_settings(s)
