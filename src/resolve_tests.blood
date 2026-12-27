@@ -873,3 +873,28 @@ test "c#: a file that another project takes in counts for those that have it" {
     files.push(Src { path: "Directory.Build.props", text: "<Project><Compile Include=\"S/Helper.cs\" /></Project>" })
     assert uses(plan_of(files), "U/OtherTests.cs").contains("S/Helper.cs")
 }
+
+/// What a test of a Shop that wants an IStore uses, with more code in the app and in the test.
+fn stored(app: str, code: str) -> str {
+    uses(plan_of([
+        Src { path: "S/S.csproj", text: "<Project></Project>" },
+        Src { path: "S/IStore.cs", text: "public interface IStore { }" },
+        Src { path: "S/Store.cs", text: "public class Store : IStore { }" },
+        Src { path: "S/Shop.cs", text: "public class Shop { public Shop(IStore s) { } }" },
+        Src { path: "S/Setup.cs", text: "public static class Setup { public static void AddShop(this Services s) { $app } }" },
+        Src { path: "T/T.csproj", text: "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../S/S.csproj\" /></Project>" },
+        Src { path: "T/ShopTests.cs", text: "public class ShopTests { [Test] public void A() { Shop s; $code } }" },
+    ]), "T/ShopTests.cs")
+}
+
+test "c#: a class behind an interface counts for who can get one" {
+    for s in ["s.Add<IStore, Store>();", "s.Add(new Store());", "s.Add(typeof(Store));", "s.Add(new N.Store());"] {
+        assert !stored(s, "new Mock<IStore>();").contains("S/Store.cs")
+        assert stored(s, "services.AddShop();").contains("S/Store.cs")
+    }
+    // None is seen to make it, or only by its name in passing.
+    assert stored("", "").contains("S/Store.cs")
+    assert stored("s.Size = Store.Size;", "").contains("S/Store.cs")
+    // It is made by reflection.
+    assert stored("s.Add(typeof(Setup).Assembly.GetTypes());", "").contains("S/Store.cs")
+}

@@ -1238,12 +1238,25 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
     p.cs_found(nodes, view)
     p.cs_paged(nodes, man, declared, dirs, number, view)
     if view.on { p.sees = view.sees.clone() }
+    // The files of the app that make something of a type by its name.
+    let makers: Map<str, Vec<u64>> = Map.new()
+    for i in 0..nodes.len() {
+        if nodes[i].lang != .Cs || view.lost[i] || tested.contains(p.graph.home[i]) { continue }
+        for r in nodes[i].facts.refs {
+            if !r.starts_with("!makes ") || !declared.contains(r[7..r.len()]) { continue }
+            let held = makers.remove(r[7..r.len()]) ?? []
+            held.push(i)
+            makers.insert(r[7..r.len()].clone(), move held)
+        }
+    }
     for i in 0..nodes.len() {
         if nodes[i].lang != .Cs { continue }
         for r in nodes[i].facts.refs { if declared.get_view(r) is .Some(held) { p.cs_link(view, held.clone(), i, r, false, 3, mut whole) } }
-        // Who uses IStore gets Store at run time and never names it. Nothing gets a class with tests by
+        // Who uses IStore gets Store at run time and never names it. But who makes a Store does, and then
+        // a test that gets one reaches that, so this is for a Store that none is seen to make. Nothing gets a class with tests by
         // asking for its base.
-        if !nodes[i].facts.tests { for b in nodes[i].facts.bases { if declared.get_view(b) is .Some(held) {
+        let made = view.on && nodes[i].facts.defs.any({ d => !cs_interface(d) }) && nodes[i].facts.defs.all({ d => cs_interface(d) || (makers.get(d) ?? []).any({ k => k != i && view.can(p.graph.home, k, i) }) })
+        if !nodes[i].facts.tests && !made { for b in nodes[i].facts.bases { if declared.get_view(b) is .Some(held) {
             if bases[i] && !cs_interface(b) && held.all({ j => bases[j] }) { continue }
             // What stands in for a class of the app is named by the tests that use it, or by their set-up.
             let h = p.graph.home[i]

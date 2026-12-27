@@ -632,6 +632,18 @@ fn cs_attributes(d: [u8]) -> Set<u64> {
     out
 }
 
+/// Whether a type is named as where one is made or handed to what makes it: `new X`, `<IX, X>`, `typeof(X)`.
+fn cs_made(d: [u8], words: Vec<Tok>, i: u64) -> bool {
+    let s = i
+    // The first part of `A.B.X`.
+    while s > 0 && words[s - 1].to + 1 == words[s].from && d[words[s - 1].to] == '.' { s -= 1 }
+    if s == 0 { return false }
+    let gap = std.bytes.trim_ascii(d[words[s - 1].to..words[s].from])
+    if gap.is_empty() { return words[s - 1].word == "new" }
+    let c = gap[gap.len() - 1]
+    c == '<' || c == ',' || (c == '(' && words[s - 1].word == "typeof")
+}
+
 /// Whether what is asked of an assembly, from `from` on, is only its name or a file in it: that finds
 /// no types. With its place another program can be compiled against it, which can use any of them.
 fn cs_only_said(d: [u8], from: u64) -> bool {
@@ -974,6 +986,7 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
         if upper(at(std.bytes.of_str(w), 0)) && !(i > 0 && cs_property(d, words[i - 1], words[i])) {
             f.refs.push(w.clone())
             if words[i].from < bound { f.refs.push("&$w") }
+            if cs_made(d, words, i) { f.refs.push("!makes $w") }
         }
         while quoted < quotes.len() && quotes[quoted].1 < words[i].from { quoted += 1 }
         let said = quoted < quotes.len() && quotes[quoted].0 < words[i].from
