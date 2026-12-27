@@ -1176,6 +1176,7 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
     let parted = words.any({ t => t.word == "partial" })
     let bodies = cs_bodies(d)
     let outer: u64 = 0
+    let spaces: u64 = 0
     let within: Vec<str> = []
     let quotes = cs_quotes(d)
     cs_settings_read(d, quotes, mut f.refs)
@@ -1199,6 +1200,18 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
         if w == "using" || w == "namespace" {
             past = cs_namespace_end(d, words[i].to)
             if w == "using" && past > words[i].to { cs_using(text(d[words[i].to..past]).trim(), i > 0 && words[i - 1].word == "global", mut f.refs) }
+            let global = i > 0 && words[i - 1].word == "global"
+            // An alias or a class for all files is for all by each name in it.
+            if w == "using" && global && past == words[i].to { f.refs.push("!all") }
+            if past > words[i].to && (w == "using" || filled || !quotes.any({ q => q.0 < words[i].from && words[i].from < q.1 })) {
+                let name = text(d[words[i].to..past]).trim().replace("global::", "")
+                f.refs.push(if w == "namespace" { "!in $name" } else if global { "!all $name" } else { "!sees $name" })
+                if w == "namespace" {
+                    // One can be within another, or in a string where it is not known which text is one.
+                    if spaces > 0 || filled && std.bytes.find_byte(d, 0, words[i].from, '"') < words[i].from { f.refs.push("!in *") }
+                    spaces += 1
+                }
+            }
         }
         let seeks = cs_seeks(w)
         for k in seeks { f.refs.push("^$k") }
@@ -1309,6 +1322,8 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
             if !name.is_empty() { f.defs.push(name) }
         }
     }
+    // Code in a string has a `using` of its own.
+    if scripted || quotes.any({ q => has(d[q.0..q.1], ";") && ["class ", "new ", "using ", "typeof("].any({ x => has(d[q.0..q.1], x) }) }) { f.refs.push("!sees *") }
     if f.opaque && !more { f.web.push("M") }
     if f.opaque && !wide { f.refs.push("!own") }
     if f.opaque && !wide && !here { for o in owners { f.refs.push("!of $o") } }

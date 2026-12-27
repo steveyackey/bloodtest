@@ -1273,3 +1273,77 @@ test "c#: files that a project takes in, of a kind that is no code" {
     let all = "AllTests.cs NoTests.cs SayTests.cs"
     assert taken("T/SayTests.A.verified.png", "") == all && taken("F/A.fs", "") == all
 }
+
+/// Whether a class that uses `Order` as `said`, with `head` before it, has the one of `space` among what it uses.
+fn finds_order(head: str, said: str, space: str) -> bool { finds_with(head, said, space, []) }
+
+fn finds_with(head: str, said: str, space: str, more: Vec<Src>) -> bool {
+    let all: Vec<Src> = [
+        Src { path: "S/S.csproj", text: "<Project></Project>" },
+        Src { path: "S/Order.cs", text: "$space public class Order { }" },
+        Src { path: "S/Use.cs", text: "$head public class Use { $said }" },
+        Src { path: "T/T.csproj", text: "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../S/S.csproj\" /></Project>" },
+        Src { path: "T/ATests.cs", text: "using My.Care; using My.Shop; using My.Shop.Old2; using My.Shop.Carts; using A; public class ATests { [Test] public void A() { new Use(); } }" },
+    ]
+    for m in more { all.push(Src { path: m.path.clone(), text: m.text.clone() }) }
+    uses(plan_of(all), "T/ATests.cs").contains("S/Order.cs")
+}
+
+test "c#: a name means only a class of a namespace that the file can name" {
+    let shop = "namespace My.Shop;"
+    let bare = "Order o;"
+    assert !finds_order("namespace My.Care;", bare, shop)
+    assert !finds_order("using My.Shop.Old; namespace My.Care;", bare, shop)
+    assert !finds_order("namespace My.Shop.Old2;", bare, "namespace My.Shop.Old;")
+    for head in ["using My.Shop;", "using global::My.Shop; namespace My.Care;", "namespace My.Shop;", "namespace My.Shop.Carts;", "namespace My.Care { using Shop;", "global using My.Shop;"] { assert finds_order(head, bare, shop) }
+    // Of no namespace, or of one that is not known.
+    assert finds_order("namespace My.Care;", bare, "")
+    assert finds_order("namespace My.Care;", bare, "namespace My { namespace Shop { class X { } } }")
+    assert finds_order("namespace A { } namespace B { }", bare, shop)
+}
+
+test "c#: a class is named with its namespace, by an alias and in a text" {
+    let shop = "namespace My.Shop;"
+    let care = "namespace My.Care;"
+    for said in ["Shop.Order o;", "global::My.Shop.Order o;", "object o = Type.GetType(\"My.Shop.Order, S\");", "object o = CSharpScript.EvaluateAsync(\"new Order()\");", "string s = \"class A { object o = new Order(); }\";"] { assert finds_order(care, said, shop) }
+    assert finds_order("using Order = My.Shop.Order; namespace My.Care;", "Order o;", shop)
+    assert finds_order("using S = My.Shop; namespace My.Care;", "S.Order o;", shop)
+    assert finds_order("using static My.Shop.Order; namespace My.Care;", "object o = Make();", shop)
+}
+
+test "c#: a using for all files is one of another file or of a project file" {
+    let shop = "namespace My.Shop;"
+    let care = "namespace My.Care;"
+    for t in ["global using My.Shop;", "global using S = My.Shop;", "global using static My.Shop.Order;"] {
+        assert finds_with(care, "Order o;", shop, [Src { path: "S/Usings.cs", text: t.clone() }])
+    }
+    assert finds_with(care, "Order o;", shop, [Src { path: "Directory.Build.props", text: "<Project><ItemGroup><Using Include=\"My.Shop\" /></ItemGroup></Project>" }])
+    // A text that has the words is no namespace.
+    assert finds_order("namespace My.Shop;", "string s = \"namespace My.Care;\"; Order o;", shop)
+}
+
+test "c#: a type within a base of another namespace needs no using" {
+    let p = plan_of([
+        Src { path: "S/S.csproj", text: "<Project></Project>" },
+        Src { path: "S/Outer.cs", text: "namespace A; public class Outer { public class Shared { } }" },
+        Src { path: "S/Mid.cs", text: "using A; namespace B; public class Mid : Outer { }" },
+        Src { path: "S/Heir.cs", text: "using B; namespace C; public class Heir : Mid { class In : Shared { } }" },
+        Src { path: "T/T.csproj", text: "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../S/S.csproj\" /></Project>" },
+        Src { path: "T/ATests.cs", text: "using A; public class ATests { [Test] public void A() { Outer.Shared s = Make.One(); } }" },
+    ])
+    assert uses(p, "T/ATests.cs").contains("S/Heir.cs")
+}
+
+test "c#: what stands behind an interface is only a class that has this one and not its namesake" {
+    let p = plan_of([
+        Src { path: "S/S.csproj", text: "<Project></Project>" },
+        Src { path: "S/A.cs", text: "namespace A; public interface IStore { }" },
+        Src { path: "S/B.cs", text: "namespace B; public interface IStore { }" },
+        Src { path: "S/AStore.cs", text: "using A; namespace X; public class AStore : IStore { }" },
+        Src { path: "S/BStore.cs", text: "using B; namespace X; public class BStore : IStore { }" },
+        Src { path: "T/T.csproj", text: "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../S/S.csproj\" /></Project>" },
+        Src { path: "T/ATests.cs", text: "using A; public class ATests { IStore s; [Test] public void Go() { } }" },
+    ])
+    assert uses(p, "T/ATests.cs").contains("S/AStore.cs")
+    assert !uses(p, "T/ATests.cs").contains("S/BStore.cs")
+}

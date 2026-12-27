@@ -1037,7 +1037,118 @@ fn Plan.cs_shared(mut p: Plan, nodes: Vec<Node>, told: Projects, dirs: Set<str>,
 
 /// Which files of C# another can refer to: those of its own project and of what that refers to.
 /// `sees` and `free` go by the number of a project; `free` ones can take in anything.
-struct CsView { on: bool, sees: Vec<Vec<bool>>, free: Vec<bool>, lost: Vec<bool>, loads: Vec<bool> }
+struct CsView { on: bool, sees: Vec<Vec<bool>>, free: Vec<bool>, lost: Vec<bool>, loads: Vec<bool>, spaces: CsSpaces }
+
+/// By file: the namespaces that it declares something in, as numbers, and those whose types it can name.
+/// One with none declares for all, and one in `wide` can name all.
+struct CsSpaces { of: Vec<Vec<u64>>, sees: Vec<Set<u64>>, wide: Vec<bool> }
+
+fn last_part(name: str) -> str { name[(name.rfind(".") ?? { return name.clone() }) + 1..name.len()].clone() }
+
+/// A file can name what is in its own namespace and in those around that, in one with a `using`, be it for
+/// all files, and, as `Orders.Order`, in one whose last part it names. What it is built on can have types
+/// within, which it names without any of these.
+fn cs_spaces(nodes: Vec<Node>, man: Map<str, str>, declared: Map<str, Vec<u64>>) -> CsSpaces {
+    let out = CsSpaces { of: Vec.filled(nodes.len(), []), sees: [], wide: Vec.filled(nodes.len(), false) }
+    let number: Map<str, u64> = Map.new()
+    let ends: Map<str, Vec<u64>> = Map.new()
+    let open: Vec<bool> = Vec.filled(nodes.len(), false)
+    for i in 0..nodes.len() {
+        if nodes[i].lang != .Cs { continue }
+        for r in nodes[i].facts.refs {
+            if r == "!sees *" { out.wide[i] = true }
+            if r == "!in *" {
+                out.wide[i] = true
+                open[i] = true
+            }
+            if !r.starts_with("!in ") { continue }
+            let name = r[4..r.len()].clone()
+            let end = last_part(name)
+            // The build itself has a `using` for these, and small names are not looked at as uses.
+            if ["System", "Microsoft", "Xunit", "NUnit"].any({ x => x == name.split(".")[0] }) || !upper_first(end) { open[i] = true }
+            let k = number.get(name) ?? {
+                let k = number.len()
+                number.insert(name.clone(), k)
+                hold(mut ends, end, k)
+                k
+            }
+            out.of[i].push(k)
+        }
+    }
+    // With a `using` for all files, of any project, as that is said in few places.
+    let all: Vec<str> = []
+    let every: Vec<u64> = []
+    for m in man.keys_view() {
+        if !ends_with_any(m, [".csproj", ".props", ".targets"]) { continue }
+        for u in includes(man.get(m) ?? "", "Using") {
+            all.push(u.clone())
+            let at = u.rfind(".") ?? continue
+            all.push(u[0..at].clone())
+        }
+    }
+    for n in nodes {
+        if n.lang != .Cs || !n.facts.ambient { continue }
+        let named = n.facts.refs.contains("!all")
+        for r in n.facts.refs {
+            if r.starts_with("!all ") { all.push(r[5..r.len()].clone()) }
+            if named { every.append_cloned(ends.get(r) ?? []) }
+        }
+    }
+    for i in 0..nodes.len() {
+        let sees: Set<u64> = Set.new()
+        if nodes[i].lang == .Cs && !out.wide[i] {
+            for k in every { sees.insert(k) }
+            let around: Vec<str> = [""]
+            let said: Vec<str> = all.clone()
+            for r in nodes[i].facts.refs {
+                for k in ends.get(r) ?? [] { sees.insert(k) }
+                if r.starts_with("!sees ") { said.push(r[6..r.len()].clone()) }
+                if !r.starts_with("!in ") { continue }
+                let on = ""
+                for x in r[4..r.len()].clone().split(".") {
+                    on = if on.is_empty() { x.clone() } else { "$on.$x" }
+                    if number.get_cloned(on) is .Some(k) { sees.insert(k) }
+                    around.push("$on.")
+                }
+            }
+            // `using Orders;` within `namespace Shop` can be of `Shop.Orders`.
+            for a in around { for s in said { if number.get_cloned("$a$s") is .Some(k) { sees.insert(k) } } }
+        }
+        out.sees.push(move sees)
+    }
+    // Of what it is built on, and that in turn, as far as each can name the next.
+    let below = [i for i in 0..nodes.len() if nodes[i].lang == .Cs && !out.wide[i] && !nodes[i].facts.bases.is_empty()]
+    let above: Vec<Set<u64>> = Vec.filled(nodes.len(), Set.new())
+    loop {
+        let more = false
+        for i in below {
+            for b in nodes[i].facts.bases {
+                let held = declared.get_view(b) ?? continue
+                for j in held.view_of() {
+                    if j == i || !(open[j] || out.of[j].is_empty() || out.of[j].any({ k => out.sees[i].contains(k) })) { continue }
+                    let add = out.of[j].clone()
+                    for k in above[j].items_view() { add.push(k) }
+                    for k in add {
+                        if above[i].insert(k) { more = true }
+                        out.sees[i].insert(k)
+                    }
+                }
+            }
+        }
+        if !more { break }
+    }
+    for i in 0..nodes.len() { if open[i] { out.of[i] = [] } }
+    out
+}
+
+fn upper_first(s: str) -> bool { !s.is_empty() && std.bytes.of_str(s)[0] >= 'A' && std.bytes.of_str(s)[0] <= 'Z' }
+
+/// Whether what `j` declares can be what a name in `i` means.
+fn CsView.names(v: CsView, home: Vec<u64>, i: u64, j: u64) -> bool {
+    if !v.can(home, i, j) { return false }
+    let s = v.spaces
+    i == j || s.of.is_empty() || v.lost[i] || v.loads[i] || s.wide[i] || s.of[j].is_empty() || s.of[j].any({ k => s.sees[i].contains(k) })
+}
 
 fn CsView.can(v: CsView, home: Vec<u64>, i: u64, j: u64) -> bool {
     if !v.on || i == j || v.lost[i] || v.loads[i] || v.free[home[i]] { return true }
@@ -1046,23 +1157,24 @@ fn CsView.can(v: CsView, home: Vec<u64>, i: u64, j: u64) -> bool {
     home[i] == 0 || home[j] == 0 || v.sees[home[i]][home[j]]
 }
 
-/// Links a file to those of `held` that it can refer to, or with `up` those to it. Many go by a node of
+/// Links a file to those of `held` that it can name, or with `up` those to it. Many go by a node of
 /// their own, or the links would be as many as the files on one side times those on the other.
-fn Plan.cs_link(mut p: Plan, v: CsView, held: Vec<u64>, i: u64, name: str, up: bool, few: u64, mut whole: Map<str, bool>) {
-    if held.len() < few {
-        for j in held { if v.can(p.graph.home, i, j) { if up { p.graph.link(j, i) } else { p.graph.link(i, j) } } }
+fn Plan.cs_link(mut p: Plan, v: CsView, held: Vec<u64>, i: u64, name: str, up: bool, few: u64, mut whole: Map<str, u64>) {
+    let to = [j for j in held if v.names(p.graph.home, i, j)]
+    if to.len() < few {
+        for j in to { if up { p.graph.link(j, i) } else { p.graph.link(i, j) } }
         return
     }
-    // What can be referred to is the same for all files of a project.
-    let from = if !v.on || v.lost[i] || v.loads[i] { "" } else { "|${p.graph.home[i]}" }
-    let all = whole.get("$name$from") ?? {
-        let a = held.all { j => v.can(p.graph.home, i, j) }
-        whole.insert("$name$from", a)
-        a
-    }
+    let own = "$name|${std.text.join(["$j" for j in to], " ")}"
+    // The first is for all, so that most go without a number.
+    let number = if to.len() == held.len() { 0 } else { whole.get(own) ?? {
+        let k = whole.len() + 1
+        whole.insert(own, k)
+        k
+    } }
     let known = p.graph.names.len()
-    let set = p.graph.set("$CS_NAME$name${if all { "" } else { from }}")
-    if set == known { for j in held { if all || v.can(p.graph.home, i, j) { if up { p.graph.link(j, set) } else { p.graph.link(set, j) } } } }
+    let set = p.graph.set("$CS_NAME$name${if number == 0 { "" } else { "|$number" }}")
+    if set == known { for j in to { if up { p.graph.link(j, set) } else { p.graph.link(set, j) } } }
     if up { p.graph.link(set, i) } else { p.graph.link(i, set) }
 }
 
@@ -1086,7 +1198,7 @@ fn test_bases(nodes: Vec<Node>, declared: Map<str, Vec<u64>>, home: Vec<u64>, v:
         for b in nodes[i].facts.bases {
             if cs_interface(b) { continue }
             if declared.get_view(b) is .Some(held) { for j in held.view_of() {
-                if out[j] || nodes[j].facts.tests || !with.contains(home[j]) || !v.can(home, i, j) { continue }
+                if out[j] || nodes[j].facts.tests || !with.contains(home[j]) || !v.names(home, i, j) { continue }
                 out[j] = true
                 next.push(j)
             } }
@@ -1098,7 +1210,7 @@ fn test_bases(nodes: Vec<Node>, declared: Map<str, Vec<u64>>, home: Vec<u64>, v:
 /// Links who uses a class of its own to start an app to the start of that app, if the class leaves open
 /// which app that is or is where none can be seen: `class Host<T> : WebApplicationFactory<T>` in a
 /// library for tests.
-fn Plan.cs_apps(mut p: Plan, nodes: Vec<Node>, declared: Map<str, Vec<u64>>, v: CsView, mut whole: Map<str, bool>) {
+fn Plan.cs_apps(mut p: Plan, nodes: Vec<Node>, declared: Map<str, Vec<u64>>, v: CsView, mut whole: Map<str, u64>) {
     let apps = declared.get("Program") ?? []
     let next: Vec<u64> = []
     let seen: Set<u64> = Set.new()
@@ -1336,7 +1448,7 @@ fn Plan.cs_named(p: Plan, nodes: Vec<Node>, declared: Map<str, Vec<u64>>, v: CsV
     let out: Vec<u64> = []
     for r in names {
         if data && !cs_interface(r) { continue }
-        if declared.get_view(r) is .Some(held) { for j in held.view_of() { if j != i && v.can(p.graph.home, i, j) { out.push(j) } } }
+        if declared.get_view(r) is .Some(held) { for j in held.view_of() { if j != i && v.names(p.graph.home, i, j) { out.push(j) } } }
     }
     out.sort_u64()
     out.dedup()
@@ -1459,7 +1571,7 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, given: Set<u64>, mut p: Plan) {
         if text.contains("include=\"microsoft.playwright") || text.contains("include=\"selenium.") { p.browsed.insert(k) }
     }
     let fence_of: Map<str, u64> = Map.new()
-    let view = CsView { on: told.known, sees: Vec.filled(number.len() + 1, []), free: Vec.filled(number.len() + 1, false), lost: Vec.filled(nodes.len(), false), loads: Vec.filled(nodes.len(), false) }
+    let view = CsView { on: told.known, sees: Vec.filled(number.len() + 1, []), free: Vec.filled(number.len() + 1, false), lost: Vec.filled(nodes.len(), false), loads: Vec.filled(nodes.len(), false), spaces: cs_spaces(nodes, man, declared) }
     let named: Map<str, Vec<str>> = Map.new()
     for i in 0..nodes.len() {
         if nodes[i].lang != .Cs { continue }
@@ -1507,7 +1619,7 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, given: Set<u64>, mut p: Plan) {
         view.free[k] = free
     }
     p.cs_shared(nodes, told, dirs, number, mut view)
-    let whole: Map<str, bool> = Map.new()
+    let whole: Map<str, u64> = Map.new()
     let tested: Set<u64> = Set.new()
     for i in 0..nodes.len() { if nodes[i].lang == .Cs && nodes[i].facts.tests && p.graph.home[i] > 0 { tested.insert(p.graph.home[i]) } }
     let bases = test_bases(nodes, declared, p.graph.home, view)
@@ -1569,9 +1681,9 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, given: Set<u64>, mut p: Plan) {
         // that gets one reaches that, so this is for a Store that none is seen to make. Nothing gets a
         // class with tests by asking for its base.
         let types = [d.clone() for d in nodes[i].facts.defs if !d.starts_with("~") && !cs_interface(d)]
-        let made = given.contains(i) || view.on && !types.is_empty() && types.all({ d => (makers.get(d) ?? []).any({ k => k != i && view.can(p.graph.home, k, i) }) })
+        let made = given.contains(i) || view.on && !types.is_empty() && types.all({ d => (makers.get(d) ?? []).any({ k => k != i && view.names(p.graph.home, k, i) }) })
         // A request that is known to reach an IStore does not say who made the Store.
-        if made { for b in nodes[i].facts.bases { for j in declared.get(b) ?? [] { if view.can(p.graph.home, i, j) { hold_at(mut p.behind, j, i) } } } }
+        if made { for b in nodes[i].facts.bases { for j in declared.get(b) ?? [] { if view.names(p.graph.home, i, j) { hold_at(mut p.behind, j, i) } } } }
         // What is in no project is not compiled, so nobody gets it.
         if !nodes[i].facts.tests && !made && !view.lost[i] { for b in nodes[i].facts.bases { if declared.get_view(b) is .Some(held) {
             if bases[i] && !cs_interface(b) && held.all({ j => bases[j] }) { continue }
