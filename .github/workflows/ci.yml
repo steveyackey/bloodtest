@@ -29,10 +29,10 @@ jobs:
       - run: nix flake check -L
 
   # Runners with macOS are few, and a push can wait for one in vain. So this is for releases, once a
-  # week, and by hand.
+  # week, and by hand. When none is free, retry.yml tries again, every other time with the other label.
   mac:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
-    runs-on: macos-latest
+    runs-on: ${{ contains(fromJSON('[2, 4, 6, 8, 10]'), github.run_attempt) && 'macos-15' || 'macos-26' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803

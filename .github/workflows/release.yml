@@ -42,8 +42,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, ubuntu-22.04-arm, macos-latest]
-    runs-on: ${{ matrix.os }}
+        os: [ubuntu-22.04, ubuntu-22.04-arm, macos]
+    # When no machine with macOS is free, retry.yml tries again, every other time with the other label.
+    runs-on: ${{ matrix.os != 'macos' && matrix.os || contains(fromJSON('[2, 4, 6, 8, 10]'), github.run_attempt) && 'macos-15' || 'macos-26' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803

@@ -1,0 +1,43 @@
+name: retry
+# Machines with macOS are few, and GitHub gives up on a job that got none within some minutes. Such a run
+# is taken up again here, with only what is missing. One in which something failed is left as it is.
+on:
+  workflow_run:
+    workflows: [ci, release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run:
+        description: The number of the run
+        required: true
+permissions:
+  actions: write
+concurrency:
+  group: retry-${{ github.event.workflow_run.id || inputs.run }}
+  cancel-in-progress: false
+jobs:
+  retry:
+    # A run that somebody stopped, or that a newer one took the place of, is cancelled and has not failed.
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id || inputs.run }}
+        run: |
+          state() { gh api "repos/$GH_REPO/actions/runs/$RUN" --jq '"\(.status) \(.conclusion) \(.run_attempt)"'; }
+          jobs() { gh api "repos/$GH_REPO/actions/runs/$RUN/jobs?per_page=100" --jq "[.jobs[] | select($1)] | length"; }
+          while true; do
+            read -r status conclusion attempt <<< "$(state)"
+            if [ "$status" != completed ]; then sleep 60; continue; fi
+            echo "try $attempt: $conclusion"
+            if [ "$conclusion" != failure ]; then exit 0; fi
+            if [ "$(jobs '.conclusion == "failure" or .conclusion == "timed_out"')" != 0 ]; then echo "something failed"; exit 0; fi
+            # One that began has a machine.
+            if [ "$(jobs '.conclusion == "cancelled" and (.runner_name // "") == "" and (.steps | length) == 0')" = 0 ]; then echo "every job had a machine"; exit 0; fi
+            if [ "$attempt" -ge 10 ]; then echo "no machine in $attempt tries"; exit 1; fi
+            gh run rerun "$RUN" --failed
+            sleep 60
+          done
