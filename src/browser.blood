@@ -515,7 +515,12 @@ fn part_of_app(n: Node) -> bool {
 }
 
 fn whole(nodes: Vec<Node>, tests: Set<u64>, config: str, why: str, mut p: Plan) -> u64 {
-    let set = p.graph.set("all code, as $config does not tell what it needs ($why)")
+    all_code(nodes, tests, "all code, as $config does not tell what it needs ($why)", mut p)
+}
+
+/// All that can take part in a running application, but for `tests`, as a node with that name.
+fn all_code(nodes: Vec<Node>, tests: Set<u64>, name: str, mut p: Plan) -> u64 {
+    let set = p.graph.set(name)
     for i in 0..nodes.len() {
         if tests.contains(i) || !part_of_app(nodes[i]) { continue }
         let c = if nodes[i].lang == .Data || nodes[i].lang == .Inert { i } else { p.graph.code_of(i) }

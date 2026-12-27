@@ -42,7 +42,7 @@ pub fn Local.new() -> Local { Local { seen: Map.new(), ran: Map.new(), passes: M
 
 /// To be raised with every change to what strip.blood or facts.blood write: an older graph is then
 /// read anew instead of believed.
-pub const GRAPH_HEAD: str = "bloodtest graph 44"
+pub const GRAPH_HEAD: str = "bloodtest graph 45"
 pub const GRAPH_FILE: str = "bloodtest.graph"
 const LOCAL_HEAD: str = "bloodtest local 1"
 

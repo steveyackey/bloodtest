@@ -2601,11 +2601,34 @@ fn is_front_end(text: str) -> bool {
     ["vite", "next", "nuxt", "@angular/core", "react-scripts", "@vue/cli-service", "astro", "@sveltejs/kit", "webpack-dev-server", "@remix-run/dev", "@react-router/dev", "parcel", "gatsby", "@rsbuild/core"].any { s => text.contains("\"$s\"") }
 }
 
+/// Browser tests open an app by its address, so what they name does not say all that they need. Those of
+/// `@playwright/test` are linked where they are made.
+fn behind_browsers(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
+    if !p.units.any({ u => u.runner == .Dotnet || u.runner == .Pytest }) { return }
+    let kinds = kinds_of(nodes, p)
+    let sharp = false
+    let snakes: Vec<u64> = []
+    for n in 0..p.units.len() {
+        if kinds[n] != [Kind.E2e] { continue }
+        if p.units[n].runner == .Dotnet { sharp = true }
+        if p.units[n].runner == .Pytest { snakes.push(p.units[n].node) }
+    }
+    if sharp { behind_cs_browsers(nodes, man, kinds, mut p) }
+    if snakes.is_empty() { return }
+    // Nothing in Python says which app it is, nor in what language.
+    let tests: Set<u64> = Set.new()
+    for i in 0..nodes.len() {
+        let n = nodes[i]
+        if test_name(n.path, n.lang) || p.graph.js_tests.contains(n.path) || (n.lang == .Cs && n.facts.tests) || is_browser_config(n.path) || base_name(n.path) == "conftest.py" { tests.insert(i) }
+    }
+    let all = all_code(nodes, tests, "all code, as browser tests of Python do not say which app they open", mut p)
+    for u in snakes { p.graph.link(u, all) }
+}
+
 /// A browser test of C# opens an app that runs somewhere, and need not name anything of it. If its project
 /// refers to web apps it counts for those, else for all, as nothing says which one it is: with their pages,
 /// scripts and settings. Front ends with a folder of their own count too, unless the app has pages itself.
-fn behind_browsers(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
-    if !p.units.any({ u => u.runner == .Dotnet }) { return }
+fn behind_cs_browsers(nodes: Vec<Node>, man: Map<str, str>, kinds: Vec<Vec<Kind>>, mut p: Plan) {
     let all: Set<str> = Set.new()
     let webs: Set<str> = Set.new()
     let packs: Set<str> = Set.new()
@@ -2620,8 +2643,6 @@ fn behind_browsers(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
         }
     }
     if webs.is_empty() && fronts.is_empty() { return }
-    let kinds = kinds_of(nodes, p)
-    if !kinds.any({ k => k == [Kind.E2e] }) { return }
     // The files of each web app, and of the front ends that are in none.
     let files: Map<str, Vec<u64>> = Map.new()
     let paged: Set<str> = Set.new()

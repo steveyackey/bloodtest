@@ -1166,3 +1166,26 @@ test "c#: a browser test that names nothing of the web app it refers to counts f
     // The front end is another app, as X has no pages.
     for t in ["B/PageTests.cs", "W/T/InTests.cs"] { assert app_seen(p, t, "ui/src/main.ts") && !app_seen(p, t, "ui/src/main.test.ts") }
 }
+
+/// Whether a unit counts for a file, or for its code alone.
+fn code_seen(p: Plan, name: str, path: str) -> bool { app_seen(p, name, path) || (p.graph.index.contains("code of $path") && app_seen(p, name, "code of $path")) }
+
+test "python: a browser test counts for all code, and no other test does" {
+    let p = plan_of([
+        Src { path: "W/W.csproj", text: "<Project Sdk=\"Microsoft.NET.Sdk.Web\"></Project>" },
+        Src { path: "W/Home.cs", text: "public class Home { }" },
+        Src { path: "app/views.py", text: "def home(): pass" },
+        Src { path: "ui/package.json", text: "{ \"devDependencies\": { \"vite\": \"7\" } }" },
+        Src { path: "ui/main.ts", text: "export let a = 1" },
+        Src { path: "ui/main.test.ts", text: "import { a } from './main'" },
+        Src { path: "e2e/test_a.py", text: "from selenium import webdriver\ndef test_a(): webdriver.Chrome().get('http://localhost')" },
+        Src { path: "e2e/pages.py", text: "from playwright.sync_api import sync_playwright" },
+        Src { path: "e2e/test_b.py", text: "from pages import x\ndef test_b(): x()" },
+        Src { path: "unit/test_c.py", text: "def test_c(): pass" },
+    ])
+    for t in ["e2e/test_a.py", "e2e/test_b.py"] {
+        for f in ["W/Home.cs", "app/views.py", "ui/main.ts"] { assert code_seen(p, t, f) }
+        assert !code_seen(p, t, "ui/main.test.ts") && !code_seen(p, t, "unit/test_c.py")
+    }
+    for f in ["W/Home.cs", "app/views.py", "ui/main.ts"] { assert !code_seen(p, "unit/test_c.py", f) }
+}
