@@ -1,3 +1,20 @@
+## 0.5.0 (2026-12-27)
+
+### New
+
+- A rule can say what a file finds by reflection
+
+### Fixed
+
+- A C# file that another project takes in counts for the tests of those projects alone
+- A class behind an interface counts where something is seen to make it
+- Fields, attributes and constraints of C# are no uses of a class
+- A C# type within another is known by the outer one
+- A call on a static class is no extension method
+- Resources, comparisons of assemblies and making a known type are no reflection
+- C# that only says the word database does not depend on SQL files
+- Who asks a container for a type reaches what stands behind it
+
 ## 0.4.6 (2026-12-27)
 
 ### Fixed
