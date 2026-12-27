@@ -568,11 +568,11 @@ fn cs_namespace_end(d: [u8], from: u64) -> u64 {
     if i > s && (at(d, e) == ';' || at(d, e) == '{') { i } else { from }
 }
 
-/// `DbSet<Todo> Todos => ..` or `Tax Prices { get; }` names a property, which is no use of a
-/// class that happens to have its name.
+/// `DbSet<Todo> Todos => ..` or `Tax Prices { get; }` names a property, and
+/// `Kind Refund = new(1);` a field. That is no use of a class that happens to have its name.
 fn cs_property(d: [u8], last: Tok, w: Tok) -> bool {
     let after = skip_space(d, w.to)
-    let body = at(d, after) == '=' && at(d, after + 1) == '>'
+    let body = at(d, after) == ';' || (at(d, after) == '=' && at(d, after + 1) != '=')
     if at(d, after) == '{' {
         let k = skip_space(d, after + 1)
         for s in ["get", "set", "init", "private", "protected", "internal"] { if word_at(d, k, s) { body = true } }
@@ -582,7 +582,9 @@ fn cs_property(d: [u8], last: Tok, w: Tok) -> bool {
     while s > 0 && (d[s - 1] == ' ' || d[s - 1] == '\n' || d[s - 1] == '\t' || d[s - 1] == '\r') { s -= 1 }
     if s == 0 || s == w.from { return false }
     let c = d[s - 1]
-    if c == '>' || c == '?' || c == ']' { return true }
+    // In `a > B;` and `a ? B = c` it is no type that stands in front.
+    let near = s >= 2 && (is_word(d[s - 2]) || d[s - 2] == '>' || d[s - 2] == '[' || d[s - 2] == ',' || d[s - 2] == '?' || d[s - 2] == ']')
+    if c == '>' || c == '?' || c == ']' { return near }
     let plain: Vec<str> = ["string", "bool", "int", "long", "decimal", "double", "float", "object", "byte", "short", "char", "uint", "ulong"]
     s == last.to && (upper(at(std.bytes.of_str(last.word), 0)) || plain.contains(last.word))
 }
@@ -595,6 +597,8 @@ fn cs_attributes(d: [u8]) -> Set<u64> {
         let b = p
         while b > 0 && (d[b - 1] == ' ' || d[b - 1] == '\t' || d[b - 1] == '\r') { b -= 1 }
         let before: u8 = if b > 0 { d[b - 1] } else { ';' }
+        // `headers[TestName]` looks something up.
+        if is_word(before) || before == ')' { continue }
         // Elsewhere a comma can divide the parts of a list of values.
         let listed = before == '{' || before == '}' || before == ';' || before == ']' || before == '\n'
         let i = p + 1
@@ -983,19 +987,19 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
             let wide = (w == "Before" && (word_at(d, skip_space(d, s + 1), "Assembly") || word_at(d, skip_space(d, s + 1), "TestSession"))) || w == "BeforeEvery" || w == "BeforeTestRun" || w == "ScenarioDependencies"
             if wide || w == "SetUpFixture" || w == "AssemblyInitialize" || w == "AssemblyCleanup" || w == "CollectionDefinition" { f.refs.push("!setup") }
         }
-        if upper(at(std.bytes.of_str(w), 0)) && !(i > 0 && cs_property(d, words[i - 1], words[i])) {
-            f.refs.push(w.clone())
-            if words[i].from < bound { f.refs.push("&$w") }
-            if cs_made(d, words, i) { f.refs.push("!makes $w") }
-        }
         while quoted < quotes.len() && quotes[quoted].1 < words[i].from { quoted += 1 }
         let said = quoted < quotes.len() && quotes[quoted].0 < words[i].from
+        if upper(at(std.bytes.of_str(w), 0)) && !(i > 0 && cs_property(d, words[i - 1], words[i])) {
+            f.refs.push(w.clone())
+            if words[i].from < bound && !said { f.refs.push("&$w") }
+            if cs_made(d, words, i) { f.refs.push("!makes $w") }
+        }
         if !said && kinds.contains(w) && i + 1 < words.len() {
             let j = i + 1
             if kinds.contains(words[j].word) && j + 1 < words.len() { j += 1 }
             let gap = d[words[i].to..words[j].from]
-            // `where T : class` and `record` as a name have something else behind them.
-            if words[j].word != "where" && std.bytes.trim_ascii(gap).len() <= 6 && !has(gap, ",") && !has(gap, "{") && !has(gap, ")") && !has(gap, ">") && cs_declares(d, words[j].to) {
+            // `where T : class;` and `record.Go()`, of a variable, have something else behind them.
+            if words[j].word != "where" && gap.all({ c => c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == '@' }) && cs_declares(d, words[j].to) {
                 let name = words[j].word.clone()
                 if !upper(at(std.bytes.of_str(name), 0)) { f.ambient = true }
                 let hidden = if parted { "" } else { cs_private(d, words, i) }

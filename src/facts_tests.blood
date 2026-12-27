@@ -250,3 +250,23 @@ test "c#: a sentence in a string declares nothing" {
     assert facts("a.cs", "class A { } $q\n class B { }").defs == ["A", "B"]
     assert facts("a.cs", "class A { char c = '$q'; } class order { }").ambient
 }
+
+test "c#: class and record as other than the start of a type declare nothing" {
+    for s in ["void F<T>(T a) where T : class; Task<int> G();", "void F() { record.Go(); }", "void F() { x = record; Go(x); }", "int record; Go G(int a) => null;"] { assert facts("a.cs", "class A { $s }").defs == ["A"] }
+    for s in ["class B { }", "record struct B(int X);", "class\n    B { }", "class @B { }"] { assert facts("a.cs", "class A { } $s").defs == ["A", "B"] }
+}
+
+test "c#: an attribute of the assembly names no class in a string" {
+    let refs = facts("a.cs", "[assembly: InternalsVisibleTo(\"Shop.Tax.Tests\")] [assembly: Uses(typeof(Order))]").refs
+    assert refs.contains("&Order") && !refs.contains("&Tax")
+}
+
+test "c#: a field is no use of the class with its name" {
+    for s in ["static readonly Kind Refund = new Kind(1);", "Kind Refund;", "List<Kind> Refund = new();", "Kind? Refund;"] { assert !facts("a.cs", "class A { $s }").refs.contains("Refund") }
+    for s in ["Refund r;", "Go(Refund);", "Refund = 1;", "x = Refund;", "return Refund;", "bool b = a > Refund;", "x = new Refund { };", "if (a == Refund) { }"] { assert facts("a.cs", "class A { void F() { $s } }").refs.contains("Refund") }
+}
+
+test "c#: what is looked up is no attribute" {
+    assert !facts("a.cs", "class A { string F(X x) => x.Headers[TestName] + x.All()[TestName]; }").tests
+    for s in ["[Test] public void T() { }", "[Test, Category(\"a\")]\npublic void T() { }", "[Category(\"a\")] [Test] public void T() { }"] { assert facts("a.cs", "class A { $s }").tests }
+}
