@@ -1209,6 +1209,12 @@ fn Plan.cs_named(p: Plan, nodes: Vec<Node>, declared: Map<str, Vec<u64>>, v: CsV
     out
 }
 
+fn hold_at_name(mut m: Map<str, Vec<u64>>, k: str, i: u64) {
+    let held = m.remove(k) ?? []
+    held.push(i)
+    m.insert(k.clone(), move held)
+}
+
 fn hold_at(mut m: Map<u64, Vec<u64>>, k: u64, i: u64) {
     let held = m.remove(k) ?? []
     if !held.contains(i) { held.push(i) }
@@ -1230,13 +1236,16 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, given: Set<u64>, mut p: Plan) {
             declared.insert(d.clone(), move held)
         }
     }
-    // A type within another goes by the name of that, but for who has it as a base.
-    let based: Set<str> = Set.new()
-    for n in nodes { if n.lang == .Cs { for b in n.facts.bases { based.insert(b.clone()) } } }
+    // A type within another goes by the name of that, but for who has it as a base in another file. That
+    // one says the outer name too: a `Request` in each of many handlers is no base of the others.
+    let heirs: Map<str, Vec<u64>> = Map.new()
+    for i in 0..nodes.len() { if nodes[i].lang == .Cs { for b in nodes[i].facts.bases { hold_at_name(mut heirs, b, i) } } }
     for i in 0..nodes.len() {
         if nodes[i].lang != .Cs { continue }
         for d in nodes[i].facts.defs {
-            if !d.starts_with("~") || !based.contains(d[1..d.len()]) { continue }
+            if !d.starts_with("~") { continue }
+            let outer = [o.clone() for o in nodes[i].facts.defs if !o.starts_with("~")]
+            if !(heirs.get(d[1..d.len()]) ?? []).any({ k => k != i && outer.any({ o => nodes[k].facts.refs.contains(o) }) }) { continue }
             let held = declared.remove(d[1..d.len()]) ?? []
             if !held.contains(i) { held.push(i) }
             declared.insert(d[1..d.len()].clone(), move held)

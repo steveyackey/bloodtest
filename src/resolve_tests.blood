@@ -997,3 +997,17 @@ test "c#: code of the app that asks a container does not reach all that can be i
     assert !uses(p, "T/ATests.cs").contains("S/Store.cs")
     for t in ["T/BTests.cs", "T/CTests.cs"] { assert uses(p, t).contains("S/Store.cs") }
 }
+
+test "c#: a type within a handler is not known to all that say its name" {
+    let p = plan_of([
+        Src { path: "S/S.csproj", text: "<Project></Project>" },
+        Src { path: "S/Pay.cs", text: "public class Pay { public class Request : IRequest { } class Handler : IRequestHandler<Request> { } }" },
+        Src { path: "S/Ship.cs", text: "public class Ship { public class Request : IRequest { } class Handler : IRequestHandler<Request> { } }" },
+        Src { path: "S/Urls.cs", text: "public class Urls { string Of(HttpContext c) => c.Request.Path; }" },
+        Src { path: "T/T.csproj", text: "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../S/S.csproj\" /></Project>" },
+        Src { path: "T/UrlTests.cs", text: "public class UrlTests { [Test] public void A() { new Urls(); } }" },
+        Src { path: "T/PayTests.cs", text: "public class PayTests { [Test] public void A() { Send(new Pay.Request()); } }" },
+    ])
+    assert uses(p, "T/UrlTests.cs") == "S/Urls.cs T/UrlTests.cs"
+    assert uses(p, "T/PayTests.cs") == "S/Pay.cs T/PayTests.cs"
+}
