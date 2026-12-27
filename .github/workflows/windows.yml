@@ -12,8 +12,8 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 45
     env:
-      BLOOD: 0.0.22
-      BLOOD_SHA256: 52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff
+      BLOOD: 0.0.24
+      BLOOD_SHA256: 4ccd1918b849cb54553112a2b00e8241a4e9b2b5f195dd6adef20937a86e1ab2
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:

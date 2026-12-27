@@ -40,11 +40,10 @@ let
       # The clone differs from one fetch to the next, and what was worked out from the code from one
       # system to the next. Neither is needed.
       rm -rf $out/cache/git $out/cache/ffi-symbols
-      cp -r .blood/pkgs $out/pkgs
     '';
     dontFixup = true;
     outputHashMode = "recursive";
-    outputHash = "sha256-zCMo3UKxkpdSG3jqWua6g2600Hq0LJSwvof3sRUYUdA=";
+    outputHash = "sha256-gideZCjKhS8OZIOOTwis5fUtpfbM5I5U2uCu9qALd6c=";
   };
   build =
     { flags, setup }:
@@ -63,10 +62,8 @@ let
       buildPhase = ''
         runHook preBuild
         export HOME=$TMPDIR BLOOD_OFFLINE=1 BLOOD_PKG_CACHE=$TMPDIR/cache
-        mkdir .blood
         cp -r ${packages}/cache $TMPDIR/cache
-        cp -r ${packages}/pkgs .blood/pkgs
-        chmod -R u+w $TMPDIR/cache .blood
+        chmod -R u+w $TMPDIR/cache
         ${setup}
         blood build bloodtest.main --release ${flags} -o bloodtest
         runHook postBuild

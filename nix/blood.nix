@@ -26,19 +26,19 @@
   libxml2,
 }:
 let
-  version = "0.0.22";
+  version = "0.0.24";
   archives = {
     aarch64-linux = {
       host = "linux-arm64";
-      sha256 = "2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468";
+      sha256 = "668b100fa33ad18a6ecd06977bf758c0c24eccdcdf2ea8f813d37d83c7f483d9";
     };
     x86_64-linux = {
       host = "linux-x86_64";
-      sha256 = "f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b";
+      sha256 = "e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94";
     };
     aarch64-darwin = {
       host = "macos-arm64";
-      sha256 = "c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4";
+      sha256 = "092cfc0b1a1b47b59e237d0ccf419a0c39ccc57e2f88b348fea947490574fac7";
     };
   };
   archive = archives.${stdenv.hostPlatform.system};
