@@ -277,3 +277,18 @@ test "c#: a type in another is known by the outer one" {
     // Not when it cannot be told where one ends.
     assert facts("a.cs", "public class A { public class B { }").defs == ["A", "B"]
 }
+
+test "c#: a resource manager finds no types" {
+    assert !facts("a.cs", "class Res { object o = new global::System.Resources.ResourceManager(\"A.Res\", typeof(Res).Assembly); }").opaque
+    assert facts("a.cs", "class Res { object o = new ResourceManager(\"A\", typeof(Res).Assembly); object p = typeof(Res).Assembly; }").opaque
+}
+
+test "c#: making something of a known type finds none" {
+    for s in ["Activator.CreateInstance(type, args)", "Activator.CreateInstance<T>()", "Activator.CreateInstance(typeof(X<>))", "Activator.CreateInstance(mockType)"] { assert !facts("a.cs", "class A { object o = $s; }").opaque }
+    for s in ["Type.GetType(name)", "Type.GetType(\"A.B\")", "Activator.CreateInstance(\"Lib\", \"Lib.X\")", "Activator.CreateInstance(name, other)", "Activator.CreateInstanceFrom(path, x)", "Activator.CreateInstance(Type.GetType(name))"] { assert facts("a.cs", "class A { object o = $s; }").opaque }
+}
+
+test "c#: to hold an assembly against another finds no types" {
+    for s in ["x.Type.Assembly == typeof(B).Assembly", "typeof(B).Assembly != x.Type.Assembly"] { assert !facts("a.cs", "class A { bool F(X x) => $s; }").opaque }
+    for s in ["typeof(B).Assembly", "x.Type.Assembly", "a == b ? typeof(B).Assembly : null"] { assert facts("a.cs", "class A { object F(X x) => $s; }").opaque }
+}

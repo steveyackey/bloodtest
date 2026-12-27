@@ -674,6 +674,20 @@ fn cs_static(d: [u8], words: Vec<Tok>, at: u64) -> bool {
     false
 }
 
+/// Whether an assembly is only held against another: `a.Assembly == typeof(X).Assembly`.
+fn cs_compared(d: [u8], w: Tok) -> bool {
+    let i = skip_space(d, w.to)
+    if (at(d, i) == '=' || at(d, i) == '!') && at(d, i + 1) == '=' { return true }
+    // The start of `typeof(X).Assembly` or `a.B.Assembly`.
+    let s = w.from - 1
+    if s > 0 && d[s - 1] == ')' {
+        while s > 0 && d[s] != '(' { s -= 1 }
+    }
+    while s > 0 && (is_word(d[s - 1]) || d[s - 1] == '.') { s -= 1 }
+    while s > 0 && d[s - 1] == ' ' { s -= 1 }
+    s > 1 && d[s - 1] == '=' && (d[s - 2] == '=' || d[s - 2] == '!')
+}
+
 /// Whether what is asked of an assembly, from `from` on, is only its name or a file in it: that finds
 /// no types. With its place another program can be compiled against it, which can use any of them.
 fn cs_only_said(d: [u8], from: u64) -> bool {
@@ -728,6 +742,36 @@ fn cs_type_parameter(name: str) -> bool {
     name.is_empty() || at(b, 0) == 'T' && (b.len() == 1 || upper(at(b, 1)) || at(b, 1) >= '0' && at(b, 1) <= '9')
 }
 
+/// Whether an `Activator` makes something of a type that it is handed: who found that type named it, or
+/// looked for it. With the name of an assembly it looks by itself.
+fn cs_makes_known(d: [u8], w: Tok) -> bool {
+    let i = skip_space(d, w.to)
+    if at(d, i) != '.' { return false }
+    i = skip_space(d, i + 1)
+    if !word_at(d, i, "CreateInstance") { return false }
+    i = skip_space(d, i + 14)
+    if at(d, i) == '<' { return true }
+    if at(d, i) != '(' { return false }
+    i = skip_space(d, i + 1)
+    let c = at(d, i)
+    let e = i
+    while e < d.len() && is_word(d[e]) { e += 1 }
+    let name = std.text.ascii_lower_str(text(d[i..e]))
+    c != '"' && c != '$' && c != '@' && (name == "typeof" || name.ends_with("type"))
+}
+
+/// Whether `typeof(X).Assembly` is only handed to a `ResourceManager`, as in what is made from a `.resx`.
+fn cs_for_resources(d: [u8], w: Tok) -> bool {
+    if at(d, skip_space(d, w.to)) != ')' { return false }
+    let s = w.from
+    while s > 0 && d[s - 1] != ';' && d[s - 1] != '{' && d[s - 1] != '}' { s -= 1 }
+    let said = d[s..w.from]
+    let p = places(said, "ResourceManager(")
+    if p.is_empty() { return false }
+    // What it is handed to is that call, and not one within it or around it.
+    closing(d, s + p[p.len() - 1] + 15) == skip_space(d, w.to)
+}
+
 /// Whether a word is a way to look for types in an assembly, not just a name that says "Assembly".
 fn cs_reflects(d: [u8], w: Tok, last: str) -> bool {
     if ["class", "struct", "interface", "enum", "record", "namespace"].any({ k => k == last }) { return false }
@@ -744,7 +788,7 @@ fn cs_reflects(d: [u8], w: Tok, last: str) -> bool {
             }
             return true
         }
-        if !dotted || w.from < 2 || cs_only_said(d, w.to) { return false }
+        if !dotted || w.from < 2 || cs_compared(d, w) || cs_only_said(d, w.to) || cs_for_resources(d, w) { return false }
         // `typeof(X).Assembly`, `x.GetType().Assembly`, `type.Assembly`.
         let low = std.text.ascii_lower_str(last)
         return d[w.from - 2] == ')' || (last.len() == 1 || low.ends_with("type")) && is_word(d[w.from - 2])
@@ -1051,7 +1095,7 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
             let open = skip_space(d, words[i].to)
             if at(d, open) == '(' { known = std.num.max(known, closing(d, open)) }
         }
-        if finders.contains(w) || (w.contains("Assembl") && seeks.is_empty() && words[i].from >= known && !marks.contains(words[i].from) && cs_reflects(d, words[i], if i > 0 { words[i - 1].word.clone() } else { "" })) {
+        if finders.contains(w) && !(w == "Activator" && cs_makes_known(d, words[i])) || w == "GetType" && i > 0 && words[i - 1].word == "Type" && words[i - 1].to + 1 == words[i].from && at(d, words[i].from - 1) == '.' || (w.contains("Assembl") && seeks.is_empty() && words[i].from >= known && !marks.contains(words[i].from) && cs_reflects(d, words[i], if i > 0 { words[i - 1].word.clone() } else { "" })) {
             f.opaque = true
             if cs_finds_all(d, words[i]) { wide = true }
             // `typeof(X).Assembly.GetTypes()` finds those of the project of X, not of its own.
