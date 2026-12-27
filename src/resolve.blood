@@ -1080,24 +1080,27 @@ fn pages_taken(man: Map<str, str>) -> Option<Vec<str>> {
     .Some(out)
 }
 
-/// Whether a file has the settings of one app, which only that app and who takes them in can see.
-fn is_app_settings(path: str) -> bool {
-    let b = base_name(path)
-    (b.starts_with("appsettings.") && b.ends_with(".json")) || b == "launchSettings.json"
-}
-
-/// What projects take in from elsewhere, with the project, or nothing if one does not say from where.
+/// What projects take in from elsewhere that can be settings, with the project, or nothing if one does not
+/// say from where. It goes by any tag, as a project can copy a list of its own making.
 fn settings_taken(man: Map<str, str>) -> Option<Vec<(str, str)>> {
     let out: Vec<(str, str)> = []
     for m in man.keys_view() {
         let own = m.ends_with(".csproj")
         if !own && !m.ends_with(".props") && !m.ends_with(".targets") { continue }
-        for tag in ["Content", "None", "EmbeddedResource", "AdditionalFiles"] {
-            for c in includes(man.get(m) ?? "", tag) {
-                let last = base_name(c)
-                if !last.contains("*") && !is_app_settings(last) { continue }
-                if last.contains(".") && !last.ends_with("*") && !last.ends_with(".json") { continue }
-                let c = c.replace(r"$(MSBuildThisFileDirectory)", "").replace(r"$(MSBuildProjectDirectory)/", "")
+        let text = (man.get(m) ?? "").replace("\\", "/").replace("'", "\"").replace(r"$(MSBuildThisFileDirectory)", "").replace(r"$(MSBuildProjectDirectory)/", "").replace(r"$(ProjectDir)", "")
+        let bits = text.split("\"")
+        for k in 0..bits.len() {
+            let last = if k > 0 { bits[k - 1].trim() } else { "" }
+            if !(last.ends_with("Include=") || last.ends_with("Include =")) {
+                // A command, or a task that copies it.
+                if says_settings_elsewhere(bits[k]) { return .None }
+                continue
+            }
+            for c in bits[k].split(";") {
+                let c = c.trim()
+                let name = base_name(c)
+                if !name.contains("*") && !is_app_settings(name) { continue }
+                if name.contains(".") && !name.ends_with("*") && !std.text.ascii_lower_str(name).ends_with(".json") { continue }
                 if own && !c.contains("..") && !c.contains(r"$(") { continue }
                 if c.contains(r"$(") || !own { return .None }
                 out.push((norm("${dir_name(m)}/$c") ?? return .None, dir_name(m)))
@@ -1107,11 +1110,26 @@ fn settings_taken(man: Map<str, str>) -> Option<Vec<(str, str)>> {
     .Some(out)
 }
 
+/// Whether text of a project file has the path of an app's settings in another folder.
+fn says_settings_elsewhere(text: str) -> bool {
+    let low = std.text.ascii_lower_str(text)
+    if !low.contains("appsettings") && !low.contains("launchsettings") { return false }
+    std.text.split_whitespace(low.replace("<", " ").replace(">", " ").replace(";", " ")).any { w => (w.contains("appsettings") || w.contains("launchsettings")) && (w.contains("..") || w.contains(r"$(")) }
+}
+
+/// Whether what code says of a path can be this file: by its end, or by its name if no file ends so.
+fn reads_settings(said: str, path: str, all: Vec<str>) -> bool {
+    if said == "*" || path == said || path.ends_with("/$said") { return true }
+    base_name(path) == base_name(said) && !all.any({ a => a == said || a.ends_with("/$said") })
+}
+
 /// Links the settings of an app to the code of its project, to that of projects which refer to it, and
-/// to that of those which take the file in. Who reads it as text is linked to it anyway.
+/// to that of those which take the file in. Who reads it by a path of its own making is
+/// linked too, as no project file says so.
 fn Plan.cs_settings(mut p: Plan, nodes: Vec<Node>, man: Map<str, str>, dirs: Set<str>, number: Map<str, u64>, v: CsView) {
     if !v.on || !nodes.any({ n => n.lang == .Data && is_app_settings(n.path) }) { return }
     let taken = settings_taken(man) ?? return
+    let settings = [n.path.clone() for n in nodes if n.lang == .Data && is_app_settings(n.path)]
     for i in 0..nodes.len() {
         if nodes[i].lang != .Data || !is_app_settings(nodes[i].path) { continue }
         let d = nearest(dir_name(nodes[i].path), dirs) ?? continue
@@ -1122,7 +1140,8 @@ fn Plan.cs_settings(mut p: Plan, nodes: Vec<Node>, man: Map<str, str>, dirs: Set
         for j in 0..nodes.len() {
             if nodes[j].lang != .Cs || v.lost[j] { continue }
             let h = p.graph.home[j]
-            if h == 0 || v.free[h] || v.loads[j] || of.any({ k => k == h || v.sees[h][k] }) { p.graph.link(j, set) }
+            let reads = nodes[j].facts.refs.any { r => r.starts_with("!settings ") && reads_settings(r[10..r.len()], nodes[i].path, settings) }
+            if h == 0 || v.free[h] || v.loads[j] || reads || of.any({ k => k == h || v.sees[h][k] }) { p.graph.link(j, set) }
         }
     }
 }
@@ -2572,25 +2591,77 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
     p
 }
 
-/// A browser test of C# opens an app that runs somewhere. If its project refers to no web app, nothing
-/// says which one that is, so it counts for all of them, with their pages, scripts and settings.
+/// Whether a project file is of an app that answers in a browser.
+fn is_web_app(text: str) -> bool {
+    ["Microsoft.NET.Sdk.Web", "Microsoft.NET.Sdk.BlazorWebAssembly", "Microsoft.WebApplication.targets"].any({ s => text.contains(s) }) || (text.contains("Microsoft.AspNetCore.App") && text.contains("<OutputType>Exe"))
+}
+
+/// Whether a `package.json` is of an app with pages.
+fn is_front_end(text: str) -> bool {
+    ["vite", "next", "nuxt", "@angular/core", "react-scripts", "@vue/cli-service", "astro", "@sveltejs/kit", "webpack-dev-server", "@remix-run/dev", "@react-router/dev", "parcel", "gatsby", "@rsbuild/core"].any { s => text.contains("\"$s\"") }
+}
+
+/// A browser test of C# opens an app that runs somewhere, and need not name anything of it. If its project
+/// refers to web apps it counts for those, else for all, as nothing says which one it is: with their pages,
+/// scripts and settings. Front ends with a folder of their own count too, unless the app has pages itself.
 fn behind_browsers(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
-    let dirs = [dir_name(m) for m in man.keys_view() if m.ends_with(".csproj") && ["Microsoft.NET.Sdk.Web", "Microsoft.NET.Sdk.BlazorWebAssembly"].any({ s => (man.get(m) ?? "").contains(s) })]
-    if dirs.is_empty() || !p.units.any({ u => u.runner == .Dotnet }) { return }
+    if !p.units.any({ u => u.runner == .Dotnet }) { return }
+    let all: Set<str> = Set.new()
+    let webs: Set<str> = Set.new()
+    let packs: Set<str> = Set.new()
+    let fronts: Set<str> = Set.new()
+    for m in man.keys_view() {
+        if m.ends_with(".csproj") {
+            all.insert(dir_name(m))
+            if is_web_app(man.get(m) ?? "") { webs.insert(dir_name(m)) }
+        } else if base_name(m) == "package.json" {
+            packs.insert(dir_name(m))
+            if is_front_end(man.get(m) ?? "") { fronts.insert(dir_name(m)) }
+        }
+    }
+    if webs.is_empty() && fronts.is_empty() { return }
     let kinds = kinds_of(nodes, p)
-    let hosts: Set<u64> = Set.new()
-    for i in 0..nodes.len() { if nodes[i].lang == .Cs && p.graph.home[i] != 0 && dirs.any({ d => under(nodes[i].path, d) }) { hosts.insert(p.graph.home[i]) } }
+    if !kinds.any({ k => k == [Kind.E2e] }) { return }
+    // The files of each web app, and of the front ends that are in none.
+    let files: Map<str, Vec<u64>> = Map.new()
+    let paged: Set<str> = Set.new()
+    let apart: Vec<u64> = []
+    let hosts: Map<u64, str> = Map.new()
+    for i in 0..nodes.len() {
+        let n = nodes[i]
+        let dir = dir_name(n.path)
+        // A project of tests can be in the folder of the app.
+        let home = nearest(dir, all) ?? ""
+        let web = webs.contains(home) && under(n.path, home)
+        if web && n.lang == .Cs && p.graph.home[i] != 0 { hosts.insert(p.graph.home[i], home.clone()) }
+        if n.lang == .Inert || n.facts.tests && n.lang == .Cs || test_name(n.path, n.lang) || p.graph.js_tests.contains(n.path) { continue }
+        if web {
+            let held = files.remove(home) ?? []
+            held.push(i)
+            files.insert(home.clone(), move held)
+            if n.lang == .Ts || ends_with_any(n.path, [".cshtml", ".razor", ".html"]) { paged.insert(home) }
+        } else if nearest(dir, packs) is .Some(d) { if fronts.contains(d) { apart.push(i) } }
+    }
     for n in 0..p.units.len() {
         let u = p.units[n].node
         if p.units[n].runner != .Dotnet || kinds[n] != [Kind.E2e] { continue }
         let i = p.graph.index.get_cloned(p.units[n].name) ?? continue
         let h = p.graph.home[i]
-        if h != 0 && h < p.sees.len() && hosts.items_view().any({ a => a < p.sees[h].len() && p.sees[h][a] }) { continue }
-        let apps = p.graph.set("web apps")
-        if p.graph.out[apps].is_empty() { for j in 0..nodes.len() { if nodes[j].lang != .Inert && !nodes[j].facts.tests && dirs.any({ d => under(nodes[j].path, d) }) { p.graph.link(apps, j) } } }
-        p.graph.link(u, apps)
+        let seen: Vec<str> = []
+        if h != 0 && h < p.sees.len() { for a in hosts.keys_view() { if a < p.sees[h].len() && p.sees[h][a] { seen.push(hosts.get(a) ?? continue) } } }
+        let any = seen.is_empty()
+        for d in if any { [w.clone() for w in webs.items_view()] } else { seen.clone() } {
+            let app = p.graph.set("web app ${if d.is_empty() { "." } else { d }}")
+            if p.graph.out[app].is_empty() { for j in files.get(d) ?? [] { p.graph.link(app, j) } }
+            p.graph.link(u, app)
+        }
+        if !apart.is_empty() && (any || !seen.any({ d => paged.contains(d) })) {
+            let front = p.graph.set("front ends")
+            if p.graph.out[front].is_empty() { for j in apart { p.graph.link(front, j) } }
+            p.graph.link(u, front)
+        }
         // The app is another process, so what its own project refers to is no limit.
-        p.graph.fence.insert(u, 0)
+        if any { p.graph.fence.insert(u, 0) }
     }
 }
 

@@ -91,6 +91,12 @@ pub fn Lang.of(path: str) -> Lang {
     .Data
 }
 
+/// Whether a file has the settings of one app, which only that app and who takes them in can see.
+pub fn is_app_settings(path: str) -> bool {
+    let b = base_name(path)
+    (b.starts_with("appsettings.") && b.ends_with(".json")) || b == "launchSettings.json"
+}
+
 /// The one language a data file can matter to, or `.None` when it may matter to all.
 pub fn data_scope(path: str) -> Option<Lang> {
     let base = base_name(path)
@@ -99,7 +105,7 @@ pub fn data_scope(path: str) -> Option<Lang> {
     if ends_with_any(base, [".esproj"]) { return .Some(.Ts) }
     if ends_with_any(base, [".csproj", ".sln", ".slnx", ".props", ".targets", ".cshtml", ".razor", ".resx", ".runsettings"]) { return .Some(.Cs) }
     let cs: Vec<str> = ["global.json", "nuget.config", "NuGet.config", "NuGet.Config", "packages.lock.json"]
-    if cs.contains(base) || (base.starts_with("appsettings.") && base.ends_with(".json")) || base == "launchSettings.json" { return .Some(.Cs) }
+    if cs.contains(base) || is_app_settings(path) { return .Some(.Cs) }
     let py: Vec<str> = ["pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini", "uv.lock", "poetry.lock", "Pipfile", "Pipfile.lock", ".python-version"]
     if py.contains(base) || (base.contains("requirements") && base.ends_with(".txt")) { return .Some(.Py) }
     let go: Vec<str> = ["go.mod", "go.sum", "go.work", "go.work.sum"]

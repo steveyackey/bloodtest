@@ -1138,3 +1138,31 @@ test "c#: a browser test that refers to no web app counts for all of them" {
     assert !app_seen(p, "B/PlainTests.cs", "W/Home.cs")
     assert app_seen(p, "C/AwayTests.cs", "X/Away.cs") && !app_seen(p, "C/AwayTests.cs", "W/Home.cs")
 }
+
+test "c#: settings that a project copies in another way count too" {
+    assert settings_seen("<Files Include='..\\W\\appsettings.*.json' />") == "HomeTests.cs CopyTests.cs"
+    for x in ["<Copy SourceFiles=\"../W/appsettings.Development.json\" />", "<Exec Command=\"cp ../W/appsettings.Development.json .\" />", "<From>../W/appsettings.Development.json</From>"] { assert settings_seen("<Target Name=\"A\">$x</Target>") == "HomeTests.cs LibTests.cs CopyTests.cs" }
+    // Its own, which it only says more about.
+    assert settings_seen("<None Update=\"appsettings.json\"><DependentUpon>appsettings.json</DependentUpon></None>") == "HomeTests.cs"
+}
+
+test "c#: a browser test that names nothing of the web app it refers to counts for it" {
+    let p = plan_of([
+        Src { path: "W/W.csproj", text: "<Project Sdk=\"Microsoft.NET.Sdk.Web\"></Project>" },
+        Src { path: "W/Home.cs", text: "public class Home { }" },
+        Src { path: "W/T/T.csproj", text: "<Project><PackageReference Include=\"NUnit\" /><PackageReference Include=\"Microsoft.Playwright\" /></Project>" },
+        Src { path: "W/T/InTests.cs", text: "public class InTests { IPage page; [Test] public void A() { } }" },
+        Src { path: "X/X.csproj", text: "<Project Sdk=\"Microsoft.NET.Sdk.Web\"></Project>" },
+        Src { path: "X/Away.cs", text: "public class Away { }" },
+        Src { path: "B/B.csproj", text: "<Project><PackageReference Include=\"NUnit\" /><PackageReference Include=\"Microsoft.Playwright\" /><ProjectReference Include=\"../X/X.csproj\" /></Project>" },
+        Src { path: "B/PageTests.cs", text: "public class PageTests { IPage page; [Test] public void A() { } }" },
+        Src { path: "ui/package.json", text: "{ \"devDependencies\": { \"vite\": \"7\" } }" },
+        Src { path: "ui/src/main.ts", text: "export let a = 1" },
+        Src { path: "ui/src/main.test.ts", text: "import { a } from './main'" },
+    ])
+    assert app_seen(p, "B/PageTests.cs", "X/Away.cs") && !app_seen(p, "B/PageTests.cs", "W/Home.cs")
+    // Tests in the folder of an app are not that app.
+    for f in ["W/Home.cs", "X/Away.cs"] { assert app_seen(p, "W/T/InTests.cs", f) }
+    // The front end is another app, as X has no pages.
+    for t in ["B/PageTests.cs", "W/T/InTests.cs"] { assert app_seen(p, t, "ui/src/main.ts") && !app_seen(p, t, "ui/src/main.test.ts") }
+}

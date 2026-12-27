@@ -107,6 +107,8 @@ It depends on **all code** if the settings do not tell: no `webServer`, `docker 
 
 A template such as `` `dotnet run --project ../api -- --port ${port}` `` does tell: a value for a port or the like, and what stands behind `--`, do not matter.
 
+A browser test in C# often names nothing of the application it opens. If its project refers to web apps it counts for those, and otherwise for every web app here; a front end in a folder of its own counts too, unless the app has pages itself.
+
 All tests of one application are affected together, unless `--pick` is given: then the requests that each makes are written down, and later only those run whose requests lead to a change. It is for ASP.NET so far, and [what it relies on](docs/picking-browser-tests.md) is worth reading first.
 
 A pass counts only if Playwright started the servers itself. With `reuseExistingServer`, one that already runs may be another worktree's. Browser tests of several worktrees go one after the other, as they want the same ports.

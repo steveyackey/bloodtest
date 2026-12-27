@@ -329,3 +329,18 @@ test "c#: code in a text still counts" {
     // A character that is a quote starts no text.
     assert facts("a.cs", "class A { char c = '\"'; Result r = Result.Of('\"'); }").refs.contains("Result")
 }
+
+test "c#: who reads the settings of an app by a path of its own making" {
+    let d = r"$"
+    let cases: Vec<(str, str)> = [
+        ("File.ReadAllText(\"../../../Web/appsettings.json\")", "!settings Web/appsettings.json"),
+        ("File.ReadAllText(@\"..\\Web\\appsettings.json\")", "!settings Web/appsettings.json"),
+        ("Path.Combine(AppContext.BaseDirectory, \"..\", \"Web\", \"appsettings.json\")", "!settings appsettings.json"),
+        ("b.SetBasePath(Root.Dir).AddJsonFile(\"appsettings.json\")", "!settings appsettings.json"),
+        ("b.SetBasePath(Root.Dir).AddJsonFile($d\"appsettings.{env}.json\")", "!settings *"),
+        ("b.AddJsonFile(\"appsettings.json\")", ""),
+        ("b.SetBasePath(AppContext.BaseDirectory).AddJsonFile(\"appsettings.json\")", ""),
+        ("Path.Combine(AppContext.BaseDirectory, \"appsettings.json\")", ""),
+    ]
+    for c in cases { assert std.text.join([r.clone() for r in facts("a.cs", "class A { object o = ${c.0}; }").refs if r.starts_with("!settings")], " ") == c.1 }
+}

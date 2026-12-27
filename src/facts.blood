@@ -1096,6 +1096,29 @@ fn cs_declares(d: [u8], to: u64) -> bool {
     c == '{' || c == ':' || c == '(' || c == '<' || c == ';' || word_at(d, i, "where")
 }
 
+/// The settings of an app that code reads by a path of its own making: `!settings Web/appsettings.json`, or
+/// `!settings *` when the name is put together too. What is asked for in the folder that the program runs in
+/// was put there by a project file, which says so.
+fn cs_settings_read(d: [u8], quotes: Vec<(u64, u64)>, mut refs: Vec<str>) {
+    if !has(d, "appsettings") && !has(d, "launchSettings") { return }
+    let here = ["BaseDirectory", "GetCurrentDirectory", "CurrentDirectory", "TestDirectory", "Assembly.GetExecutingAssembly"].any { w => has(d, w) }
+    let away = ["\"..", "/..", "\\..", "GetParent", ".Parent"].any({ w => has(d, w) }) || (!here && ["SetBasePath", "Combine(", "Path.Join("].any({ w => has(d, w) }))
+    for word in ["appsettings", "launchSettings"] {
+        for p in places(d, word) {
+            let q = quotes.find_index({ q => q.0 < p && p < q.1 }) ?? {
+                // Where strings end is not known.
+                if away || quotes.is_empty() { refs.push("!settings *") }
+                continue
+            }
+            let s = text(d[quotes[q].0 + 1..quotes[q].1]).replace("\"", "").replace("\\\\", "/").replace("\\", "/")
+            if !away && !s.contains("/") { continue }
+            while s.starts_with("../") || s.starts_with("./") || s.starts_with("/") { s = s[(s.find("/") ?? 0) + 1..s.len()].clone() }
+            let sure = !s.contains("{") && !s.contains("*") && !s.contains(" ") && is_app_settings(s)
+            refs.push(if sure { "!settings $s" } else { "!settings *" })
+        }
+    }
+}
+
 fn cs_facts(path: str, d: [u8], mut f: Facts) {
     // A program of top-level statements is the class Program, which no text declares.
     if base_name(path) == "Program.cs" || has(d, "WebApplication.Create") || has(d, "Host.Create") { f.defs.push("Program") }
@@ -1133,6 +1156,7 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
     let outer: u64 = 0
     let within: Vec<str> = []
     let quotes = cs_quotes(d)
+    cs_settings_read(d, quotes, mut f.refs)
     // `$"{f("a")} {B.C}"` has strings in a string, so where text ends is not known in this file.
     let filled = quotes.any({ q => cs_fills(d, q.0) && cs_open(d[q.0..q.1]) })
     let scripted = has(d, "CSharpScript")
