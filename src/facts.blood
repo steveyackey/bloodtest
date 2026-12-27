@@ -648,6 +648,32 @@ fn cs_made(d: [u8], words: Vec<Tok>, i: u64) -> bool {
     c == '<' || c == ',' || (c == '(' && words[s - 1].word == "typeof")
 }
 
+/// The X of the call `X.F(..)`, or nothing when it is no such call or X has something in front.
+fn cs_called_on(d: [u8], words: Vec<Tok>, i: u64) -> str {
+    if i == 0 || at(d, skip_space(d, words[i].to)) != '(' { return "" }
+    let x = words[i - 1]
+    if x.to + 1 != words[i].from || d[x.to] != '.' || !upper(d[x.from]) || (x.from > 0 && d[x.from - 1] == '.') { return "" }
+    if i > 1 && words[i - 2].word == "new" { return "" }
+    x.word.clone()
+}
+
+/// Whether a method is declared by this word: `void Go(`, `async Task Go(`. In `return Go(` it is called.
+fn cs_declared(d: [u8], words: Vec<Tok>, i: u64) -> bool {
+    if i == 0 || at(d, skip_space(d, words[i].to)) != '(' || !std.bytes.trim_ascii(d[words[i - 1].to..words[i].from]).is_empty() { return false }
+    let w = words[i - 1].word
+    let plain = ["void", "bool", "int", "long", "string", "object", "decimal", "double"].any({ k => k == w })
+    plain || (upper(at(std.bytes.of_str(w), 0)) && (i < 2 || words[i - 2].word != "new"))
+}
+
+fn cs_static(d: [u8], words: Vec<Tok>, at: u64) -> bool {
+    let i = at
+    while i > 0 && at - i < 6 && std.bytes.trim_ascii(d[words[i - 1].to..words[i].from]).is_empty() {
+        i -= 1
+        if words[i].word == "static" { return true }
+    }
+    false
+}
+
 /// Whether what is asked of an assembly, from `from` on, is only its name or a file in it: that finds
 /// no types. With its place another program can be compiled against it, which can use any of them.
 fn cs_only_said(d: [u8], from: u64) -> bool {
@@ -1002,6 +1028,12 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
     let bodies = cs_bodies(d)
     let outer: u64 = 0
     let quotes = cs_quotes(d)
+    // Properties and fields, which can have the name of a class.
+    let held: Set<str> = Set.new()
+    for i in 1..words.len() {
+        let c = at(d, skip_space(d, words[i].to))
+        if upper(at(std.bytes.of_str(words[i].word), 0)) && (c == '{' || c == ';' || c == '=' || c == ',' || c == ')') { held.insert(words[i].word.clone()) }
+    }
     let quoted: u64 = 0
     for i in 0..words.len() {
         if words[i].from < past { continue }
@@ -1063,7 +1095,8 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
         while quoted < quotes.len() && quotes[quoted].1 < words[i].from { quoted += 1 }
         let said = quoted < quotes.len() && quotes[quoted].0 < words[i].from
         if upper(at(std.bytes.of_str(w), 0)) && !(i > 0 && cs_property(d, words[i - 1], words[i])) {
-            f.refs.push(w.clone())
+            let on = cs_called_on(d, words, i)
+            if on.is_empty() || held.contains(on) { if !cs_declared(d, words, i) { f.refs.push(w.clone()) } } else { f.refs.push("!on $on $w") }
             if words[i].from < bound && !said { f.refs.push("&$w") }
             if cs_made(d, words, i) { f.refs.push("!makes $w") }
         }
@@ -1079,6 +1112,7 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
                 // Others say `Outer.Name`, or name the outer type as their base or in a `using`.
                 let inner = words[i].from < outer && w != "interface" && !cs_abstract(d, words, i)
                 if hidden.is_empty() && !inner { f.defs.push(name.clone()) }
+                if w == "class" && cs_static(d, words, i) { f.refs.push("!static $name") }
                 if words[i].from >= outer { outer = cs_body_end(d, words[j].to, bodies) }
                 // It can hold tests, which are run by its name.
                 if hidden == "file" { filed.push(name) }

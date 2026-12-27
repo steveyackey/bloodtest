@@ -898,3 +898,22 @@ test "c#: a class behind an interface counts for who can get one" {
     // It is made by reflection.
     assert stored("s.Add(typeof(Setup).Assembly.GetTypes());", "").contains("S/Store.cs")
 }
+
+fn called(kind: str, code: str) -> str {
+    uses(plan_of([
+        Src { path: "S/S.csproj", text: "<Project></Project>" },
+        Src { path: "S/Config.cs", text: "public $kind Config { public static void Start(int a) { } }" },
+        Src { path: "S/Apps.cs", text: "public static class Apps { public static void Start(this App a) { } }" },
+        Src { path: "T/T.csproj", text: "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../S/S.csproj\" /></Project>" },
+        Src { path: "T/ATests.cs", text: "public class ATests { $code }" },
+    ]), "T/ATests.cs")
+}
+
+test "c#: what is called on a static class is no extension method" {
+    assert called("static class", "[Test] public void A() { Config.Start(1); }") == "S/Config.cs T/ATests.cs"
+    // It can be an instance, or a property with the name of the class.
+    assert called("class", "[Test] public void A() { Config.Start(1); }").contains("S/Apps.cs")
+    assert called("static class", "[Test] public void A() { app.Start(); }").contains("S/Apps.cs")
+    assert called("static class", "App Config { get; } [Test] public void A() { Config.Start(); }").contains("S/Apps.cs")
+    assert called("static class", "[Test] public void A() { app.Config.Start(); }").contains("S/Apps.cs")
+}

@@ -1238,6 +1238,15 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
     p.cs_found(nodes, view)
     p.cs_paged(nodes, man, declared, dirs, number, view)
     if view.on { p.sees = view.sees.clone() }
+    // Classes that are `static` wherever their name is declared.
+    let still: Set<str> = Set.new()
+    for i in 0..nodes.len() {
+        if nodes[i].lang != .Cs { continue }
+        for r in nodes[i].facts.refs {
+            if !r.starts_with("!static ") || still.contains(r[8..r.len()]) { continue }
+            if (declared.get(r[8..r.len()]) ?? []).all({ j => nodes[j].facts.refs.contains(r) }) { still.insert(r[8..r.len()].clone()) }
+        }
+    }
     // The files of the app that make something of a type by its name.
     let makers: Map<str, Vec<u64>> = Map.new()
     for i in 0..nodes.len() {
@@ -1251,7 +1260,16 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
     }
     for i in 0..nodes.len() {
         if nodes[i].lang != .Cs { continue }
-        for r in nodes[i].facts.refs { if declared.get_view(r) is .Some(held) { p.cs_link(view, held.clone(), i, r, false, 3, mut whole) } }
+        for r in nodes[i].facts.refs {
+            let name = r.clone()
+            if r.starts_with("!on ") {
+                // What is called on a class without instances is its own, and no extension method.
+                let of = r.split(" ")
+                if of.len() != 3 || still.contains(of[1]) { continue }
+                name = of[2].clone()
+            }
+            if declared.get_view(name) is .Some(held) { p.cs_link(view, held.clone(), i, name, false, 3, mut whole) }
+        }
         // Who uses IStore gets Store at run time and never names it. But who makes a Store does, and then
         // a test that gets one reaches that, so this is for a Store that none is seen to make. Nothing gets a class with tests by
         // asking for its base.
