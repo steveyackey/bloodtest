@@ -1,3 +1,11 @@
+## 0.5.2 (2026-12-27)
+
+### Fixed
+
+- The settings of an app run the C# tests that can see it
+- C# browser tests that refer to no web app count for all of them
+- More ways of C# to an app and its settings count
+
 ## 0.5.1 (2026-12-27)
 
 ### Fixed
