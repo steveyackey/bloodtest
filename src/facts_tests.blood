@@ -223,11 +223,10 @@ test "c#: a type that is private to a file is not declared for others" {
     for s in ["private enum Kind { One }", "private sealed class Kind : IStore { }", "private sealed record Kind(int X);", "private readonly record struct Kind(int X);"] {
         let f = facts("a.cs", "class A { $s }")
         assert f.defs == ["A"]
-        assert facts("a.cs", "partial class A { $s }").defs == ["A", "Kind"]
     }
     assert facts("a.cs", "file class Kind { }").defs.is_empty()
     assert facts("a.cs", "class A { private sealed class Kind : IStore { } }").bases == ["IStore"]
-    for s in ["private protected class Kind { }", "public class Kind { }", "class Kind { }", "private int n; enum Kind { One }"] { assert facts("a.cs", "class A { $s }").defs == ["A", "Kind"] }
+    for s in ["private protected class Kind { }", "public class Kind { }", "class Kind { }", "private int n; enum Kind { One }"] { assert facts("a.cs", "class A { $s }").defs == ["A"] }
 }
 
 test "c#: what is called or run without its name being said" {
@@ -269,4 +268,12 @@ test "c#: a field is no use of the class with its name" {
 test "c#: what is looked up is no attribute" {
     assert !facts("a.cs", "class A { string F(X x) => x.Headers[TestName] + x.All()[TestName]; }").tests
     for s in ["[Test] public void T() { }", "[Test, Category(\"a\")]\npublic void T() { }", "[Category(\"a\")] [Test] public void T() { }"] { assert facts("a.cs", "class A { $s }").tests }
+}
+
+test "c#: a type in another is known by the outer one" {
+    for s in ["public class File { }", "public static class File { public static class Money { } }", "public enum File { One }", "string s = \"{\"; char c = '{'; public class File { }"] { assert facts("a.cs", "public static class A { $s } public class B { }").defs == ["A", "B"] }
+    assert facts("a.cs", "namespace N { public class A { } public class B { } }").defs == ["A", "B"]
+    assert facts("a.cs", "public class A { public interface I { } public abstract class C { } }").defs == ["A", "C", "I"]
+    // Not when it cannot be told where one ends.
+    assert facts("a.cs", "public class A { public class B { }").defs == ["A", "B"]
 }

@@ -833,6 +833,77 @@ fn cs_quotes(d: [u8]) -> Vec<(u64, u64)> {
     out
 }
 
+/// Where each brace that opens closes, or nothing when that cannot be told of the whole file.
+fn cs_bodies(d: [u8]) -> Map<u64, u64> {
+    let out: Map<u64, u64> = Map.new()
+    let open: Vec<u64> = []
+    let i: u64 = 0
+    while i < d.len() {
+        let c = d[i]
+        if c == '\'' {
+            // A character: 'x', '\n', '\u0041'.
+            let e = i + 1
+            while e < d.len() && d[e] != '\'' && d[e] != '\n' { e += if d[e] == '\\' { 2 } else { 1 } }
+            i = e + 1
+            continue
+        }
+        if c == '"' {
+            let n: u64 = 0
+            while at(d, i + n) == '"' { n += 1 }
+            let plain = i > 0 && d[i - 1] == '@' || i > 1 && d[i - 1] == '$' && d[i - 2] == '@'
+            if n >= 3 && !plain {
+                // Raw: it ends where as many quotes stand again.
+                let e = i + n
+                let run: u64 = 0
+                while e < d.len() && run < n {
+                    run = if d[e] == '"' { run + 1 } else { 0 }
+                    e += 1
+                }
+                while at(d, e) == '"' { e += 1 }
+                i = e
+                continue
+            }
+            let e = i + 1
+            while e < d.len() {
+                if d[e] == '"' {
+                    if !plain || at(d, e + 1) != '"' { break }
+                    e += 1
+                } else if d[e] == '\\' && !plain { e += 1 }
+                e += 1
+            }
+            i = e + 1
+            continue
+        }
+        if c == '{' { open.push(i) }
+        if c == '}' {
+            let o = open.pop() ?? { return Map.new() }
+            out.insert(o, i)
+        }
+        i += 1
+    }
+    if open.is_empty() { out } else { Map.new() }
+}
+
+/// Where the body of a type ends whose name ends at `from`, or 0 without one.
+fn cs_body_end(d: [u8], from: u64, bodies: Map<u64, u64>) -> u64 {
+    let i = from
+    while i < d.len() && d[i] != ';' {
+        if d[i] == '(' { i = closing(d, i) }
+        if at(d, i) == '{' { return bodies.get(i) ?? 0 }
+        i += 1
+    }
+    0
+}
+
+fn cs_abstract(d: [u8], words: Vec<Tok>, at: u64) -> bool {
+    let i = at
+    while i > 0 && at - i < 6 && std.bytes.trim_ascii(d[words[i - 1].to..words[i].from]).is_empty() {
+        i -= 1
+        if words[i].word == "abstract" { return true }
+    }
+    false
+}
+
 /// The name of the delegate that is declared at a word: what its parameters follow, not what it gives
 /// back, as in `delegate Task<Run> Find<T>(T a);`.
 fn cs_delegate(d: [u8], words: Vec<Tok>, from: u64) -> str {
@@ -928,6 +999,8 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
     let marks = cs_attributes(d)
     let filed: Vec<str> = []
     let parted = words.any({ t => t.word == "partial" })
+    let bodies = cs_bodies(d)
+    let outer: u64 = 0
     let quotes = cs_quotes(d)
     let quoted: u64 = 0
     for i in 0..words.len() {
@@ -1003,7 +1076,10 @@ fn cs_facts(path: str, d: [u8], mut f: Facts) {
                 let name = words[j].word.clone()
                 if !upper(at(std.bytes.of_str(name), 0)) { f.ambient = true }
                 let hidden = if parted { "" } else { cs_private(d, words, i) }
-                if hidden.is_empty() { f.defs.push(name.clone()) }
+                // Others say `Outer.Name`, or name the outer type as their base or in a `using`.
+                let inner = words[i].from < outer && w != "interface" && !cs_abstract(d, words, i)
+                if hidden.is_empty() && !inner { f.defs.push(name.clone()) }
+                if words[i].from >= outer { outer = cs_body_end(d, words[j].to, bodies) }
                 // It can hold tests, which are run by its name.
                 if hidden == "file" { filed.push(name) }
                 cs_bases(d, words[j].to, mut f.bases)
