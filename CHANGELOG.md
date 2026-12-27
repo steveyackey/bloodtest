@@ -1,3 +1,9 @@
+## 0.5.3 (2026-12-27)
+
+### Fixed
+
+- Browser tests of Python count for all code
+
 ## 0.5.2 (2026-12-27)
 
 ### Fixed
