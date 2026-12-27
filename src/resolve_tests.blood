@@ -1484,3 +1484,43 @@ test "python: apps of django, steps of alembic and examples in text" {
     assert py_hit("app/a.py", [says.clone(), Src { path: "pytest.ini", text: "[pytest]\naddopts = --doctest-modules" }]) == "app/a.py"
     assert py_hit("app/a.py", [says, Src { path: "pytest.ini", text: "[pytest]" }]) == ""
 }
+
+test "snapshots of rust and go count for the tests beside them" {
+    let p = plan_of([
+        Src { path: "Cargo.toml", text: "[package]\nname = \"app\"\n" },
+        Src { path: "src/lib.rs", text: "" },
+        Src { path: "tests/a.rs", text: "#[test] fn a() { insta::assert_snapshot!(1); }" },
+        Src { path: "tests/snapshots/a__a.snap", text: "1" },
+        Src { path: "go.mod", text: "module ex.com/m" },
+        Src { path: "x/x_test.go", text: "package x\nimport \"testing\"\nfunc TestX(t *testing.T) { snaps.MatchSnapshot(t, 1) }" },
+        Src { path: "x/__snapshots__/x_test.snap", text: "1" },
+        Src { path: "y/y_test.go", text: "package y\nimport \"testing\"\nfunc TestY(t *testing.T) { }" },
+        Src { path: "package.json", text: "{\"devDependencies\":{\"vitest\":\"1\"}}" },
+        Src { path: "web/b.test.ts", text: "test('b', () => {})" },
+    ])
+    for s in [("tests/snapshots/a__a.snap", "tests/a.rs"), ("x/__snapshots__/x_test.snap", "x")] {
+        let to = p.graph.index.get(s.0) ?? 0
+        assert [u.name.clone() for u in p.units if reach(p.graph, u.node)[to].is_some()] == [s.1.clone()]
+    }
+}
+
+test "rust: files that a macro or a tool takes in" {
+    let p = plan_of([
+        Src { path: "Cargo.toml", text: "[package]\nname = \"app\"\n" },
+        Src { path: "README.md", text: "" },
+        Src { path: "docs/a.md", text: "" },
+        Src { path: "src/lib.rs", text: "#[doc = include_str!(\"../README.md\")] pub mod a {}" },
+        Src { path: "tests/dir.rs", text: "static D: Dir = include_dir!(\"$$CARGO_MANIFEST_DIR/docs\"); #[test] fn a() { D; }" },
+        Src { path: "tests/ui.rs", text: "#[test] fn a() { trybuild::TestCases::new().compile_fail(\"tests/ui/*.rs\"); }" },
+        Src { path: "tests/ui/x.rs", text: "fn main() {}" },
+    ])
+    for s in [("README.md", "src"), ("docs/a.md", "tests/dir.rs"), ("tests/ui/x.rs", "tests/ui.rs")] {
+        let hit: Vec<str> = []
+        for u in p.units {
+            let via = reach(p.graph, u.node)
+            for i in 0..p.graph.names.len() { if via[i].is_some() && p.graph.names[i].replace("text of ", "") == s.0 { hit.push(u.name.clone()) } }
+        }
+        assert hit.contains(s.1)
+        assert s.1 == "src" || hit == [s.1.clone()]
+    }
+}

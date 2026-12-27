@@ -511,7 +511,7 @@ fn behind(nodes: Vec<Node>, man: Map<str, str>, packages: Vec<JsPackage>, b: Bro
 
 /// Whether a file can take part in a running application: documents and proofs do not.
 fn part_of_app(n: Node) -> bool {
-    if n.lang == .Lean || n.lang == .Tla || n.path.ends_with(".snap") || n.path == RULES_FILE { return false }
+    if n.lang == .Lean || n.lang == .Tla || (n.lang == .Data && n.path.ends_with(".snap")) || n.path == RULES_FILE { return false }
     if n.lang == .Inert { return ends_with_any(n.path, foreign_exts()) || ends_with_any(n.path, [".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".svg", ".woff", ".woff2", ".ttf", ".otf"]) }
     !(n.lang == .Data && n.path.ends_with(".cfg"))
 }

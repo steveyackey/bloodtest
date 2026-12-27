@@ -2172,6 +2172,7 @@ fn crate_units(nodes: Vec<Node>, man: Map<str, str>, k: Pack, files: Vec<u64>, l
             apart.push(i)
             let parts = rel.split("/")
             if parts.len() == 2 || (parts.len() == 3 && parts[2] == "main.rs") { roots.push(i) }
+            if nodes[i].facts.refs.contains("!cases") { for j in files { if j != i && dir_name(nodes[j].path) != dir_name(nodes[i].path) && under(nodes[j].path, dir_name(nodes[i].path)) { p.graph.link(i, j) } } }
             for t in [false, true] { for j in crate_files(p.graph, nodes[i], parts.len() == 2, t) ?? [] { p.graph.link(i, j) } }
             continue
         }
@@ -2883,6 +2884,17 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
                 let dir = dir_name(nodes[i].path)
                 let base = base_name(nodes[i].path)
                 if base_name(dir) == "__snapshots__" && p.graph.index.contains(in_dir(dir_name(dir), base[0..base.len() - 5].clone())) { continue }
+                // Those of `insta` lie in a folder beside the file that has the test, and `a_test.snap` of Go
+                // in one in its package.
+                let of: Vec<u64> = []
+                for j in 0..nodes.len() {
+                    if base_name(dir) == "snapshots" && nodes[j].lang == .Rust && dir_name(nodes[j].path) == dir_name(dir) { of.push(j) }
+                    if base_name(dir) == "__snapshots__" && nodes[j].lang == .Go && dir_name(nodes[j].path) == dir_name(dir) && test_name(nodes[j].path, .Go) { of.push(j) }
+                }
+                if !of.is_empty() {
+                    for j in of { p.graph.link(j, i) }
+                    continue
+                }
             }
             // The native half of a React Native app, which no test tool here builds.
             if phones.any({ d => under(nodes[i].path, d) }) { continue }

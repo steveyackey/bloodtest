@@ -1390,6 +1390,12 @@ fn word_from(d: [u8], from: u64) -> str {
 
 /// Files of the same crate: `+name` for `mod name;`, `+=path` for one that is named by its path.
 fn rust_facts(d: [u8], mut f: Facts) {
+    // Tests of what the compiler says build files that nothing names.
+    if has(d, "trybuild") || has(d, "ui_test") { f.refs.push("!cases") }
+    for p in places(d, "\"$$CARGO_MANIFEST_DIR/") {
+        let e = std.bytes.find_byte(d, p + 1, d.len(), '"')
+        f.refs.push("%./${text(d[p + 21..e])}")
+    }
     for p in places(d, "mod ") {
         if !word_at(d, p, "mod") { continue }
         let name = word_from(d, p + 4)
@@ -1962,7 +1968,8 @@ fn facts_in(path: str, lang: Lang, all: [u8], auto: bool) -> Facts {
         }
         tidy(mut f.refs)
         tidy(mut f.defs)
-        if has(all, "```") && has_examples(all) {
+        // The examples can stand in a file that is taken in: `doc = include_str!("../README.md")`.
+        if (has(all, "```") && has_examples(all)) || has(all, "doc = include_str!") {
             f.refs.push("!docs")
             f.tests = true
             tidy(mut f.refs)
