@@ -42,6 +42,12 @@ jobs:
       - run: nix flake check -L
 
   tools:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The two that take longest have a machine each.
+        part: [projects, picks, others]
+    name: tools (${{ matrix.part }})
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
@@ -53,21 +59,20 @@ jobs:
       # Not here: Blood does not load a package with a link in it.
       - run: nix build .#bloodtest -o "$RUNNER_TEMP/built"
       - run: echo "BLOODTEST=$RUNNER_TEMP/built/bin/bloodtest" >> "$GITHUB_ENV"
+      - if: matrix.part != 'others'
+        run: nix develop -c bash "test/${{ matrix.part }}.sh" "$BLOODTEST"
       # What the tests of bloodtest itself need.
-      - run: nix develop -c blood pkg fetch
+      - if: matrix.part == 'others'
+        run: nix develop -c blood pkg fetch
       # Everything runs, and what would have been missed by picking is named.
-      - run: nix develop -c "$BLOODTEST" run --since HEAD~1 --audit
-      - run: nix develop -c bash test/e2e.sh "$BLOODTEST"
-      - run: nix develop -c bash test/same.sh "$BLOODTEST"
-      - run: nix develop -c bash test/reads.sh "$BLOODTEST"
-      - run: nix develop -c bash test/reach.sh "$BLOODTEST"
-      - run: nix develop -c bash test/dropin.sh "$BLOODTEST"
-      - run: nix develop -c bash test/unrun.sh "$BLOODTEST"
-      - run: nix develop -c bash test/projects.sh "$BLOODTEST"
-      - run: nix develop -c bash test/packages.sh "$BLOODTEST"
-      - run: nix develop -c bash test/dotnet.sh "$BLOODTEST"
-      - run: nix develop -c bash test/vue_dotnet.sh "$BLOODTEST"
-      - run: nix develop -c bash test/picks.sh "$BLOODTEST"
+      - if: matrix.part == 'others'
+        run: nix develop -c "$BLOODTEST" run --since HEAD~1 --audit
+      # Real repositories, and what is known to fail in them.
+      - if: matrix.part == 'others'
+        run: nix develop -c python3 test/breaks.py replay "$BLOODTEST"
+      - if: matrix.part == 'others'
+        run: |
+          nix develop -c bash -c 'for s in e2e same reads reach dropin unrun packages dotnet vue_dotnet; do echo "::group::$s"; bash "test/$s.sh" "$BLOODTEST" || exit 1; echo "::endgroup::"; done'
 
   commits:
     runs-on: ubuntu-22.04
