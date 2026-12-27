@@ -1542,3 +1542,98 @@ test "vitest: tests in the code itself, and pages that a plug-in finds" {
     files[1] = Src { path: "vitest.config.ts", text: "export default { }" }
     assert [u.name.clone() for u in plan_of(files).units] == ["test/routes.test.ts"]
 }
+
+test "c#: a using of a project file by a property, in other quotes, or of a package" {
+    let shop = "namespace My.Shop;"
+    let care = "namespace My.Care;"
+    for u in ["<Using Include=\"$$(RootNamespace).Shop\" />", "<Using Include='My.Shop' />", "<Using Include=\"$$(Spaces)\" />", "<Using\n Include=\"My.Shop\" />"] {
+        assert finds_with(care, "Order o;", shop, [Src { path: "Directory.Build.props", text: "<Project><ItemGroup>$u</ItemGroup></Project>" }])
+    }
+    assert !finds_with(care, "Order o;", shop, [Src { path: "Directory.Build.props", text: "<Project><ItemGroup><Using Include=\"$$(RootNamespace).Other\" /></ItemGroup></Project>" }])
+    // Their packages have a using for all files.
+    for s in ["namespace Aspire.Hosting;", "namespace TUnit.Core;"] { assert finds_order(care, "Order o;", s) }
+}
+
+test "c#: a project is for tests by what it gets by way of another tool" {
+    for t in ["<packagereference include=\"autofixture.xunit2\" />", "<packagereference include=\"verify.nunit\" />", "<packagereference update=\"moq;xunit\" />"] { assert says_test_tool(t) }
+    assert !says_test_tool("<none include=\"my_tunit.sql\" />")
+}
+
+/// The tests that count when a project file changes.
+fn csproj_hit(path: str, files: Vec<Src>) -> str {
+    let p = plan_of(files)
+    let to = p.graph.index.get(path) ?? 0
+    std.text.join([base_name(u.name) for u in p.units if reach(p.graph, u.node)[to].is_some()], " ")
+}
+
+test "c#: a project file counts for a test that gets there by F#" {
+    assert csproj_hit("S/S.csproj", [
+        Src { path: "S/S.csproj", text: "<Project></Project>" },
+        Src { path: "S/Shop.cs", text: "public class Shop { }" },
+        Src { path: "F/F.fsproj", text: "<Project><ProjectReference Include=\"../S/S.csproj\" /></Project>" },
+        Src { path: "F/A.fs", text: "module A" },
+        Src { path: "T/T.csproj", text: "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../F/F.fsproj\" /></Project>" },
+        Src { path: "T/ATests.cs", text: "public class ATests { [Test] public void A() { } }" },
+    ]) == "ATests.cs"
+}
+
+test "a project file of an app counts for browser tests that refer to no app" {
+    let web: Vec<Src> = [
+        Src { path: "W/W.csproj", text: "<Project Sdk=\"Microsoft.NET.Sdk.Web\"></Project>" },
+        Src { path: "W/Program.cs", text: "var b = WebApplication.CreateBuilder(args);" },
+        Src { path: "E/E.csproj", text: "<Project><PackageReference Include=\"NUnit\" /><PackageReference Include=\"Microsoft.Playwright.NUnit\" /></Project>" },
+        Src { path: "E/ETests.cs", text: "using Microsoft.Playwright; public class ETests : PageTest { [Test] public async Task A() { await Page.GotoAsync(\"http://localhost\"); } }" },
+        Src { path: "U/U.csproj", text: "<Project><PackageReference Include=\"NUnit\" /></Project>" },
+        Src { path: "U/UTests.cs", text: "public class UTests { [Test] public void A() { } }" },
+        Src { path: "e2e/test_a.py", text: "from playwright.sync_api import Page\ndef test_a(page: Page): page.goto('http://localhost')" },
+        Src { path: "W/Directory.Build.props", text: "<Project></Project>" },
+    ]
+    assert csproj_hit("W/W.csproj", web) == "ETests.cs test_a.py"
+    assert csproj_hit("W/Directory.Build.props", web) == "ETests.cs test_a.py"
+}
+
+test "c#: a resource that one test names counts for others that get it by a list" {
+    let all = "<EmbeddedResource Include=\"Say/*.md\" />"
+    let p = plan_of([
+        Src { path: "L/L.csproj", text: "<Project><ItemGroup>$all</ItemGroup></Project>" },
+        Src { path: "L/Say.cs", text: "public class Say { public string Of(string n) => Get(typeof(Say).Assembly.GetManifestResourceStream($$\"L.Say.{n}.md\")); }" },
+        Src { path: "L/Say/a.md", text: "" },
+        Src { path: "T/T.csproj", text: "<Project><PackageReference Include=\"NUnit\" /><ProjectReference Include=\"../L/L.csproj\" /></Project>" },
+        Src { path: "T/NameTests.cs", text: "public class NameTests { [Test] public void A() { Is(\"a.md\"); } }" },
+        Src { path: "T/SayTests.cs", text: "public class SayTests { [Test] public void A() { new Say().Of(\"a\"); } }" },
+    ])
+    let hit: Set<str> = Set.new()
+    for u in p.units {
+        let via = reach(p.graph, u.node)
+        for i in 0..p.graph.names.len() { if via[i].is_some() && p.graph.names[i].replace("text of ", "") == "L/Say/a.md" { let _ = hit.insert(base_name(u.name)) } }
+    }
+    assert hit.contains("SayTests.cs")
+}
+
+test "python: options of pytest over many lines, and settings of django among them" {
+    let files: Vec<Src> = [
+        Src { path: "tests/test_a.py", text: "def test_a(x): pass" },
+        Src { path: "app/__init__.py", text: "" },
+        Src { path: "app/plug.py", text: "" },
+    ]
+    for s in ["addopts = [\n  \"-q\",\n  \"-p\",\n  \"app.plug\",\n]", "addopts = \"-papp.plug\"", "addopts = \"--ds=app.plug\"", "addopts = \"--ds app.plug\"", "addopts = [\"-p\", \"app.plug\"]"] {
+        let all = files.clone()
+        all.push(Src { path: "pyproject.toml", text: "[tool.pytest.ini_options]\n$s" })
+        assert py_hit("app/plug.py", all) == "tests/test_a.py"
+    }
+}
+
+test "vitest: tests in the code itself by settings that are put together" {
+    let p = plan_of([
+        Src { path: "package.json", text: "{\"devDependencies\":{\"vitest\":\"1\"}}" },
+        Src { path: "vitest.config.ts", text: "import base from './base'\nexport default mergeConfig(base, {})" },
+        Src { path: "base.ts", text: "export default { test: { includeSource: ['src/**/*.ts'] } }" },
+        Src { path: "src/n.ts", text: "if (import.meta.vitest) { const { it } = import.meta.vitest; it('a', () => {}) }" },
+    ])
+    assert [u.name.clone() for u in p.units] == ["src/n.ts"]
+}
+
+test "a word of a message is no program" {
+    let said = facts("a.test.ts", "execSync('tool x'); spawn('sh', ['-c', 'other y']); const cmd = 'third'; new Error('fourth is'); fail('Fifth', 'sixth')").refs
+    assert std.text.join([r.clone() for r in said if r.starts_with("!runs ")], " ") == "!runs other !runs sh !runs third !runs tool"
+}

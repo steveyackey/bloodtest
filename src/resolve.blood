@@ -785,7 +785,9 @@ fn js(nodes: Vec<Node>, man: Map<str, str>, packages: Vec<JsPackage>, mut p: Pla
             if !nodes[i].facts.refs.contains("!inside") { continue }
             let k = js_home(packages, path) ?? continue
             let c = vitest_settings(nodes, packages[k]) ?? continue
-            if !nodes[c].facts.refs.contains("!sources") { continue }
+            // Settings that are put together can have it from another file.
+            let refs = nodes[c].facts.refs.clone()
+            if !refs.contains("!sources") && !nodes.any({ n => n.lang == .Ts && n.facts.refs.contains("!sources") && (refs.contains("!merged") || !js_config_name(n.path)) }) { continue }
         }
         if browser.contains(path) { continue }
         if nodes[i].facts.refs.contains("detox") || (deps.contains("detox") && has_part(path, "e2e")) {
@@ -942,6 +944,7 @@ fn py(nodes: Vec<Node>, move says: Vec<PySays>, mut p: Plan) {
 /// The values of `<Tag Include="…"` in a project file, with `/` for `\`.
 fn includes(text: str, tag: str) -> Vec<str> {
     let out: Vec<str> = []
+    let text = std.text.join(std.text.split_whitespace(text), " ").replace("'", "\"")
     for part in text.split("<$tag ").slice(1, text.split("<$tag ").len()) {
         let head = part.split(">")[0].clone()
         let bits = head.split("Include=\"")
@@ -1160,7 +1163,7 @@ fn cs_spaces(nodes: Vec<Node>, man: Map<str, str>, declared: Map<str, Vec<u64>>)
             let name = r[4..r.len()].clone()
             let end = last_part(name)
             // The build itself has a `using` for these, and small names are not looked at as uses.
-            if ["System", "Microsoft", "Xunit", "NUnit"].any({ x => x == name.split(".")[0] }) || !upper_first(end) { open[i] = true }
+            if ["System", "Microsoft", "Xunit", "NUnit", "TUnit", "Aspire"].any({ x => x == name.split(".")[0] }) || !upper_first(end) { open[i] = true }
             let k = number.get(name) ?? {
                 let k = number.len()
                 number.insert(name.clone(), k)
@@ -1176,6 +1179,12 @@ fn cs_spaces(nodes: Vec<Node>, man: Map<str, str>, declared: Map<str, Vec<u64>>)
     for m in man.keys_view() {
         if !ends_with_any(m, [".csproj", ".props", ".targets"]) { continue }
         for u in includes(man.get(m) ?? "", "Using") {
+            // `$(RootNamespace).Shop` can be any that ends so.
+            if u.contains("$$(") || u.contains("@(") {
+                let end = u[(u.rfind(")") ?? continue) + 1..u.len()].clone()
+                for n in number.keys_view() { if ".$n".ends_with(end) { every.push(number.get(n) ?? continue) } }
+                continue
+            }
             all.push(u.clone())
             let at = u.rfind(".") ?? continue
             all.push(u[0..at].clone())
@@ -1612,10 +1621,12 @@ fn Plan.cs_named(p: Plan, nodes: Vec<Node>, declared: Map<str, Vec<u64>>, v: CsV
     out
 }
 
-/// Whether a project file, in small letters, has a tool for tests. Its name stands at the start of a value:
-/// `opportunity.sql` has the letters of TUnit too.
+/// Whether a project file, in small letters, has a tool for tests, or one that brings it: `autofixture.xunit2`.
+/// `opportunity.sql` has the letters of TUnit too, but no word that starts with them.
 fn says_test_tool(text: str) -> bool {
-    text.contains("<istestproject>true") || ["microsoft.net.test.sdk", "xunit", "nunit", "mstest", "tunit"].any({ t => text.contains("\"$t") || text.contains("'$t") })
+    if text.contains("<istestproject>true") { return true }
+    let d = std.bytes.of_str(text)
+    ["microsoft.net.test.sdk", "xunit", "nunit", "mstest", "tunit"].any { t => places(d, t).any { p => p == 0 || !is_word(d[p - 1]) } }
 }
 
 /// Whether a project file can take in what is in a folder with a dot of the project in `home`: it names that,
@@ -1954,7 +1965,7 @@ fn cs(nodes: Vec<Node>, man: Map<str, str>, given: Set<u64>, mut p: Plan) {
         }
         let project = projects.get(home) ?? continue
         let text = std.text.ascii_lower_str(man.get(project) ?? "")
-        let runs = text.contains("microsoft.net.test.sdk") || text.contains("<istestproject>true") || text.contains("xunit") || text.contains("nunit") || text.contains("mstest") || text.contains("tunit") || project.ends_with("Tests.csproj") || project.ends_with("Test.csproj")
+        let runs = says_test_tool(text) || project.ends_with("Tests.csproj") || project.ends_with("Test.csproj")
         if !runs {
             p.orphans.push(path)
             continue
@@ -2710,7 +2721,7 @@ fn readers(nodes: Vec<Node>, man: Map<str, str>, rules: Vec<Rule>, mut p: Plan) 
         for r in n.facts.refs { if r.starts_with("%") { for w in r[1..r.len()].clone().split("/") { named.insert(w.clone()) } } }
         let runs = n.facts.refs.contains("!runner")
         // A path that is put together of its parts: `join(here, "..", "scripts", "a.mjs")`.
-        if runs { for r in n.facts.refs { if r.starts_with("!runs ") { named.insert(r[6..r.len()].clone()) } } }
+        if runs { for r in n.facts.refs { if r.starts_with("!part ") { named.insert(r[6..r.len()].clone()) } } }
         if runs { for j in 0..nodes.len() {
             if !(nodes[j].lang == .Ts || nodes[j].lang == .Py) || j == i { continue }
             let base = base_name(nodes[j].path)
@@ -2853,9 +2864,6 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
             if (nodes[i].lang == l && !p.lost.contains(i) && !test_name(nodes[i].path, l) && !p.graph.js_tests.contains(nodes[i].path)) || (nodes[i].lang == .Inert && l == .Ts && ends_with_any(nodes[i].path, loads)) { p.graph.link(any, if l == .Cs { p.graph.found(i) } else { i }) }
         }
     }
-    // By what name code knows them.
-    let called: Set<str> = Set.new()
-    if !taken_in.is_empty() { for n in nodes { if n.lang == .Cs { for r in n.facts.refs { if r.starts_with("@") { called.insert(r[1..r.len()].clone()) } } } } }
     for i in 0..nodes.len() {
         if nodes[i].lang == .Inert {
             let path = nodes[i].path.clone()
@@ -2863,8 +2871,8 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
                 let set = p.graph.set(data_of(.Cs))
                 p.graph.link(set, i)
             }
-            // Code that says no name of it can get it by one that is put together, or list them all.
-            if !ends_with_any(path, foreign_exts()) && !called.contains(base_name(path)) { for t in taken_in {
+            // Code can get it by a name that is put together, or list them all, whoever else says its name.
+            if !ends_with_any(path, foreign_exts()) { for t in taken_in {
                 if !in_files(t.0, path) { continue }
                 let set = p.graph.set("c# files taken in by ${t.1}")
                 p.graph.link(set, i)

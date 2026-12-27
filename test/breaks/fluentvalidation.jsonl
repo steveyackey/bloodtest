@@ -1,4 +1,4 @@
-{"url": "https://github.com/FluentValidation/FluentValidation", "commit": "5903fa65863ec66dabf10646b9c09b33130a03e8", "picked": 6737}
+{"url": "https://github.com/FluentValidation/FluentValidation", "commit": "5903fa65863ec66dabf10646b9c09b33130a03e8", "picked": 7506}
 {"file": "src/FluentValidation.Tests/LessThanValidatorTester.cs", "line": 100, "at": 3706, "old": "", "new": "Q", "fails": ["src/FluentValidation.Tests/LessThanValidatorTester.cs"]}
 {"file": "src/FluentValidation/Validators/LessThanValidator.cs", "line": 42, "at": 1654, "old": "<", "new": ">=", "fails": ["src/FluentValidation.Tests/LessThanValidatorTester.cs", "src/FluentValidation.Tests/ValidatorTesterTester.cs"]}
 {"file": "src/FluentValidation/Internal/PropertyRule.cs", "line": 55, "at": 2438, "old": "=", "new": "!", "fails": ["src/FluentValidation.Tests/CustomValidatorTester.cs", "src/FluentValidation.Tests/ModelLevelValidatorTests.cs", "src/FluentValidation.Tests/RuleBuilderTests.cs", "src/FluentValidation.Tests/RuleDependencyTests.cs"]}
@@ -145,3 +145,24 @@
 {"file": "src/FluentValidation/Resources/Languages/ChineseSimplifiedLanguage.cs", "line": 42, "at": 1953, "old": "\"RegularExpressionValidator\"", "new": "\"RegularExpressionValidatorQ\"", "fails": ["src/FluentValidation.Tests/LanguageManagerTests.cs"]}
 {"file": "src/FluentValidation.Tests/RuleBuilderTests.cs", "line": 55, "at": 1768, "old": "\"Foo\"", "new": "\"FooQ\"", "fails": ["src/FluentValidation.Tests/RuleBuilderTests.cs"]}
 {"file": "src/FluentValidation.Tests/JsonSerializationTests.cs", "line": 30, "at": 990, "old": "2", "new": "3", "fails": ["src/FluentValidation.Tests/JsonSerializationTests.cs"]}
+{"file": "src/FluentValidation/TestHelper/TestValidationResult.cs", "line": 80, "at": 3190, "old": "true", "new": "false", "fails": ["src/FluentValidation.Tests/ValidatorTesterTester.cs"]}
+{"file": "src/FluentValidation.Tests/UserStateTester.cs", "line": 75, "at": 2480, "old": "\"foo\"", "new": "\"fooQ\"", "fails": ["src/FluentValidation.Tests/UserStateTester.cs"]}
+{"file": "src/FluentValidation/Internal/ExtensionsInternal.cs", "line": 64, "at": 2365, "old": "1", "new": "2", "fails": ["src/FluentValidation.Tests/ExtensionTester.cs"]}
+{"file": "src/FluentValidation/Resources/Languages/VietnameseLanguage.cs", "line": 55, "at": 3595, "old": "\"MaximumLength_Simple\"", "new": "\"MaximumLength_SimpleQ\"", "fails": ["src/FluentValidation.Tests/LanguageManagerTests.cs"]}
+{"file": "src/FluentValidation/Validators/ExclusiveBetweenValidator.cs", "line": 34, "at": 1350, "old": " || ", "new": " && ", "fails": ["src/FluentValidation.Tests/ExclusiveBetweenValidatorTests.cs"]}
+{"file": "src/FluentValidation/Resources/Languages/BulgarianLanguage.cs", "line": 30, "at": 1048, "old": "\"GreaterThanOrEqualValidator\"", "new": "\"GreaterThanOrEqualValidatorQ\"", "fails": ["src/FluentValidation.Tests/LanguageManagerTests.cs"]}
+{"file": "src/FluentValidation.Tests/ForEachRuleTests.cs", "line": 294, "at": 9568, "old": "3", "new": "4", "fails": ["src/FluentValidation.Tests/ForEachRuleTests.cs"]}
+{"file": "src/FluentValidation/Resources/Languages/BelarusianLanguage.cs", "line": 32, "at": 1241, "old": "\"LengthValidator\"", "new": "\"LengthValidatorQ\"", "fails": ["src/FluentValidation.Tests/LanguageManagerTests.cs"]}
+{"file": "src/FluentValidation.Tests/UserStateTester.cs", "line": 64, "at": 1950, "old": "\"test\"", "new": "\"testQ\"", "fails": ["src/FluentValidation.Tests/UserStateTester.cs"]}
+{"file": "src/FluentValidation/Resources/Languages/PersianLanguage.cs", "line": 47, "at": 2834, "old": "\"CreditCardValidator\"", "new": "\"CreditCardValidatorQ\"", "fails": ["src/FluentValidation.Tests/LanguageManagerTests.cs"]}
+{"file": "src/FluentValidation.Tests/RuleDependencyTests.cs", "line": 140, "at": 4964, "old": " == ", "new": " != ", "fails": ["src/FluentValidation.Tests/RuleDependencyTests.cs"]}
+{"file": "src/FluentValidation/Validators/LessThanValidator.cs", "line": 39, "at": 1582, "old": " == ", "new": " != ", "fails": ["src/FluentValidation.Tests/LessThanValidatorTester.cs"]}
+{"file": "src/FluentValidation.Tests/CascadingFailuresTester.cs", "line": 260, "at": 10583, "old": " == ", "new": " != ", "fails": ["src/FluentValidation.Tests/CascadingFailuresTester.cs"]}
+{"file": "src/FluentValidation.Tests/OnFailureHookTester.cs", "line": 36, "at": 1280, "old": "\"Foo\"", "new": "\"FooQ\"", "fails": ["src/FluentValidation.Tests/OnFailureHookTester.cs"]}
+{"file": "src/FluentValidation.Tests/ExactLengthValidatorTester.cs", "line": 80, "at": 3136, "old": "\"MinLength\"", "new": "\"MinLengthQ\"", "fails": ["src/FluentValidation.Tests/ExactLengthValidatorTester.cs"]}
+{"file": "src/FluentValidation/Resources/Languages/JapaneseLanguage.cs", "line": 26, "at": 900, "old": "\"ja\"", "new": "\"jaQ\"", "fails": ["src/FluentValidation.Tests/LanguageManagerTests.cs"]}
+{"file": "src/FluentValidation/Resources/Languages/KazakhLanguage.cs", "line": 55, "at": 3721, "old": "\"MaximumLength_Simple\"", "new": "\"MaximumLength_SimpleQ\"", "fails": ["src/FluentValidation.Tests/LanguageManagerTests.cs"]}
+{"file": "src/FluentValidation.Tests/UserSeverityTester.cs", "line": 112, "at": 3652, "old": "0", "new": "1", "fails": ["src/FluentValidation.Tests/UserSeverityTester.cs"]}
+{"file": "src/FluentValidation/AbstractValidator.cs", "line": 183, "at": 7604, "old": "\"_FV_RuleSetsExecuted\"", "new": "\"_FV_RuleSetsExecutedQ\"", "fails": ["src/FluentValidation.Tests/RulesetTests.cs"]}
+{"file": "src/FluentValidation/Validators/NotNullValidator.cs", "line": 23, "at": 932, "old": "\"NotNullValidator\"", "new": "\"NotNullValidatorQ\"", "fails": ["src/FluentValidation.Tests/AbstractValidatorTester.cs", "src/FluentValidation.Tests/LanguageManagerTests.cs", "src/FluentValidation.Tests/LocalisedNameTester.cs", "src/FluentValidation.Tests/NotNullTester.cs", "src/FluentValidation.Tests/ValidateAndThrowTester.cs", "src/FluentValidation.Tests/ValidatorTesterTester.cs"]}
+{"file": "src/FluentValidation/Resources/Languages/DutchLanguage.cs", "line": 45, "at": 2645, "old": "\"EnumValidator\"", "new": "\"EnumValidatorQ\"", "fails": ["src/FluentValidation.Tests/LanguageManagerTests.cs"]}

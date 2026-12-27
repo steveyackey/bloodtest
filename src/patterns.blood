@@ -171,6 +171,7 @@ pub fn py_says(man: Map<str, str>) -> Vec<PySays> {
         let s = PySays { dir: dir_name(m), loads: [], doctests: false, entries: [] }
         let section = ""
         let group = ""
+        let last = ""
         for l in (man.get(m) ?? "").lines() {
             let t = l.trim()
             if t.starts_with("#") || t.starts_with(";") { continue }
@@ -183,7 +184,12 @@ pub fn py_says(man: Map<str, str>) -> Vec<PySays> {
                 if t.contains("--doctest-modules") { s.doctests = true }
                 if t.starts_with("DJANGO_SETTINGS_MODULE") { if entry_of(t) is .Some(x) { s.loads.push(x.1.clone()) } }
                 let words = std.text.split_whitespace(t.replace("\"", " ").replace("'", " ").replace(",", " ").replace("=", " "))
-                for i in 1..words.len() { if words[i - 1] == "-p" && !words[i].starts_with("no:") { s.loads.push(words[i].clone()) } }
+                for w in words {
+                    // Its value can be a line of its own, in a list of options.
+                    let own = if last == "-p" || last == "--ds" { w.clone() } else if w.starts_with("-p") { w[2..w.len()].clone() } else { "" }
+                    if !own.is_empty() && !own.starts_with("no:") { s.loads.push(own) }
+                    last = w.clone()
+                }
             }
             let offers = ["scripts", "entry-points", "entry_points", "plugins"].any({ w => section.contains(w) })
             if !offers { continue }

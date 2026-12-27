@@ -379,6 +379,7 @@ fn js_facts(path: str, d: [u8], auto: bool, mut f: Facts) {
     if ["vue-router/auto-routes", "~pages", "virtual:generated-pages", "virtual:generated-layouts", "virtual:pages"].any({ m => f.refs.contains(m) }) { f.opaque = true }
     // Vitest runs the tests in code itself where its settings say so.
     if has(d, "import.meta.vitest") { f.refs.push("!inside") }
+    if has(d, "includeSource") { f.refs.push("!sources") }
     for p in places(d, "import.meta.glob") {
         let i = p
         while i < d.len() && d[i] != '(' { i += 1 }
@@ -470,7 +471,6 @@ fn py_facts(path: str, d: [u8], mut f: Facts) {
         if apps && !s.is_empty() { f.refs.push("!app $s") }
         if is_dotted(s) { f.refs.push(s) }
     }
-    if starts_programs(.Py, d) { for w in py_started(d) { f.refs.push("!runs $w") } }
     if base_name(path) == "setup.py" && has(d, "pytest11") { f.refs.push("!pytest11") }
     if base_name(path) == "setup.py" { for l in py_strings(d) { if entry_of(l) is .Some(x) { f.refs.push("!entry ${x.0} ${x.1}") } } }
     if has(d, "import_module") || places(d, "__import__(").any({ p => at(d, p + 11) != '"' && at(d, p + 11) != '\'' }) || has(d, "pytest_plugins") || has(d, "iter_modules") || has(d, "run_module") { f.opaque = true }
@@ -489,16 +489,6 @@ fn py_strings(d: [u8]) -> Vec<str> {
         if at(d, e) != q || e == i { continue }
         out.push(text(d[i..e]))
         i = e + 1
-    }
-    out
-}
-
-/// The programs that strings can start: the first word of each.
-fn py_started(d: [u8]) -> Vec<str> {
-    let out: Vec<str> = []
-    for s in py_strings(d) {
-        let w = std.text.split_whitespace(s).get(0) ?? continue
-        if std.bytes.of_str(w).all({ c => is_word(c) || c == '-' }) && !out.contains(w) { out.push(w.clone()) }
     }
     out
 }
@@ -1178,8 +1168,9 @@ fn cs_settings_read(d: [u8], quotes: Vec<(u64, u64)>, mut refs: Vec<str>) {
                 continue
             }
             let s = text(d[quotes[q].0 + 1..quotes[q].1]).replace("\"", "").replace("\\\\", "/").replace("\\", "/")
-            // A message has the name as a word of its own, `set it in appsettings.`, where a path has a `/` at it.
-            if s.contains(" ") && !std.text.split_whitespace(cs_holes_shut(s)).any({ w => w.contains(word) && w.contains("/") }) { continue }
+            // A message has the name as a word of its own, `set it in appsettings.`, where a path has a `/` at it
+            // and what is handed to a program can be the name of a file.
+            if s.contains(" ") && !std.text.split_whitespace(cs_holes_shut(s)).any({ w => w.contains(word) && (w.contains("/") || (away && is_app_settings(w))) }) { continue }
             if !away && !s.contains("/") { continue }
             while s.starts_with("../") || s.starts_with("./") || s.starts_with("/") { s = s[(s.find("/") ?? 0) + 1..s.len()].clone() }
             let sure = !s.contains("{") && !s.contains("*") && !s.contains(" ") && is_app_settings(s)
@@ -1587,6 +1578,10 @@ fn command_facts(lang: Lang, d: [u8], mut refs: Vec<str>) {
     let tools: Vec<str> = ["npx", "bunx", "pnpx", "uvx", "pnpm", "yarn", "npm", "exec", "dlx", "x", "run", "uv", "poetry", "env", "sudo", "--", "-y", "--yes"]
     // The paths in it can be of what it starts.
     refs.push("!runner")
+    let ways: Vec<str> = ["exec", "spawn", "run", "system", "popen", "call", "output", "shell", "sh(", "cmd", "command", "start", "launch", "invoke", "cli", "bash", r"$", "args", "argv", "bin", "tool", "program", "process", "filename", "fork"]
+    // The folders of a path that is put together, `join(here, "scripts", "a.mjs")`.
+    let parts: Vec<str> = []
+    let bare = false
     let i: u64 = 0
     while i < d.len() {
         let q = d[i]
@@ -1596,8 +1591,20 @@ fn command_facts(lang: Lang, d: [u8], mut refs: Vec<str>) {
         let e = i
         while e < d.len() && e - i < 200 && d[e] != q && d[e] != '\n' && d[e] != '\\' { e += 1 }
         if at(d, e) != q || e == i { continue }
-        let first = true
-        for part in text(d[i..e]).replace(";", " && ").replace("|", " && ").split("&&") {
+        // What is started stands behind something that says so: `spawn(`, `cmd =`, `Command::new(`, `["sh", "-c",`.
+        // Other strings are messages, and the text between two of them is no string at all.
+        let b = i - 1
+        while b > 0 && (d[b - 1] == ' ' || d[b - 1] == '\n' || d[b - 1] == '\t' || d[b - 1] == '\r') { b -= 1 }
+        let by = if b > 0 { d[b - 1] } else { 0 }
+        let from = b
+        while from > 0 && b - from < 28 && d[from - 1] != ';' && d[from - 1] != '\n' { from -= 1 }
+        let ahead = std.text.ascii_lower_str(text(d[from..b]))
+        let given = by == '(' || by == '[' || by == '=' || by == ':' || by == '{' || (q == 96 && (is_word(by) || by == '$'))
+        let starts = if by == ',' { b > 4 && d[b - 4] == '-' && d[b - 3] == 'c' } else { given && ways.any({ x => ahead.contains(x) }) }
+        let whole = text(d[i..e])
+        if whole.contains(".") && !whole.contains("/") && !whole.contains(" ") && (is_js(whole) || is_script(whole) || whole.ends_with(".py")) { bare = true }
+        if by == ',' && d[i..e].all({ c => is_word(c) || c == '-' }) && !parts.contains(whole) { parts.push(whole.clone()) }
+        for part in whole.replace(";", " && ").replace("|", " && ").split("&&") {
             let words = std.text.split_whitespace(part)
             let named = false
             for k in 0..words.len() {
@@ -1610,10 +1617,11 @@ fn command_facts(lang: Lang, d: [u8], mut refs: Vec<str>) {
                 if plain && words.len() > 1 && (is_js(w) || is_script(w) || w.ends_with(".py")) { refs.push("%$w") }
                 if named || !plain || tools.contains(w) || w.contains("=") { continue }
                 named = true
-                if !w.contains("/") && !w.contains(".") { refs.push("!runs $w") }
+                if starts && at(std.bytes.of_str(w), 0) >= 'a' && w.len() > 1 && !w.contains("/") && !w.contains(".") { refs.push("!runs $w") }
             }
         }
     }
+    if bare { for x in parts { refs.push("!part $x") } }
 }
 
 fn word_with_dashes(d: [u8], from: u64) -> str {
@@ -1738,7 +1746,6 @@ pub fn facts_of(path: str, lang: Lang, code: [u8], auto: bool) -> Facts {
     let says = if base_name(path).starts_with("vite") { vitest_says(code) } else { VitestSays { only: .None, skip: [] } }
     for g in says.skip { f.refs.push("!skip:$g") }
     if has(code, "mergeConfig") { f.refs.push("!merged") }
-    if has(code, "includeSource") { f.refs.push("!sources") }
     if says.only is .Some(only) {
         f.refs.push("!only")
         for g in only { f.refs.push("!test:$g") }
