@@ -99,7 +99,7 @@ A package of Go with tests of both kinds is run for either, as a whole.
 
 Tests of the kind `e2e` take long, so `bloodtest` and `watch` only list the ones that a change affects. `--e2e` runs them, also in CI: `bloodtest run --e2e --since origin/main`.
 
-Those of .NET and Python depend on what they name, as other tests do. One of `@playwright/test` imports nothing of the application. What it depends on comes from `webServer` in `playwright.config`: `dotnet run`, `go run`, `cargo run`, Python servers, Vite, Next, Node and their like, also by way of scripts in `package.json`. For C#, that is the project and all it refers to. For Rust and Python it is all of the language.
+Those of Python depend on what they name, as other tests do, and those of .NET also on the web app they open, as said below. One of `@playwright/test` imports nothing of the application. What it depends on comes from `webServer` in `playwright.config`: `dotnet run`, `go run`, `cargo run`, Python servers, Vite, Next, Node and their like, also by way of scripts in `package.json`. For C#, that is the project and all it refers to. For Rust and Python it is all of the language.
 
 It depends on **all code** if the settings do not tell: no `webServer`, `docker compose`, a command of which code puts together what it starts, or only a front end beside code that could be its back end. A comment in `playwright.config` settles it, with paths from there:
 
