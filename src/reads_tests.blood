@@ -47,6 +47,54 @@ test "blood: a temporary folder that a block is given" {
     assert places_in("a_tests.blood", "test \"a\" { with_temp_dir(\"x\") { d => Fs.list(\"$${d}/../y\") }? }") == "?"
 }
 
+/// Whether the last folder that a test lists counts as any folder.
+test "blood: asking for the number of the process starts no other one" {
+    assert places_in("a_tests.blood", "test \"a\" {\nwith_temp_dir(\"x\") { d =>\nstd.sys.Fs.write(\"$${d}/$${std.sys.Process.pid()}\", b\"\")?\nFs.list(d)\n}?\n}") == ""
+}
+
+fn any_folder(body: str) -> bool { places_in("a_tests.blood", "test \"a\" {\n$body\n}") == "?" }
+
+test "blood: a name that may be of another folder is any folder" {
+    for body in [
+        // Given a value in one branch only, or by one, or further down in a loop.
+        "let d = top()\nif fresh { d = TempDir.keep(x) }\nFs.list(d)",
+        "let d = if ci { top() } else { TempDir.keep(x) }\nFs.list(d)",
+        "let d = TempDir.keep(x)\nfor n in all {\nFs.list(d)\nd = top()\n}",
+        // The block that gave it is over.
+        "let d = top()\nwith_temp_dir(\"x\") { d => f(d) }?\nFs.list(d)",
+        "if a {\nlet d = TempDir.keep(x)\nf(d)\n}\nFs.list(d)",
+        // Patterns, fields and parameters.
+        "with_temp_dir(\"x\") { d =>\nif find() is .Some(d) { Fs.list(d) }\n}?",
+        "with_temp_dir(\"x\") { d =>\nmatch find() {\n.Some(d) => { Fs.list(d) }\n_ => {}\n}\n}?",
+        "with_temp_dir(\"x\") { d =>\nmatch find() {\nEntry { d, .. } => { Fs.list(d) }\n}\n}?",
+        "with_temp_dir(\"x\") { d => Fs.list(r.d) }?",
+        "with_temp_dir(\"x\") { d => each(all) { (n, d) => Fs.list(d) } }?",
+        "with_temp_dir(\"x\") { d => each(all) { d: str => Fs.list(d) } }?",
+        "with_temp_dir(\"x\") { d => each(all) { d, n => Fs.list(d) } }?",
+        "with_temp_dir(\"x\") { d => f(mut d)\nFs.list(d) }?",
+        "let own = TempDir.keep(x)\nlet g = fn(own: str) { Fs.list(own) }",
+        // `TempDir` stands on the line, and is another's.
+        "let (tmp, d) = (TempDir.keep(x), top())\nFs.list(d)",
+        "let (d, tmp) = f(TempDir.keep(x), top())\nFs.list(d)",
+        "let d = top(); let t = TempDir.keep(x)\nFs.list(d)",
+        "let d = f(TempDir.keep(x))\nFs.list(d)",
+        "copy_with_temp_dir(\"x\") { d => Fs.list(d) }?",
+        // Something was put there.
+        "with_temp_dir(\"x\") { d =>\nrun(\"cp -r $${top}/looks $${d}\")\nFs.list(d)\n}?",
+        "with_temp_dir(\"x\") { d =>\nstd.sys.Fs.symlink(top(), \"$${d}/a\")?\nFs.list(\"$${d}/a\")\n}?",
+        "with_temp_dir(\"x\") { d =>\nProcess.run(\"cp\", d)?\nFs.list(d)\n}?",
+        "with_temp_dir(\"x\") { d => Fs.list(\"$${top}/$${d}\") }?",
+        "with_temp_dir(\"x\") { d => Fs.list(\"$${f(d)}\") }?",
+    ] { if !any_folder(body) { std.r#test.fail_msg(body) } }
+    // As sure as before, with braces and quotes in its strings.
+    for body in [
+        "let c = '{'\nlet s = \"}\\\"{\"\nlet d = TempDir.keep(x)\nassert Fs.list(d)?.len() == 0",
+        "let dir = std.r#test.TempDir.with_prefix(\"x\")?\nfor e in std.sys.Fs.list(dir.path())? { f(e) }",
+        "let (tmp, d) = (top(), TempDir.keep(x))\nFs.list(d)",
+        "if a {\nlet d = top()\nf(d)\n}\nlet d = TempDir.keep(x)\nFs.list(\"$${d}/$${name}\")",
+    ] { if any_folder(body) { std.r#test.fail_msg(body) } }
+}
+
 test "blood: the simulated disk has nothing of the repository" {
     assert places_in("a_tests.blood", "test \"a\" {\n    provide { std.sim.SimDisk(), std.sys.SimFs } {\n        Fs.list(folder)\n    }\n}") == ""
     assert places_in("a_tests.blood", "test \"a\" {\n    provide { SimDisk(), SimFs } { Fs.list(\"looks\") }\n}") == ""
@@ -55,6 +103,7 @@ test "blood: the simulated disk has nothing of the repository" {
     // One of two is the real one, or could be; and what a function is given is not known.
     assert places_in("a_tests.blood", "test \"a\" {\n    provide { SimDisk(), SimFs } { f() }\n    provide { Mine } { Fs.list(folder) }\n}") == "?"
     assert places_in("a_tests.blood", "test \"a\" {\n    provide { SimDisk(), SimFs } { f() }\n}\ntest \"b\" { Fs.list(folder) }") == "?"
+    assert any_folder("provide { NoSimFsHost } { Fs.list(folder) }") && any_folder("provide { Over(SimFs, Mine) } { Fs.list(folder) }")
     assert places_in("a_tests.blood", "fn all(folder: str) { provide { SimDisk(), SimFs } { Fs.list(folder) } }") == "?"
 }
 
@@ -85,16 +134,27 @@ test "what a file says it reads takes the place of the guess" {
     assert ruled.contains("looks/one.md") && !ruled.contains("docs/two.md")
 }
 
-test "names of files in a file that says what it reads are only names" {
-    let page = "fn t() { may(\"two.md\"); may(\"a.css\"); may(\"insert into\") }"
-    for (says, rules) in [("", ""), ("// bloodtest: reads nothing\n", ""), ("", "reads a/tests/t.rs -> nothing")] {
-        let p = looks_repo("$says$page", rules)
-        let two = p.graph.index.get("docs/two.md") ?? 0
-        let from = p.graph.index.get("a/tests/t.rs") ?? 0
-        let plain = says.is_empty() && rules.is_empty()
-        assert p.graph.out[from].contains(two) == plain
-        for set in [STYLES, SQL] { if p.graph.index.get_cloned(set) is .Some(k) { assert p.graph.out[from].contains(k) == plain } else { assert !plain } }
+test "names of files in a Blood file that reads nothing are only names" {
+    for (says, rules, counts) in [
+        ("", "", true), ("// bloodtest: reads nothing\n", "", false), ("", "reads a/w.blood -> nothing", false),
+        // It opens something, so who knows what else.
+        ("// bloodtest: reads ../looks\n", "", true), ("// bloodtest: reads nothing\n", "reads a/w.blood -> looks/**", true),
+    ] {
+        let p = plan_of([
+            Src { path: "a/package.blood", text: "" },
+            Src { path: "a/w.blood", text: "${says}fn t() { may(\"two.md\"); may(\"a.css\"); may(\"insert into\") }" },
+            Src { path: "docs/two.md", text: "" }, Src { path: "looks/one.toml", text: "" }, Src { path: "looks/a.css", text: "" }, Src { path: "looks/a.sql", text: "" },
+            Src { path: "bloodtest.rules", text: rules.clone() },
+        ])
+        let from = p.graph.index.get("a/w.blood") ?? 0
+        for to in ["docs/two.md", STYLES, SQL] { assert p.graph.out[from].contains(p.graph.index.get(to) ?? 0) == counts }
     }
+}
+
+test "what is compiled in counts, whatever a file says that it reads" {
+    let p = looks_repo("// bloodtest: reads nothing\nfn t() { sqlx::migrate!(\"x\"); include_str!(\"two.md\") }", "")
+    let from = p.graph.index.get("a/tests/t.rs") ?? 0
+    for to in ["docs/two.md", SQL] { assert p.graph.out[from].contains(p.graph.index.get(to) ?? 0) }
 }
 
 test "a rule says whom data concerns" {

@@ -2748,7 +2748,6 @@ fn readers(nodes: Vec<Node>, man: Map<str, str>, rules: Vec<Rule>, mut p: Plan) 
     }
 }
 
-/// Links a file to what its comment or a rule says that it reads, and to nothing else.
 /// Links who starts a tool to what that reads.
 fn Plan.starts(mut p: Plan, i: u64, refs: Vec<str>) {
     for r in refs {
@@ -2765,6 +2764,7 @@ fn Plan.starts(mut p: Plan, i: u64, refs: Vec<str>) {
     }
 }
 
+/// Links a file to what its comment or a rule says that it reads, and to nothing else.
 fn Plan.told(mut p: Plan, nodes: Vec<Node>, dirs: Set<str>, rules: Vec<Rule>, i: u64, n: Node) {
     for r in n.facts.refs {
         if !r.starts_with("!reads ") { continue }
@@ -2790,6 +2790,13 @@ fn Plan.told(mut p: Plan, nodes: Vec<Node>, dirs: Set<str>, rules: Vec<Rule>, i:
         if set == known { for t in std.text.split_whitespace(r.to) { for m in nodes { if in_files(t, m.path) { p.graph.link_text(set, m.path) } } } }
         p.graph.link(i, set)
     }
+}
+
+/// Whether its comment or a rule says that it reads nothing, and none of them says anything else.
+fn reads_nothing(n: Node, rules: Vec<Rule>) -> bool {
+    let all = [r[7..r.len()].clone() for r in n.facts.refs if r.starts_with("!reads ")]
+    for r in rules { if r.act == .Reads && in_files(r.files, n.path) { all.push(if r.to == "nothing" { "" } else { r.to.clone() }) } }
+    !all.is_empty() && all.all({ x => x.is_empty() })
 }
 
 /// Works out who depends on whom. `man` has the text of the manifests by path.
@@ -2945,8 +2952,8 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
             let any = p.graph.set(any_of(nodes[i].lang))
             p.graph.link(i, any)
         }
-        // What it says that it reads, or a rule does, is all of it: names of files in it are only names.
-        if nodes[i].facts.refs.any({ r => r.starts_with("!reads ") }) || rules.any({ r => r.act == .Reads && in_files(r.files, nodes[i].path) }) { continue }
+        // Blood compiles nothing in by its name, so in a file that reads nothing such names are only names.
+        if nodes[i].lang == .Blood && reads_nothing(nodes[i], rules) { continue }
         for r in nodes[i].facts.refs {
             if !r.starts_with("@") { continue }
             if r == "@styles" || r == "@database" {
