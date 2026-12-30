@@ -2945,6 +2945,8 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
             let any = p.graph.set(any_of(nodes[i].lang))
             p.graph.link(i, any)
         }
+        // What it says that it reads, or a rule does, is all of it: names of files in it are only names.
+        if nodes[i].facts.refs.any({ r => r.starts_with("!reads ") }) || rules.any({ r => r.act == .Reads && in_files(r.files, nodes[i].path) }) { continue }
         for r in nodes[i].facts.refs {
             if !r.starts_with("@") { continue }
             if r == "@styles" || r == "@database" {

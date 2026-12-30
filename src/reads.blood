@@ -657,7 +657,16 @@ fn reach_facts(lang: Lang, d: [u8], lists: Vec<str>, mut f: Facts) {
                 while i < d.len() && is_word(d[i]) { i += 1 }
                 if at(d, i) == '(' { i += 1 }
                 if at(d, skip_space(d, i)) == '&' { i = skip_space(d, i) + 1 }
-                if literal(d, skip_space(d, i)) is .Some(l) { if !l.said.starts_with("/") { out.push("w:${l.said}") } } else if lang == .Blood && !temporary(d, i, 0) { out.push("?") }
+                if lang == .Blood {
+                    if simulated(d, i) { continue }
+                    // "$${d}/x" is wherever d is.
+                    let l = literal(d, skip_space(d, i))
+                    if l is .None || (l is .Some(x) && x.said.is_empty() && !x.whole) {
+                        if !temporary(d, i, 0) { out.push("?") }
+                        continue
+                    }
+                }
+                if literal(d, skip_space(d, i)) is .Some(l) { if !l.said.starts_with("/") { out.push("w:${l.said}") } }
             }
         }
         if lang == .Rust {
@@ -678,6 +687,64 @@ fn reach_facts(lang: Lang, d: [u8], lists: Vec<str>, mut f: Facts) {
     for o in out { if f.reads || f.tests || o.starts_with(">") { f.refs.push("!at $o") } }
 }
 
+/// Where the line starts with which a function or test of Blood begins that has this place. Code has
+/// lost its indentation by now, so it goes by the braces.
+fn top_of(d: [u8], from: u64) -> u64 {
+    let top: u64 = 0
+    let line: u64 = 0
+    let depth: u64 = 0
+    let i: u64 = 0
+    while i < from {
+        let c = d[i]
+        if is_quote(.Blood, c) { if string_end(.Blood, d, i) is .Some(e) { if e <= from {
+            i = e
+            continue
+        } } }
+        if c == '\n' { line = i + 1 }
+        if c == '{' {
+            if depth == 0 { top = line }
+            depth += 1
+        }
+        if c == '}' && depth > 0 { depth -= 1 }
+        i += 1
+    }
+    top
+}
+
+/// Where the statement of Blood starts that has this place.
+fn statement(d: [u8], from: u64) -> u64 {
+    let b = from
+    while b > 0 && d[b - 1] != '\n' && d[b - 1] != ';' && d[b - 1] != '{' && d[b - 1] != '}' { b -= 1 }
+    skip_space(d, b)
+}
+
+/// The brace of the block of Blood that is given this name: `{ d =>` or `{ a, d =>`.
+fn given_by_block(d: [u8], from: u64, to: u64) -> Option<u64> {
+    let i = skip_space(d, to)
+    // Others behind it.
+    while at(d, i) == ',' || is_word(at(d, i)) { i = skip_space(d, i + 1) }
+    if at(d, i) != '=' || at(d, i + 1) != '>' { return .None }
+    let b = from
+    while b > 0 && (is_word(d[b - 1]) || d[b - 1] == ',' || d[b - 1] == ' ') { b -= 1 }
+    if b > 0 && d[b - 1] == '{' { .Some(b - 1) } else { .None }
+}
+
+/// Whether a test of Blood lists a folder of the simulated disk, which has nothing of the repository: all
+/// that it provides up to there has `SimFs`. One that also provides something else could list a real one.
+fn simulated(d: [u8], from: u64) -> bool {
+    let top = top_of(d, from)
+    if !word_at(d, top, "test") { return false }
+    let any = false
+    for p in places(d[top..from], "provide") {
+        let s = top + p
+        if !word_at(d, s, "provide") { continue }
+        let open = skip_space(d, s + 7)
+        if at(d, open) != '{' || !has(d[open..std.num.min(closed(d, open), d.len())], "SimFs") { return false }
+        any = true
+    }
+    any
+}
+
 /// Whether what stands at `from` comes from a temporary folder, by the names it is made of: each is
 /// followed to where the same function last gave it a value.
 fn temporary(d: [u8], from: u64, deep: u64) -> bool {
@@ -686,8 +753,7 @@ fn temporary(d: [u8], from: u64, deep: u64) -> bool {
     let line = text(d[from..e])
     if line.contains("TempDir") || line.contains("..") { return line.contains("TempDir") }
     if deep > 4 { return false }
-    let top = from
-    while top > 0 && !(d[top - 1] == '\n' && is_word(d[top])) { top -= 1 }
+    let top = top_of(d, from)
     for t in cs_words(d[from..e]) {
         let all = places(d[top..from], t.word)
         let n = all.len()
@@ -695,13 +761,20 @@ fn temporary(d: [u8], from: u64, deep: u64) -> bool {
             n -= 1
             let p = top + all[n]
             if !word_at(d, p, t.word) { continue }
-            let b = p
-            while b > top && d[b - 1] != '\n' { b -= 1 }
-            // Named by it, alone or with others, and not what it is made from.
-            let head = text(d[b..p])
-            if !head.contains("let ") || head.contains("=") { continue }
+            let to = p + t.word.len()
+            // A block gives it a value, or a loop: only of one folder is it known what that is.
+            if given_by_block(d, p, to) is .Some(open) {
+                if has(d[statement(d, open)..open], "with_temp_dir(") { return true }
+                break
+            }
+            let b = statement(d, p)
+            if word_before(d, p) == "for" || word_at(d, b, "for") { break }
+            // Named by `let`, alone or with others, or given another value; not what that is made from.
+            let head = d[b..p]
+            if b < p && (!word_at(d, b, "let") || has(head, "=")) { continue }
             let l = std.bytes.find_byte(d, p, d.len(), '\n')
-            let s = std.bytes.find(d, p, l, " = ") + 3
+            let s = std.bytes.find_byte(d, to, l, '=') + 1
+            if b == p && (skip_space(d, to) + 1 != s || at(d, s) == '=') { continue }
             if s < l && temporary(d, s, deep + 1) { return true }
             break
         }

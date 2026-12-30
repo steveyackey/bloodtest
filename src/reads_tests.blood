@@ -1,7 +1,8 @@
 namespace bloodtest;
 
 fn places_in(path: str, code: str) -> str {
-    let f = facts_of(path, Lang.of(path), std.bytes.of_str(code), false)
+    // As it is looked at in earnest: without comments and indentation.
+    let f = facts_of(path, Lang.of(path), strip(path, Lang.of(path), std.bytes.of_str(code)).text, false)
     std.text.join([r[4..r.len()].clone() for r in f.refs if r.starts_with("!at ")], " ")
 }
 
@@ -28,6 +29,33 @@ test "javascript and python: the same from the file's own folder" {
 test "blood: a folder that is not a temporary one can be any" {
     assert places_in("a_tests.blood", "test \"a\" {\n    let d = TempDir.keep(x)\n    let (own, other) = (\"$${d}/own\", 1)\n    Fs.list(own)\n}") == ""
     assert places_in("a_tests.blood", "test \"a\" { Fs.list(folder) }") == "?"
+    assert places_in("a_tests.blood", "test \"a\" {\n    let own = TempDir.keep(x)\n    own = folder\n    Fs.list(own)\n}") == "?"
+    assert places_in("a_tests.blood", "test \"a\" {\n    let own = TempDir.keep(x)\n    if own == folder { f() }\n    Fs.list(own)\n}") == ""
+    // The name of another test, or of another function.
+    assert places_in("a_tests.blood", "test \"a\" {\n    let own = TempDir.keep(x)\n}\nfn b(own: str) { Fs.list(own) }") == "?"
+}
+
+test "blood: a temporary folder that a block is given" {
+    assert places_in("a_tests.blood", "test \"a\" { with_temp_dir(\"x\") { d => Fs.list(d) }? }") == ""
+    assert places_in("a_tests.blood", "test \"a\" {\n    std.r#test.with_temp_dir(\"x\") { d =>\n        Fs.list(\"$${d}/own\")\n    }?\n}") == ""
+    assert places_in("a_tests.blood", "test \"a\" {\n    with_temp_dir(\"x\") { d =>\n        let own = \"$${d}/own\"\n        Fs.list(own)\n    }?\n}") == ""
+    // Given by something else, also when the name was that of a temporary folder further out.
+    assert places_in("a_tests.blood", "test \"a\" { with_repository(x) { d => Fs.list(d) } }") == "?"
+    assert places_in("a_tests.blood", "test \"a\" {\n    with_temp_dir(\"x\") { d =>\n        each(all) { d => Fs.list(d) }\n    }?\n}") == "?"
+    assert places_in("a_tests.blood", "test \"a\" {\n    with_temp_dir(\"x\") { d =>\n        for d in all { Fs.list(d) }\n    }?\n}") == "?"
+    assert places_in("a_tests.blood", "test \"a\" {\n    with_temp_dir(\"x\") { d => f(d) }?\n}\ntest \"b\" { Fs.list(d) }") == "?"
+    assert places_in("a_tests.blood", "test \"a\" { with_temp_dir(\"x\") { d => Fs.list(\"$${d}/../y\") }? }") == "?"
+}
+
+test "blood: the simulated disk has nothing of the repository" {
+    assert places_in("a_tests.blood", "test \"a\" {\n    provide { std.sim.SimDisk(), std.sys.SimFs } {\n        Fs.list(folder)\n    }\n}") == ""
+    assert places_in("a_tests.blood", "test \"a\" {\n    provide { SimDisk(), SimFs } { Fs.list(\"looks\") }\n}") == ""
+    assert places_in("a_tests.blood", "test \"a\" { Fs.list(\"$${top}scoot\") }") == "?" && places_in("a_tests.blood", "test \"a\" { Fs.list(\"../looks\") }") == "w:../looks"
+    assert places_in("a_tests.blood", "test \"a\" {\n    provide { std.sys.Host } { Fs.list(folder) }\n}") == "?"
+    // One of two is the real one, or could be; and what a function is given is not known.
+    assert places_in("a_tests.blood", "test \"a\" {\n    provide { SimDisk(), SimFs } { f() }\n    provide { Mine } { Fs.list(folder) }\n}") == "?"
+    assert places_in("a_tests.blood", "test \"a\" {\n    provide { SimDisk(), SimFs } { f() }\n}\ntest \"b\" { Fs.list(folder) }") == "?"
+    assert places_in("a_tests.blood", "fn all(folder: str) { provide { SimDisk(), SimFs } { Fs.list(folder) } }") == "?"
 }
 
 fn looks_repo(test_text: str, rules: str) -> Plan {
@@ -55,6 +83,18 @@ test "what a file says it reads takes the place of the guess" {
     assert looks_repo("// bloodtest: reads ../../lok\n$lists", "").wrong == ["a/tests/t.rs says that it reads ../../lok, and there is no such file or folder"]
     let ruled = texts(looks_repo(lists, "reads a/tests/t.rs -> looks/** web/**"), "a/tests/t.rs")
     assert ruled.contains("looks/one.md") && !ruled.contains("docs/two.md")
+}
+
+test "names of files in a file that says what it reads are only names" {
+    let page = "fn t() { may(\"two.md\"); may(\"a.css\"); may(\"insert into\") }"
+    for (says, rules) in [("", ""), ("// bloodtest: reads nothing\n", ""), ("", "reads a/tests/t.rs -> nothing")] {
+        let p = looks_repo("$says$page", rules)
+        let two = p.graph.index.get("docs/two.md") ?? 0
+        let from = p.graph.index.get("a/tests/t.rs") ?? 0
+        let plain = says.is_empty() && rules.is_empty()
+        assert p.graph.out[from].contains(two) == plain
+        for set in [STYLES, SQL] { if p.graph.index.get_cloned(set) is .Some(k) { assert p.graph.out[from].contains(k) == plain } else { assert !plain } }
+    }
 }
 
 test "a rule says whom data concerns" {
