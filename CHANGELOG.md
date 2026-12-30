@@ -1,3 +1,9 @@
+## 0.5.5 (2026-12-30)
+
+### Fixed
+
+- Names in a Blood file that reads nothing are only names (#59)
+
 ## 0.5.4 (2026-12-27)
 
 ### Fixed

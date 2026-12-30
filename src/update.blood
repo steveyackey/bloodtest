@@ -1,7 +1,7 @@
 namespace bloodtest;
 
 /// The one place that says it: a push to main with another one here makes a release.
-const VERSION: str = "0.5.4"
+const VERSION: str = "0.5.5"
 
 /// The same as install.sh, which test/install.sh sees to. A program that replaces itself by what it has
 /// with it needs to trust no script from elsewhere.
