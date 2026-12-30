@@ -1,7 +1,8 @@
 namespace bloodtest;
 
 fn places_in(path: str, code: str) -> str {
-    let f = facts_of(path, Lang.of(path), std.bytes.of_str(code), false)
+    // As it is looked at in earnest: without comments and indentation.
+    let f = facts_of(path, Lang.of(path), strip(path, Lang.of(path), std.bytes.of_str(code)).text, false)
     std.text.join([r[4..r.len()].clone() for r in f.refs if r.starts_with("!at ")], " ")
 }
 
@@ -25,9 +26,11 @@ test "javascript and python: the same from the file's own folder" {
     assert places_in("a/test_t.py", "for p in tmp_path.glob(\"*\"): pass") == ""
 }
 
-test "blood: a folder that is not a temporary one can be any" {
-    assert places_in("a_tests.blood", "test \"a\" {\n    let d = TempDir.keep(x)\n    let (own, other) = (\"$${d}/own\", 1)\n    Fs.list(own)\n}") == ""
-    assert places_in("a_tests.blood", "test \"a\" { Fs.list(folder) }") == "?"
+test "blood: a folder that has a name can be any, also one that was made as a temporary one" {
+    for body in ["Fs.list(folder)", "let d = TempDir.keep(x)\n    Fs.list(d)", "with_temp_dir(\"x\") { d => Fs.list(d) }?", "with_temp_dir(\"x\") { d => Fs.list(\"$${d}/own\") }?", "let d = TempDir.keep(x); fill(d); Fs.list(d)", "Fs.list(filled(TempDir.keep(x)))"] {
+        if places_in("a_tests.blood", "test \"a\" {\n    $body\n}") != "?" { std.r#test.fail_msg(body) }
+    }
+    assert places_in("a_tests.blood", "test \"a\" { Fs.list(\"../looks\") }") == "w:../looks"
 }
 
 fn looks_repo(test_text: str, rules: str) -> Plan {
@@ -55,6 +58,29 @@ test "what a file says it reads takes the place of the guess" {
     assert looks_repo("// bloodtest: reads ../../lok\n$lists", "").wrong == ["a/tests/t.rs says that it reads ../../lok, and there is no such file or folder"]
     let ruled = texts(looks_repo(lists, "reads a/tests/t.rs -> looks/** web/**"), "a/tests/t.rs")
     assert ruled.contains("looks/one.md") && !ruled.contains("docs/two.md")
+}
+
+test "names of files in a Blood file that reads nothing are only names" {
+    for (says, rules, counts) in [
+        ("", "", true), ("// bloodtest: reads nothing\n", "", false), ("", "reads a/w.blood -> nothing", false),
+        // It opens something, so who knows what else.
+        ("// bloodtest: reads ../looks\n", "", true), ("// bloodtest: reads nothing\n", "reads a/w.blood -> looks/**", true),
+    ] {
+        let p = plan_of([
+            Src { path: "a/package.blood", text: "" },
+            Src { path: "a/w.blood", text: "${says}fn t() { may(\"two.md\"); may(\"a.css\"); may(\"insert into\") }" },
+            Src { path: "docs/two.md", text: "" }, Src { path: "looks/one.toml", text: "" }, Src { path: "looks/a.css", text: "" }, Src { path: "looks/a.sql", text: "" },
+            Src { path: "bloodtest.rules", text: rules.clone() },
+        ])
+        let from = p.graph.index.get("a/w.blood") ?? 0
+        for to in ["docs/two.md", STYLES, SQL] { assert p.graph.out[from].contains(p.graph.index.get(to) ?? 0) == counts }
+    }
+}
+
+test "what is compiled in counts, whatever a file says that it reads" {
+    let p = looks_repo("// bloodtest: reads nothing\nfn t() { sqlx::migrate!(\"x\"); include_str!(\"two.md\") }", "")
+    let from = p.graph.index.get("a/tests/t.rs") ?? 0
+    for to in ["docs/two.md", SQL] { assert p.graph.out[from].contains(p.graph.index.get(to) ?? 0) }
 }
 
 test "a rule says whom data concerns" {
