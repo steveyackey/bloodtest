@@ -133,7 +133,7 @@ What no text shows, a `bloodtest.rules` at the root can say, one rule a line:
 
     // bloodtest: reads ../../looks ../../addons/looks
 
-It works in the comments of any language, and `reads nothing` is possible. In Blood that also settles names: `README.md` in a list of names is then no page of the repository. For files that nobody wants to touch, and for data that concerns only a part of the repository, there are two more rules:
+It works in the comments of any language, and `reads nothing` is possible. In Blood, `nothing` also settles names: `README.md` in a list of names is then no page of the repository. So do not say it of a file that gives such a name to another one to open. A test that lists its own temporary folder needs the comment too, as nothing else shows what was put there. For files that nobody wants to touch, and for data that concerns only a part of the repository, there are two more rules:
 
     reads  lab/scripts/leaves.py   -> looks/** addons/looks/**
     data   looks/**                -> crates/look/** web/**
