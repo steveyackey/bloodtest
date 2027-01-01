@@ -17,7 +17,8 @@ const GOES_ON: [str; 9] = ["needs", "fails", "requires", "ensures", "where", "el
 /// Signs after which it does.
 const OPEN_ENDED: str = "=|&+-*/,.:?!%^"
 /// Notes on a definition that change nothing of who reaches it. One with another counts for all: what is
-/// called from C has such a one, and nobody in Blood says its name.
+/// called from C has such a one, and nobody in Blood says its name. So does a `derive` on a function, which
+/// makes others under names of their own (`C_for_area`).
 const PLAIN_NOTES: [str; 9] = ["budget", "cold", "derive", "deriver", "indirect", "inline", "overflow", "repr", "target"]
 /// Words that cannot be the name of a definition. Those of types can: `u16(d, 4)` may be a function.
 const NO_NAMES: [str; 19] = ["let", "if", "else", "match", "for", "in", "while", "loop", "return", "break", "continue", "fn", "pub", "mut", "move", "is", "true", "false", "const"]
@@ -101,6 +102,7 @@ fn names_in(d: [u8], from: u64, to: u64, mut out: Set<str>) -> Option<()> {
             let h = i
             while h > from && d[h - 1] == '#' { h -= 1 }
             let raw = h > from && d[h - 1] == 'r' && (h < from + 2 || !is_word(d[h - 2]) || d[h - 2] == 'b' || d[h - 2] == 'c')
+            if bytes_at(d, i) { raw = true }
             let j = i + 1
             while !raw && j < end {
                 if d[j] == '\\' {
@@ -180,6 +182,7 @@ fn try_items(d: [u8]) -> Option<Vec<str>> {
     // Where the notes before a definition begin, and whether one of them is not plain.
     let noted: Option<u64> = .None
     let odd = false
+    let derived = false
     while i <= d.len() {
         i = past_blanks(d, i)
         let last: u8 = if i == 0 { ';' } else if d[i - 1] == '\n' { '\n' } else { at(d, if blank(d[i - 1]) && i > 1 { i - 2 } else { i - 1 }) }
@@ -188,8 +191,11 @@ fn try_items(d: [u8]) -> Option<Vec<str>> {
             if noted is .None { noted = .Some(i) }
             let (name, e) = path_at(d, i + 1)
             if name.len() != 1 || !among(PLAIN_NOTES, name[0]) { odd = true }
+            if name.len() == 1 && name[0] == "derive" { derived = true }
             i = e
             if at(d, i) == '(' { i = past_closing(d, i)? }
+            // A deriver that gives names of its own: who says one cannot be told from here.
+            if name.len() == 1 && name[0] == "deriver" && has(d[e..i], "outputs") { return .None }
             continue
         }
         if fresh && (i == d.len() || begins_word(d[i])) {
@@ -224,9 +230,10 @@ fn try_items(d: [u8]) -> Option<Vec<str>> {
                 let (path, _) = path_at(d, past_blanks(d, e))
                 let name = if path.is_empty() { "" } else { path[path.len() - 1].clone() }
                 let owner = if kind == "impl" { impl_owner(d, e) } else if path.len() > 1 { path[path.len() - 2].clone() } else { "" }
-                open = .Some(Open { at: noted ?? i, kind: if odd { "!$kind" } else { kind.clone() }, space: space.clone(), owner, name: if kind == "impl" { "" } else { name } })
+                open = .Some(Open { at: noted ?? i, kind: if odd || (derived && (kind == "fn" || kind == "service")) { "!$kind" } else { kind.clone() }, space: space.clone(), owner, name: if kind == "impl" { "" } else { name } })
                 noted = .None
                 odd = false
+                derived = false
                 i = e
                 continue
             }
@@ -297,9 +304,9 @@ pub struct Shelf {
     of_type: Vec<u64>
 }
 
-/// `by`: the type whose name stands before the dot, if one has it. `plain` are items that the name alone
-/// leads to, `held` those that belong to a type, which has to be reached as well.
-struct Said { by: u64, plain: Vec<u64>, held: Vec<u64> }
+/// `plain` are items that the name alone leads to, `held` those that belong to a type, which has to be
+/// reached as well.
+struct Said { plain: Vec<u64>, held: Vec<u64> }
 
 const NO_TYPE: u64 = std.u64.MAX
 
@@ -352,7 +359,7 @@ pub fn Shelf.of(nodes: Vec<Node>, packs: Vec<Vec<u64>>) -> Shelf {
     }
     for (by, name, space) in said {
         let fits = [i for i in plain.get_cloned(name) ?? [] if if by.is_empty() && space != "" { s.items[i].space == space } else { !by.is_empty() && last_part_of(s.items[i].space) == by }]
-        s.says.push(Said { by: s.types.get(by) ?? NO_TYPE, plain: fits, held: held.get_cloned(name) ?? [] })
+        s.says.push(Said { plain: fits, held: held.get_cloned(name) ?? [] })
     }
     s
 }
@@ -380,18 +387,11 @@ pub fn Shelf.reached(s: Shelf, nodes: Vec<Node>, from: u64, libs: Vec<u64>) -> O
     let r = Reach { got: Vec.filled(n, false), next: [], met: Vec.filled(s.says.len(), false), here: Vec.filled(t, false), have: Vec.filled(t, false), waiting: [] }
     for _ in 0..t { r.waiting.push([]) }
     let lib: Vec<bool> = Vec.filled(n, false)
-    // Types of which others can be told apart by their name: an alias is another name for one.
-    let strict: Vec<bool> = Vec.filled(t, false)
     for k in libs { for i in s.of[k] {
         if s.items[i].kind.ends_with("test") || test_name(nodes[s.items[i].file].path, .Blood) { continue }
         lib[i] = true
-        let of = s.is_type[i]
-        if of != NO_TYPE {
-            r.here[of] = true
-            if !s.items[i].kind.ends_with("type") { strict[of] = true }
-        }
+        if s.is_type[i] != NO_TYPE { r.here[s.is_type[i]] = true }
     } }
-    for k in libs { for i in s.of[k] { if lib[i] && s.items[i].kind.ends_with("type") { strict[s.is_type[i]] = false } } }
     for k in libs {
         for i in s.of[k] {
             if !lib[i] { continue }
@@ -414,8 +414,8 @@ pub fn Shelf.reached(s: Shelf, nodes: Vec<Node>, from: u64, libs: Vec<u64>) -> O
             if r.met[m] { continue }
             r.met[m] = true
             for j in s.says[m].plain { if lib[j] { r.add(j) } }
-            let by = s.says[m].by
-            for j in s.says[m].held { if lib[j] && !(by != NO_TYPE && strict[by] && s.of_type[j] != by) { r.try_add(j, s.of_type[j]) } }
+            // What stands before the dot can be a variant or a field as well as a type, so it rules out none.
+            for j in s.says[m].held { if lib[j] { r.try_add(j, s.of_type[j]) } }
         }
     }
     let out: Vec<(u64, str)> = []

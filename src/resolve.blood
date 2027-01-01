@@ -2476,6 +2476,8 @@ fn blood_packs(nodes: Vec<Node>, man: Map<str, str>, rules: Vec<Rule>, all: Vec<
     for n in nodes { if base_name(n.path) == "workspace.blood" { spaces.insert(dir_name(n.path)) } }
     let files = [owned.get(k.dir) ?? [] for k in all]
     let tested = [f.any({ i => nodes[i].facts.tests }) for f in files]
+    // Whose tests do not run here cannot tell what is wrong in it.
+    let judged = [tested[a] && !left_out(rules, all[a].dir) for a in 0..all.len()]
     // Where Blood's own library is at home, all use it, and none says so.
     let uses = [[j for j in 0..all.len() if all[j].dir != k.dir && (k.uses.contains("\"${all[j].name}\"") || all[j].text.contains("trust: .Std"))] for k in all]
     let shelf = Shelf.of(nodes, files)
@@ -2488,7 +2490,7 @@ fn blood_packs(nodes: Vec<Node>, man: Map<str, str>, rules: Vec<Rule>, all: Vec<
         let inside = space == k.dir || (man.get(in_dir(space, "workspace.blood")) ?? "").contains("\"${below(k.dir, space)}\"")
         let start = starts_in(rules, k.dir)
         // Elsewhere Blood would not find the workspace.
-        let base = if !inside { k.dir.clone() } else if start is .Some(s) { if s == space || under(s, space) { s } else { space } } else { space }
+        let base = if !inside { k.dir.clone() } else if start is .Some(s) { if fits_start(nodes, s, space) { s } else { space } } else { space }
         // It compiles and checks a package as one, and tests side by side what is in it: cut in
         // parts, each would check all of it again, which takes most of the time.
         let u = p.unit(.Blood, base, way_to(k.dir, base), u_name(k.dir), .Blood)
@@ -2502,9 +2504,9 @@ fn blood_packs(nodes: Vec<Node>, man: Map<str, str>, rules: Vec<Rule>, all: Vec<
             next.append_copy(uses[j])
         }
         let found = shelf.reached(nodes, a, libs)
-        for j in libs { if found is .None || !tested[j] { for i in files[j] { if !test_name(nodes[i].path, .Blood) { p.graph.link(u, i) } } } }
+        for j in libs { if found is .None || !judged[j] { for i in files[j] { if !test_name(nodes[i].path, .Blood) { p.graph.link(u, i) } } } }
         for (i, hash) in found ?? [] {
-            if libs.any({ j => !tested[j] && files[j].contains(i) }) { continue }
+            if libs.any({ j => !judged[j] && files[j].contains(i) }) { continue }
             let part = p.graph.set("${nodes[i].path}$AS_USED${u_name(k.dir)}")
             p.graph.hash[part] = hash.clone()
             p.graph.link(part, i)
@@ -2512,8 +2514,11 @@ fn blood_packs(nodes: Vec<Node>, man: Map<str, str>, rules: Vec<Rule>, all: Vec<
             p.parts.push(part)
         }
     }
-    for r in rules { if r.act == .Runs && !all.any({ k => in_files(r.files, in_dir(k.dir, "package.blood")) }) { p.idle.push(r.text.clone()) } }
+    for r in rules { if r.act == .Runs && !all.any({ k => in_files(r.files, in_dir(k.dir, "package.blood")) && fits_start(nodes, r.to, nearest(k.dir, spaces) ?? k.dir) }) { p.idle.push(r.text.clone()) } }
 }
+
+/// Whether tests of a workspace can start in a folder: one that is there, and not outside.
+fn fits_start(nodes: Vec<Node>, dir: str, space: str) -> bool { dir == space || (under(dir, space) && nodes.any { n => under(n.path, dir) }) }
 
 fn u_name(dir: str) -> str { if dir.is_empty() { "." } else { dir.clone() } }
 

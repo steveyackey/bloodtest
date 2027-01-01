@@ -89,25 +89,42 @@ test "blood: what nobody names is reached with its type" {
     }
 }
 
-test "blood: an alias hides no method, and a package that is not understood counts whole" {
+test "blood: what stands before a dot can have the name of a type and be none" {
     provide { std.tasks.PoolTasks } {
-        let mid = "fn used() -> u64 { base.Short.size(base.make()) }"
-        let base = "struct Long { }\ntype Short = Long\nfn make() -> Long { Long { } }\nfn Long.size(l: Long) -> u64 { 1 }\nfn none() -> u64 { 1 }"
-        assert by_base(base, base.replace("l: Long) -> u64 { 1", "l: Long) -> u64 { 2"), mid) == "base mid top"
+        let mid = "fn used() -> u64 { base.Status.Open.code() }"
+        let base = "struct Open { }\nenum Status { Open, Shut }\nfn Status.code(s: Status) -> u64 { 1 }\nfn none() -> u64 { 1 }"
+        assert by_base(base, base.replace("s: Status) -> u64 { 1", "s: Status) -> u64 { 2"), mid) == "base mid top"
         let odd = "$base\nmacro m { }"
         assert by_base(odd, odd.replace("none() -> u64 { 1", "none() -> u64 { 2"), mid) == "base mid top"
     }
 }
 
-fn with_bare(code: str) -> Vec<str> needs { std.tasks.Tasks } {
-    let all = pack("base", "", code, "")
-    all.append_cloned(pack("top", "Dep { name: \"base\" }", "fn t() -> u64 { base.a() }", "assert t() == 1"))
-    fingerprints(plan_of(all))
+test "blood: bytes have no holes, and a deriver can make names that nobody defines" {
+    provide { std.tasks.PoolTasks } {
+        let mid = "fn used() -> u64 { base.two() }"
+        let base = "fn one() -> u64 { b\"$${\".len() }\nfn two() -> u64 { 2 }\nfn three() -> str { \"}\" }"
+        assert by_base(base, base.replace("{ 2 }", "{ 3 }"), mid) == "base mid top"
+        let made = "@derive(abi.C) fn area() -> u64 { 1 }"
+        assert by_base(made, made.replace("{ 1 }", "{ 2 }"), "fn used() -> u64 { base.C_for_area() }") == "base mid top"
+    }
+    assert lines("namespace a\n@deriver(a.b, outputs: [c])\ntrait T { }").is_empty() && !lines("namespace a\n@deriver(a.b)\ntrait T { }").is_empty()
 }
 
-test "blood: a package without tests counts whole, as nobody else would find what is wrong in it" {
+fn with_bare(code: str, tests: str, rules: str) -> str needs { std.tasks.Tasks } {
+    let all = pack("base", "", code, tests)
+    all.append_cloned(pack("top", "Dep { name: \"base\" }", "fn t() -> u64 { base.a() }", "assert t() == 1"))
+    all.push(Src { path: "bloodtest.rules", text: rules.clone() })
+    let prints = fingerprints(plan_of(all))
+    prints[prints.len() - 1].clone()
+}
+
+test "blood: a package whose tests do not run counts whole, as nobody else would find what is wrong in it" {
     provide { std.tasks.PoolTasks } {
-        assert with_bare("fn a() -> u64 { 1 }\nfn b() -> u64 { 1 }") != with_bare("fn a() -> u64 { 1 }\nfn b() -> u64 { 2 }")
+        let one = "fn a() -> u64 { 1 }\nfn b() -> u64 { 1 }"
+        let two = "fn a() -> u64 { 1 }\nfn b() -> u64 { 2 }"
+        assert with_bare(one, "", "") != with_bare(two, "", "")
+        assert with_bare(one, "assert true", "") == with_bare(two, "assert true", "")
+        assert with_bare(one, "assert true", "skip base/**") != with_bare(two, "assert true", "skip base/**")
     }
 }
 

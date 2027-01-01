@@ -160,12 +160,18 @@ fn starts_in(rules: Vec<Rule>, dir: str) -> Option<str> {
     .None
 }
 
-/// Takes out the tests that a rule says are not run here. `a/**` is also the package in `a`.
+/// `a/**` is also the package in `a`.
+fn fits_unit(r: Rule, name: str) -> bool { in_files(r.files, name) || in_files(r.files, in_dir(name, "any/file")) }
+
+/// Whether a rule says that the tests of a package are not run here.
+fn left_out(rules: Vec<Rule>, dir: str) -> bool { rules.any { r => r.act == .Skip && fits_unit(r, if dir.is_empty() { "." } else { dir.clone() }) } }
+
+/// Takes out the tests that a rule says are not run here.
 fn Plan.skip(mut p: Plan, rules: Vec<Rule>) {
     for r in rules {
         if r.act != .Skip { continue }
         let n = p.units.len()
-        p.units = [u.clone() for u in p.units if !in_files(r.files, u.name) && !in_files(r.files, in_dir(u.name, "any/file"))]
+        p.units = [u.clone() for u in p.units if !fits_unit(r, u.name)]
         if p.units.len() == n { p.idle.push(r.text.clone()) } else { p.spared.push((r.text.clone(), n - p.units.len())) }
     }
 }

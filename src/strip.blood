@@ -514,12 +514,17 @@ fn string_end(lang: Lang, d: [u8], i: u64) -> Option<u64> {
                 return until(d, i + 1, stop, false)
             }
             if lang == .Rust { return until(d, i + 1, "\"", true) }
+            // Bytes have no holes.
+            if bytes_at(d, i) { return until(d, i + 1, "\"", true) }
             if d[i..d.len()].starts_with("\"\"\"") { return blood_end(d, i + 3, "\"\"\"") }
             blood_end(d, i + 1, "\"")
         }
         .Lean | .Tla | .Data | .Inert => .None,
     }
 }
+
+/// Whether the quote at `i` opens `b".."` of Blood.
+fn bytes_at(d: [u8], i: u64) -> bool { i > 0 && d[i - 1] == 'b' && (i < 2 || !is_word(d[i - 2])) }
 
 fn is_quote(lang: Lang, b: u8) -> bool { b == '"' || b == '\'' || (b == 96 && (lang == .Ts || lang == .Go)) }
 

@@ -604,7 +604,7 @@ fn show(w: World, chosen: Vec<Choice>, kept: u64, later: Vec<Choice>) needs { st
     for r in w.plan.idle { say("$RULES_FILE: nothing fits this rule: $r") }
     if w.plan.skipped.len() > 0 { say("named like a test, but left out by the settings of Vitest: ${w.plan.skipped[0]}${if w.plan.skipped.len() > 1 { " and ${w.plan.skipped.len() - 1} more" } else { "" }}") }
     for o in w.plan.orphans { say("no test tool found for $o") }
-    if w.plan.units.is_empty() { say("no tests found: they go by the names and settings that the README lists") }
+    if w.plan.units.is_empty() && w.plan.spared.is_empty() { say("no tests found: they go by the names and settings that the README lists") }
     let (ms, unknown) = will_take(w, chosen)
     if ms > 0 { say("about ${span(ms)}, going by the last time${if unknown > 0 { "; $unknown have not run here yet" } else { "" }}") }
     say("${chosen.len()} to run, ${unchanged(w, kept)}; ${w.work.files} files, ${w.work.read} read, ${w.work.parsed} parsed")

@@ -160,7 +160,7 @@ Blood runs its tests in the folder of the workspace. Where they look for files f
     runs   {src,bench}/**          -> src
     skip   probes/with-rust/**
 
-`runs` goes by the folder of the package, and its right side is the one folder that the tests start in. `skip` goes by what `bloodtest list` calls a test, in any language: it is then neither run nor listed, and every run says how many that are.
+`runs` goes by the folder of the package, and its right side is the one folder that the tests start in. `skip` goes by what `bloodtest list` calls a test, in any language: it is then neither run nor listed, which a run and `list` say. A Blood package that is left out counts whole for those that use it, as one without tests does.
 
 ### Front end and back end
 
