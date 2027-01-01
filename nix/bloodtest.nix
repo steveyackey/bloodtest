@@ -8,6 +8,7 @@
   runCommand,
   git,
   musl,
+  writeShellScript,
   blood,
 }:
 let
@@ -77,12 +78,23 @@ let
     cp -rL ${lib.getDev musl}/include $out/usr/include/${arch}-linux-musl
     cp -rL ${lib.getLib musl}/lib $out/usr/lib/${arch}-linux-musl
   '';
+  # blood-nix's clang links with glibc, whose start files and loader must not get into a program with
+  # musl: it would end at once. Blood names musl's itself.
+  cc = blood.passthru.cc;
+  clang = writeShellScript "bloodtest-clang" ''
+    for word in "$@"; do
+      if [ "$word" = -static ]; then
+        exec ${cc}/libexec/clang "$@" -B${cc}/gcc -L${cc}/gcc --ld-path=${cc}/libexec/ld
+      fi
+    done
+    exec ${cc}/bin/clang "$@"
+  '';
   # For people without Nix: on Linux nothing but the kernel is asked for, and no recent processor.
   portable = build (
     if stdenv.hostPlatform.isLinux then
       {
         flags = "--target ${arch}-unknown-linux-musl";
-        setup = "export BLOOD_MUSL_SYSROOT=${sysroot} BLOOD_CPU=generic";
+        setup = "export BLOOD_MUSL_SYSROOT=${sysroot} BLOOD_CPU=generic BLOOD_CC=${clang}";
       }
     else
       {
@@ -103,6 +115,12 @@ let
     cp ${portable}/bin/bloodtest ${../LICENSE} .
     mv *LICENSE LICENSE
     chmod 755 bloodtest
+    test "$(./bloodtest --version)" = "bloodtest ${version}"
+    ${lib.optionalString stdenv.hostPlatform.isLinux ''
+      # It asks for no loader, which here would be one of Nix.
+      ${stdenv.cc.bintools.bintools}/bin/readelf -lW bloodtest > headers
+      if grep -E 'INTERP|DYNAMIC' headers; then exit 1; fi
+    ''}
     chmod 644 LICENSE
     tar --sort=name --mtime=@1 --owner=0 --group=0 --numeric-owner -cf - bloodtest LICENSE | gzip -n > $out/bloodtest-${host}.tar.gz
   '';

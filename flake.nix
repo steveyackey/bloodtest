@@ -61,6 +61,8 @@
               '';
         in
         {
+          # What a release hands out.
+          inherit (bloodtest) archive;
           worktrees = script "worktrees" [ pkgs.nodejs ];
           ci = script "ci" [ pkgs.go ];
           grow = script "grow" [ ];
