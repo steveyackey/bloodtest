@@ -8,15 +8,18 @@ namespace bloodtest;
 //     reads  tests/looks.rs      -> looks/**
 //     data   looks/**            -> crates/look/** web/**
 //     finds  src/Tasks.cs        -> src/**/*Task.cs
+//     runs   src/**              -> src
+//     skip   bench/old/**
 //
 // The first three add what is depended on. The others take the place of a guess, so a wrong one can
 // hide a failure: `reads` says all that a file reads, `data` all that some data matters to, and `finds`
-// all the code that a file gets at by reflection.
+// all the code that a file gets at by reflection. The last two are about the tests themselves: the folder
+// that those of a package of Blood start in, and what is not run here at all.
 
 pub const RULES_FILE: str = "bloodtest.rules"
 
 @derive(Copy, Eq)
-pub enum Act { Link, Call, Route, Reads, Data, Finds }
+pub enum Act { Link, Call, Route, Reads, Data, Finds, Runs, Skip }
 
 pub struct Rule {
     pub act: Act
@@ -43,7 +46,12 @@ pub fn parse_rules(text: str) -> Vec<Rule> fails { Failed } {
         let line = l.trim().clone()
         if line.is_empty() || line.starts_with("#") { continue }
         let words = std.text.split_whitespace(line)
-        let act: Act = if words[0] == "link" { .Link } else if words[0] == "call" { .Call } else if words[0] == "route" { .Route } else if words[0] == "reads" { .Reads } else if words[0] == "data" { .Data } else if words[0] == "finds" { .Finds } else { fail bad_rule(n, "a rule starts with link, call, route, reads, data or finds") }
+        let act: Act = if words[0] == "link" { .Link } else if words[0] == "call" { .Call } else if words[0] == "route" { .Route } else if words[0] == "reads" { .Reads } else if words[0] == "data" { .Data } else if words[0] == "finds" { .Finds } else if words[0] == "runs" { .Runs } else if words[0] == "skip" { .Skip } else { fail bad_rule(n, "a rule starts with link, call, route, reads, data, finds, runs or skip") }
+        if act == .Skip {
+            if words.len() != 2 { fail bad_rule(n, "skip takes files, and nothing else") }
+            out.push(Rule { act, files: words[1].clone(), find: "", method: "", to: "", text: one_space(line) })
+            continue
+        }
         let arrow = std.text.rfind(line, " -> ") ?? fail bad_rule(n, "there is no -> in it")
         let to = line[arrow + 4..line.len()].trim().clone()
         if words.len() < 4 || to.is_empty() || words[1] == "->" { fail bad_rule(n, "it needs files, and something after ->") }
@@ -53,6 +61,12 @@ pub fn parse_rules(text: str) -> Vec<Rule> fails { Failed } {
         if act == .Reads || act == .Data || act == .Finds {
             if !find.is_empty() { fail bad_rule(n, "${words[0]} takes files -> files, and more of them with spaces") }
             out.push(Rule { act, files, find, method: "", to, text: one_space(line) })
+            continue
+        }
+        if act == .Runs {
+            if !find.is_empty() || to.contains(" ") { fail bad_rule(n, "runs takes files -> a folder") }
+            let home = norm(to) ?? fail bad_rule(n, "$to is not in the repository")
+            out.push(Rule { act, files, find, method: "", to: home, text: one_space(line) })
             continue
         }
         if act == .Link {
@@ -101,6 +115,8 @@ pub fn reading(rules: Vec<Rule>) -> str {
 /// Links files as the rules say. Answers those rules that find nothing.
 fn apply_links(nodes: Vec<Node>, rules: Vec<Rule>, mut p: Plan) {
     for r in rules {
+        // Who makes the tests says whether these fit one.
+        if r.act == .Runs || r.act == .Skip { continue }
         if r.act == .Reads || r.act == .Data || r.act == .Finds {
             let known = [n.path.clone() for n in nodes if in_files(r.files, n.path) && (r.act == .Reads || (r.act == .Finds && n.facts.opaque) || (r.act == .Data && n.lang == .Data))]
             if known.is_empty() || std.text.split_whitespace(r.to).any({ t => t != "nothing" && !nodes.any({ n => in_files(t, n.path) }) }) { p.idle.push(r.text.clone()) }
@@ -135,5 +151,21 @@ fn apply_links(nodes: Vec<Node>, rules: Vec<Rule>, mut p: Plan) {
         for f in 1..p.graph.fences.len() {
             if from.any({ i => nodes[i].lang == .Cs && p.graph.open_to(f, i) }) { p.graph.fences[f] = Vec.filled(p.graph.fences[f].len(), true) }
         }
+    }
+}
+
+/// The folder that the tests of the package of Blood in `dir` start in, by a rule.
+fn starts_in(rules: Vec<Rule>, dir: str) -> Option<str> {
+    for r in rules { if r.act == .Runs && in_files(r.files, in_dir(dir, "package.blood")) { return .Some(r.to.clone()) } }
+    .None
+}
+
+/// Takes out the tests that a rule says are not run here.
+fn Plan.skip(mut p: Plan, rules: Vec<Rule>) {
+    for r in rules {
+        if r.act != .Skip { continue }
+        let n = p.units.len()
+        p.units = [u.clone() for u in p.units if !in_files(r.files, u.name)]
+        if p.units.len() == n { p.idle.push(r.text.clone()) } else { p.spared.push((r.text.clone(), n - p.units.len())) }
     }
 }

@@ -61,6 +61,12 @@ fn version_at(root: str, path: str, ask: Vec<str>, mut known: Map<str, Vec<str>>
     said
 }
 
+/// What Blood said of its version, which every test of it has asked for.
+fn blood_said(known: Map<str, Vec<str>>) -> str needs { std.sys.Env, std.sys.Fs } {
+    let at = known.get_cloned(in_path("blood") ?? "") ?? return ""
+    at[1].clone()
+}
+
 /// The version, and what the program is made of: who works on Blood itself builds many of one version.
 fn whole_tool(path: str, version: str, mut known: Map<str, Vec<str>>) -> str needs { std.sys.Env, std.sys.Fs } {
     let mark = tool_stamp(path)

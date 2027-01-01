@@ -34,8 +34,6 @@ pub struct Unit {
     pub target: str
     /// What a person calls it.
     pub name: str
-    /// Which part of a large package it is, such as ` (1 of 2)`.
-    pub part: str = ""
     /// The settings file that a script names for tests such as this, if they are not the first ones.
     pub settings: str = ""
     pub node: u64
@@ -83,6 +81,8 @@ pub struct Plan {
     pub wrong: Vec<str>
     /// Rules that fit nothing.
     pub idle: Vec<str>
+    /// Rules by which tests are not run here, and how many each.
+    pub spared: Vec<(str, u64)> = []
     /// What stands for the application behind a browser test, by the test's node.
     pub apps: Map<u64, u64>
     /// Files with names of tests that settings of Vitest leave out.
@@ -2410,7 +2410,7 @@ fn tla(nodes: Vec<Node>, man: Map<str, str>, mut p: Plan) {
     }
 }
 
-fn packs(nodes: Vec<Node>, man: Map<str, str>, lang: Lang, manifest: str, runner: Runner, mut p: Plan) {
+fn packs(nodes: Vec<Node>, man: Map<str, str>, rules: Vec<Rule>, lang: Lang, manifest: str, runner: Runner, mut p: Plan) {
     let all: Vec<Pack> = []
     let dirs: Set<str> = Set.new()
     for m in man.keys_view() {
@@ -2470,36 +2470,23 @@ fn packs(nodes: Vec<Node>, man: Map<str, str>, lang: Lang, manifest: str, runner
             if nodes[i].facts.tests { tests = true }
         }
         if !tests { continue }
-        // Blood is told a folder, from the workspace's.
+        // Blood is told a folder, from the workspace's or from where a rule has its tests start.
         // One that the workspace does not name is only known in its own folder.
         let space = nearest(k.dir, spaces) ?? k.dir.clone()
         let inside = space == k.dir || (man.get(in_dir(space, "workspace.blood")) ?? "").contains("\"${below(k.dir, space)}\"")
-        let base = if inside { space } else { k.dir.clone() }
-        let target = if k.dir == base { "." } else { below(k.dir, base) }
-        let name = if k.dir.is_empty() { "." } else { k.dir.clone() }
-        // A large package runs in parts, side by side, and only those that failed run again.
-        let with_tests = [below(nodes[i].path, base) for i in files if nodes[i].facts.tests]
-        let parts = std.num.min(MOST_PARTS, (with_tests.len() + PART_FILES - 1) / PART_FILES)
-        for part in 0..parts {
-            let u = p.unit(runner, base, target, name, lang)
-            let n = p.units.len() - 1
-            if parts > 1 {
-                let size = (with_tests.len() + parts - 1) / parts
-                p.units[n].part = " (${part + 1} of $parts)"
-                p.units[n].key.push(p.units[n].part)
-                p.units[n].target = std.text.join(with_tests.slice(part * size, std.num.min(with_tests.len(), (part + 1) * size)), "|")
-            }
-            if part > 0 { continue }
-            p.graph.link(u, lib)
-            for t in for_tests { p.graph.link(u, t) }
-            for i in files { p.graph.link(u, i) }
-        }
+        let start = starts_in(rules, k.dir)
+        // Elsewhere Blood would not find the workspace.
+        let base = if !inside { k.dir.clone() } else if start is .Some(s) { if s == space || under(s, space) { s } else { space } } else { space }
+        // It compiles and checks a package as one, and tests side by side what is in it: cut in
+        // parts, each would check all of it again, which takes most of the time.
+        let u = p.unit(runner, base, way_to(k.dir, base), if k.dir.is_empty() { "." } else { k.dir.clone() }, lang)
+        p.graph.link(u, lib)
+        for t in for_tests { p.graph.link(u, t) }
+        for i in files { p.graph.link(u, i) }
     }
+    if lang != .Blood { return }
+    for r in rules { if r.act == .Runs && !all.any({ k => in_files(r.files, in_dir(k.dir, manifest)) }) { p.idle.push(r.text.clone()) } }
 }
-
-/// How many files with tests of a Blood package run together, and in how many parts it runs at most.
-const PART_FILES: u64 = 60
-const MOST_PARTS: u64 = 4
 
 fn Plan.unit(mut p: Plan, runner: Runner, dir: str, target: str, name: str, lang: Lang) -> u64 {
     let key = "${runner.tag()} $name"
@@ -2720,6 +2707,8 @@ fn readers(nodes: Vec<Node>, man: Map<str, str>, rules: Vec<Rule>, mut p: Plan) 
         let named: Set<str> = Set.new()
         for r in n.facts.refs { if r.starts_with("%") { for w in r[1..r.len()].clone().split("/") { named.insert(w.clone()) } } }
         let runs = n.facts.refs.contains("!runner")
+        let starts = upward(dir)
+        if n.lang == .Blood { if starts_in(rules, dir) is .Some(s) { if !starts.contains(s) { starts.push(s) } } }
         // A path that is put together of its parts: `join(here, "..", "scripts", "a.mjs")`.
         if runs { for r in n.facts.refs { if r.starts_with("!part ") { named.insert(r[6..r.len()].clone()) } } }
         if runs { for j in 0..nodes.len() {
@@ -2730,8 +2719,8 @@ fn readers(nodes: Vec<Node>, man: Map<str, str>, rules: Vec<Rule>, mut p: Plan) 
         for r in n.facts.refs {
             if !r.starts_with("%") { continue }
             let s = r[1..r.len()].clone()
-            // A test may start in its own folder, in its package's or in the root.
-            for d in upward(dir) {
+            // A test may start in its own folder, in its package's, in the root, or where a rule says.
+            for d in starts {
                 // `src` in code that is no test can be anyone's.
                 if d != dir && !is_test && !s.contains("/") && !s.contains(".") { break }
                 let to = norm("$d/$s") ?? continue
@@ -2980,8 +2969,8 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
     py(nodes, move py_says(man), mut p)
     readers(nodes, man, rules, mut p)
     go(nodes, man, mut p)
-    packs(nodes, man, .Rust, "Cargo.toml", .Cargo, mut p)
-    packs(nodes, man, .Blood, "package.blood", .Blood, mut p)
+    packs(nodes, man, rules, .Rust, "Cargo.toml", .Cargo, mut p)
+    packs(nodes, man, rules, .Blood, "package.blood", .Blood, mut p)
     lean(nodes, man, mut p)
     tla(nodes, man, mut p)
     contracts(nodes, mut p)
@@ -3002,6 +2991,7 @@ pub fn build(nodes: Vec<Node>, man: Map<str, str>, env: Map<str, str>) -> Plan {
     }
     behind_browsers(nodes, man, mut p)
     loosen(mut p)
+    p.skip(rules)
     p.units.sort_by { a, b => a.key.cmp(b.key) }
     p
 }

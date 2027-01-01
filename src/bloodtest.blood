@@ -591,7 +591,7 @@ fn show(w: World, chosen: Vec<Choice>, kept: u64, later: Vec<Choice>) needs { st
             last = u.runner.tag()
             say(last)
         }
-        say("  ${u.name}${u.part}  (${c.why})")
+        say("  ${u.name}  (${c.why})")
     }
     if later.len() > 0 {
         say("not run without --e2e")
@@ -600,6 +600,7 @@ fn show(w: World, chosen: Vec<Choice>, kept: u64, later: Vec<Choice>) needs { st
     if w.plan.left > 0 { say("${w.plan.left} tests of Cypress or Detox are not run by bloodtest") }
     for n in w.notes { say(n) }
     for s in stale_clients(w) { say(s) }
+    for s in w.plan.spared { say("${s.1} not run here, as $RULES_FILE says: ${s.0}") }
     for r in w.plan.idle { say("$RULES_FILE: nothing fits this rule: $r") }
     if w.plan.skipped.len() > 0 { say("named like a test, but left out by the settings of Vitest: ${w.plan.skipped[0]}${if w.plan.skipped.len() > 1 { " and ${w.plan.skipped.len() - 1} more" } else { "" }}") }
     for o in w.plan.orphans { say("no test tool found for $o") }
@@ -711,7 +712,7 @@ fn run(move w: World, ask: Ask) -> u8 needs { std.os.Libc, Kernel, Vars, std.sys
     if chosen.len() == 0 { return 0 }
     let units = w.plan.units.clone()
     let root = w.root.clone()
-    let how = How { root: root.clone(), man: w.man.clone(), seconds: ask.seconds, fresh: ask.fresh, ci: ask.ci, jobs: 0, straight: std.sys.Stdio.is_tty(1), kept: stores_dir(root), stores: stores_limit(), floor: disk_floor() }
+    let how = How { root: root.clone(), man: w.man.clone(), seconds: ask.seconds, fresh: ask.fresh, ci: ask.ci, jobs: 0, straight: std.sys.Stdio.is_tty(1), kept: stores_dir(root), stores: stores_limit(), floor: disk_floor(), sound: keeps_well(blood_said(w.local.tools)) }
     std.sys.Fs.remove_tree("$root/$LOCAL_DIR/said") ?? ()
     // What the tests are about to see.
     let hashes = hashes_of(w.nodes, w.plan)
@@ -1065,7 +1066,7 @@ fn reads(place: Place, ask: Ask) -> u8 needs { Kernel, Vars, std.os.Libc, std.sy
         let units = w.plan.units.clone()
         let own = own_dir(root)?
         if !tells_reads(own) { fail Failed { why: if std.os.windows() { "this file system does not say when files are opened (it may be that of another machine)" } else { "this file system does not say when files are read (it may be mounted with noatime)" } } }
-        let how = How { root: root.clone(), man: w.man.clone(), seconds: if ask.seconds > 0 { ask.seconds } else { BLOOD_SECONDS }, fresh: false, ci: false, jobs: 0, straight: false, kept: stores_dir(root), stores: stores_limit(), floor: disk_floor(), watched: true }
+        let how = How { root: root.clone(), man: w.man.clone(), seconds: if ask.seconds > 0 { ask.seconds } else { BLOOD_SECONDS }, fresh: false, ci: false, jobs: 0, straight: false, kept: stores_dir(root), stores: stores_limit(), floor: disk_floor(), watched: true, sound: keeps_well(blood_said(w.local.tools)) }
         let files: Vec<str> = [f.path.clone() for f in w.nodes]
         let rules: Map<str, Set<str>> = Map.new()
         let bad: u64 = 0

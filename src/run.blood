@@ -32,8 +32,9 @@ fn Verdict.join(mut v: Verdict, more: Verdict) {
 /// `watched`: somebody looks at what the tests read.
 /// `stores`: how much Blood's stores may take, and `floor`: how much has to stay free on the disk, in
 /// units of 1024 bytes.
+/// `sound`: this Blood takes no old code from its stores for new.
 /// `kept`: the folder for the stores of Blood; `stores`: how much they may take.
-pub struct How { pub root: str, pub man: Map<str, str>, pub seconds: u64, pub fresh: bool, pub ci: bool, pub jobs: u64, pub straight: bool, pub kept: str, pub stores: u64, pub floor: u64, pub watched: bool = false }
+pub struct How { pub root: str, pub man: Map<str, str>, pub seconds: u64, pub fresh: bool, pub ci: bool, pub jobs: u64, pub straight: bool, pub kept: str, pub stores: u64, pub floor: u64, pub watched: bool = false, pub sound: bool = false }
 
 fn read_or_nothing(path: str) -> str needs { std.sys.Fs } { std.text.from_utf8_lossy(std.sys.Fs.read(path) ?? []) }
 
@@ -805,23 +806,23 @@ pub const BUILT: str = "built"
 /// More failed tests than this are not checked one by one.
 const CHECKED_MOST: u64 = 20
 
-/// Tests one package of Blood, or a part of it, and prints nothing. What Blood had kept can make a good
-/// test fail as well as a bad one pass, so tests that fail with it are run once more from nothing. If
+/// Tests one package of Blood and prints nothing. What an old Blood had kept can make a good
+/// test fail as well as a bad one pass, so there tests that fail with it are run once more from nothing. If
 /// they pass there, the store is no good, and all of the package runs without it.
 pub fn run_blood(how: How, u: Unit, i: u64) -> Verdict needs { Kernel, Vars, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let store = store_of(how.kept, u)
     let from = std.sys.Clock.now()
     let warm = open_store(store, how.fresh)?
-    let v = blood_once(how, u, i, store, u.target.split("|"))?
+    let v = blood_once(how, u, i, store, [u.target.clone()])?
     let wrong = blood_failures(v.said)
-    if warm && !v.failed.is_empty() && !wrong.is_empty() {
+    if warm && !how.sound && !v.failed.is_empty() && !wrong.is_empty() {
         let apart = "$store.check"
         let _ = open_store(apart, true)?
         let real = wrong.len() <= CHECKED_MOST && blood_once(how, u, i, apart, wrong)?.passed.is_empty()
         std.sys.Fs.remove_tree(apart) ?? ()
         if !real {
             warm = open_store(store, true)?
-            v = blood_once(how, u, i, store, u.target.split("|"))?
+            v = blood_once(how, u, i, store, [u.target.clone()])?
         }
     }
     v.warm = warm

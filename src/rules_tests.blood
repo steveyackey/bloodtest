@@ -5,10 +5,38 @@ fn why(text: str) -> str { try { "${parse_rules(text)?.len()}" } catch { Failed 
 test "rules are read, or say what is wrong with them" {
     let r = parse_rules("# ours\n\ncall web/** useApi('{path}')  -> GET /api/{path}\nroute api/**  [ApiRoute(\"{path}\")] -> /api/{path}\nlink web/a/** -> api/A/**") ?? []
     assert r.len() == 3 && r[0].find == "useApi('{path}')" && r[0].method == "GET" && r[1].method == "*" && r[2].to == "api/A/**"
-    assert why("lnk a -> b") == "bloodtest.rules:1: a rule starts with link, call, route, reads, data or finds"
+    assert why("lnk a -> b") == "bloodtest.rules:1: a rule starts with link, call, route, reads, data, finds, runs or skip"
     assert why("\nlink a b") == "bloodtest.rules:2: there is no -> in it"
     assert why("link a -> b c").contains("link takes") && why("call a -> /x").contains("look for") && why("call a f(x) -> x").contains("GET /todos")
     assert why("call a {x}() -> /x").contains("cannot start") && why("call a f() -> {method} /x").contains("{method}")
+}
+
+test "where tests start, and which are not run, are rules too" {
+    assert why("runs src/** -> src\nskip old/**") == "2"
+    assert why("runs src/** -> a b").contains("runs takes") && why("runs src/** -> ../x").contains("not in the repository") && why("skip a -> b").contains("skip takes")
+    let p = plan_of([
+        Src { path: "workspace.blood", text: "Workspace { members: [\"src/a\", \"bench/b\", \"old/c\"] }" },
+        Src { path: "src/a/package.blood", text: "Package { name: \"a\" }" },
+        Src { path: "src/a/a_tests.blood", text: "namespace a\ntest \"x\" { }" },
+        Src { path: "bench/b/package.blood", text: "Package { name: \"b\" }" },
+        Src { path: "bench/b/b_tests.blood", text: "namespace b\ntest \"x\" { read(\"../looks/one.txt\") }" },
+        Src { path: "old/c/package.blood", text: "Package { name: \"c\" }" },
+        Src { path: "old/c/c_tests.blood", text: "namespace c\ntest \"x\" { }" },
+        Src { path: "looks/one.txt", text: "1" },
+        Src { path: "bloodtest.rules", text: "runs {src,bench}/** -> src\nskip old/**\nskip gone/**\nruns gone/** -> src\ndata looks/** -> src/**" },
+    ])
+    assert [("${u.dir} ${u.target}", u.name.clone()) for u in p.units] == [("src ../bench/b", "bench/b"), ("src a", "src/a")]
+    assert p.idle == ["runs gone/** -> src", "skip gone/**"] && p.spared == [("skip old/**", 1)]
+    // It starts in src/, so that is where its path leads from.
+    assert p.graph.index.contains("text of looks/one.txt")
+}
+
+test "the way from one folder to another" {
+    assert way_to("a/b", "a") == "b" && way_to("a", "a") == "." && way_to("a", "") == "a" && way_to("bench/x", "src") == "../bench/x" && way_to("a", "a/b/c") == "../.."
+}
+
+test "from which Blood on its stores are believed" {
+    assert !keeps_well("") && !keeps_well("blood 0.0.23 (#a)") && keeps_well("blood 0.0.24 (#a)") && keeps_well("blood 0.1.0") && !keeps_well("blood new")
 }
 
 test "files of a rule" {
