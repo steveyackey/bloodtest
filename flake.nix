@@ -3,8 +3,15 @@
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/78cc855faf4382e44b781c23bf9f456b924ef0e2";
 
+  # The Blood compiler. Its tags are Blood's versions; package.lock, the hash in nix/bloodtest.nix and
+  # .github/workflows/windows.yml move with it.
+  inputs.blood-nix = {
+    url = "github:steveyackey/blood-nix/v0.0.30";
+    inputs.nixpkgs.follows = "nixpkgs";
+  };
+
   outputs =
-    { nixpkgs, ... }:
+    { nixpkgs, blood-nix, ... }:
     let
       systems = [
         "aarch64-linux"
@@ -14,7 +21,7 @@
       forEach = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
       # One toolchain for the shell and the package.
       build = pkgs: rec {
-        blood = pkgs.callPackage ./nix/blood.nix { };
+        blood = blood-nix.packages.${pkgs.stdenv.hostPlatform.system}.default;
         bloodtest = pkgs.callPackage ./nix/bloodtest.nix { inherit blood; };
       };
     in
@@ -54,6 +61,8 @@
               '';
         in
         {
+          # What a release hands out.
+          inherit (bloodtest) archive;
           worktrees = script "worktrees" [ pkgs.nodejs ];
           ci = script "ci" [ pkgs.go ];
           grow = script "grow" [ ];

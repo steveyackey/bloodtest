@@ -6,11 +6,15 @@ pub fn become(vars: Vec<(str, str)>, line: Vec<str>) needs { Kernel } {
     if std.os.target() is .Windows { return }
     provide { std.mem.Arena } {
         for v in vars { let _ = Kernel.setenv(std.ffi.CStr.from_str(v.0) ?? return, std.ffi.CStr.from_str(v.1) ?? return, 1) }
-        let all: Vec<std.ffi.CStr> = []
-        for w in line { all.push(std.ffi.CStr.from_str(w) ?? return) }
-        let at_: Vec<u64> = [c.as_ptr() for c in all]
+        // The first as the C string it is asked for, and all of them by address.
+        let program = std.ffi.CStr.from_str(line[0]) ?? return
+        let at_: Vec<u64> = []
+        for w in line {
+            let c = std.ffi.CStr.from_str(w) ?? return
+            at_.push(c.as_ptr())
+        }
         at_.push(0)
-        let _ = Kernel.execvp(all[0], at_)
+        let _ = Kernel.execvp(program, at_)
     }
 }
 
