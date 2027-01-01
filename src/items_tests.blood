@@ -1,0 +1,143 @@
+namespace bloodtest;
+
+fn lines(code: str) -> str { std.text.join(items_of(strip("a.blood", .Blood, std.bytes.of_str(code)).text), "\n") }
+
+/// Without the hashes.
+fn said(code: str) -> str {
+    let out: Vec<str> = []
+    for l in lines(code).lines() {
+        let p = l.split(";")
+        out.push("${p[0]} ${p[1]} ${p[2]} ${p[3]}: ${p[5]}")
+    }
+    std.text.join(out, "\n")
+}
+
+test "blood: each definition with the names in it, and what stands before their dots" {
+    assert said("namespace a.b\n\n/// Says hi.\npub fn hi(n: u64) -> str needs { std.sys.Fs } {\n    let x = up.down(n)..edge\n    x\n        .then()\n    other(n)[0].last\n}\nconst N: u64 = 1") == "fn a.b  hi: .last,edge,hi,n,needs,other,std,std.sys,str,sys.Fs,u64,up,up.down,x,x.then\nconst a.b  N: N,u64"
+}
+
+test "blood: names in strings count where they are code, and nowhere else" {
+    assert said(r##"namespace a
+fn f() { g("one \"two $three ${four.five("${six}")} $$seven", r#"${eight}"#, 'n', r#type) }"##) == "fn a  f: f,four,four.five,g,r,six,three,type"
+    assert said("namespace a\nfn f(r: R) -> u32 { r.u32() }") == "fn a  f: R,f,r,r.u32,u32"
+    assert said("namespace a\nconst USE: str = \"first {\nfn not_this() {\n\"\nconst B: u64 = 1") == "const a  USE: USE,str\nconst a  B: B,u64"
+}
+
+test "blood: what belongs to a type names it, and notes that are not known count for all" {
+    let l = said("namespace a;\nimpl<T: Show> x.Json for Vec<T> { }\nimpl Up for b.Down { }\nimpl Alone { }\nimpl Up for [u8] { }\npriv fn Down.go(d: Down) { }\n@c_fn(\"go\", safe: true)\nfn gone() { }\nlayer S.Live { }")
+    for w in ["impl a Vec :", "impl a Down :", "impl a Alone :", "impl a  :", "fn a Down go:", "!fn a  gone:", "layer a S Live:"] { assert l.contains(w) }
+}
+
+test "blood: a file with something unknown in it has no lines" {
+    assert lines("namespace a\nfn f() { }\nmacro g { }").is_empty()
+    assert lines("namespace a\nfn f() { } }").is_empty()
+    assert lines("namespace a\n@note\nmacro g { }").is_empty()
+    assert lines("namespace a") == "none;;;;;"
+    assert !lines("namespace a\nconst A: u64 =\n    f(1) +\n    g(2)\nfn f(a: u64) -> u64\n    requires a > 0\n{ a }").is_empty()
+}
+
+fn pack(name: str, deps: str, code: str, tests: str) -> Vec<Src> {
+    let out = [Src { path: "$name/package.blood", text: "Package { name: \"$name\", deps: [$deps] }" }, Src { path: "$name/lib.blood", text: "namespace $name\n$code" }]
+    if !tests.is_empty() { out.push(Src { path: "$name/lib_tests.blood", text: "namespace $name\ntest \"t\" { $tests }" }) }
+    out
+}
+
+fn three(base: str, mid: str) -> Vec<str> needs { std.tasks.Tasks } {
+    let all = pack("base", "", base, "assert true")
+    all.append_cloned(pack("mid", "Dep { name: \"base\" }", mid, "assert true"))
+    all.append_cloned(pack("top", "Dep { name: \"mid\" }", "fn t() -> u64 { mid.used() }", "assert t() == 1"))
+    fingerprints(plan_of(all))
+}
+
+/// Which packages run after the code of `base` or `mid` became something else.
+fn run_by(base: str, base_then: str, mid: str, mid_then: str) -> str needs { std.tasks.Tasks } {
+    let before = three(base, mid)
+    let after = three(base_then, mid_then)
+    let names: Vec<str> = ["base", "mid", "top"]
+    std.text.join([names[i].clone() for i in 0..3 if before[i] != after[i]], " ")
+}
+
+/// The same with `mid` as it is.
+fn by_base(base: str, then: str, mid: str) -> str needs { std.tasks.Tasks } { run_by(base, then, mid, mid) }
+
+test "blood: a function of another package matters to who leads to it" {
+    provide { std.tasks.PoolTasks } {
+        let mid = "fn used() -> u64 { base.near() }\nfn idle() -> u64 { base.far() }"
+        let base = "fn near() -> u64 { deep() }\nfn deep() -> u64 { N }\nconst N: u64 = 1\nfn far() -> u64 { 1 }\nfn none() -> u64 { 1 }"
+        assert by_base(base, base.replace("N: u64 = 1", "N: u64 = 2"), mid) == "base mid top"
+        assert by_base(base, base.replace("far() -> u64 { 1", "far() -> u64 { 2"), mid) == "base mid"
+        assert by_base(base, base.replace("none() -> u64 { 1", "none() -> u64 { 2"), mid) == "base"
+        assert by_base(base, "// Said anew.\n$base", mid) == ""
+        // One that goes, and one that comes under a name that is called.
+        assert by_base(base, base.replace("\nfn far() -> u64 { 1 }", ""), mid) == "base mid"
+        assert by_base(base.replace("\nfn far() -> u64 { 1 }", ""), base, mid) == "base mid"
+        assert run_by(base, base, mid, mid.replace("base.far()", "3")) == "mid"
+    }
+}
+
+test "blood: what nobody names is reached with its type" {
+    provide { std.tasks.PoolTasks } {
+        let mid = "fn used() -> u64 { base.make().size() }"
+        let base = "struct Box { n: u64 }\nfn make() -> Box { Box { n: 1 } }\nfn Box.size(b: Box) -> u64 { b.n }\nfn Box.rest(b: Box) -> u64 { 1 }\nimpl std.Show for Box { fn a() { } }\nstruct Other { }\nfn Other.size(o: Other) -> u64 { 1 }\nimpl std.Show for Other { fn a() { } }\nimpl Show for [u8] { fn a() { } }\n@c_fn(\"x\")\nfn x() { }"
+        assert by_base(base, base.replace("{ b.n }", "{ b.n + 1 }"), mid) == "base mid top"
+        assert by_base(base, base.replace("b: Box) -> u64 { 1 }", "b: Box) -> u64 { 2 }"), mid) == "base"
+        assert by_base(base, base.replace("Show for Box { fn a", "Show for Box { fn b"), mid) == "base mid top"
+        assert by_base(base, base.replace("Show for Other { fn a", "Show for Other { fn b"), mid) == "base"
+        assert by_base(base, base.replace("o: Other) -> u64 { 1", "o: Other) -> u64 { 2"), mid) == "base"
+        assert by_base(base, base.replace("[u8] { fn a", "[u8] { fn b"), mid) == "base mid top"
+        assert by_base(base, base.replace("fn x() { }", "fn x() { y() }"), mid) == "base mid top"
+    }
+}
+
+test "blood: what stands before a dot can have the name of a type and be none" {
+    provide { std.tasks.PoolTasks } {
+        let mid = "fn used() -> u64 { base.Status.Open.code() }"
+        let base = "struct Open { }\nenum Status { Open, Shut }\nfn Status.code(s: Status) -> u64 { 1 }\nfn none() -> u64 { 1 }"
+        assert by_base(base, base.replace("s: Status) -> u64 { 1", "s: Status) -> u64 { 2"), mid) == "base mid top"
+        let odd = "$base\nmacro m { }"
+        assert by_base(odd, odd.replace("none() -> u64 { 1", "none() -> u64 { 2"), mid) == "base mid top"
+    }
+}
+
+test "blood: bytes have no holes, and a deriver can make names that nobody defines" {
+    provide { std.tasks.PoolTasks } {
+        let mid = "fn used() -> u64 { base.two() }"
+        let base = "fn one() -> u64 { b\"$${\".len() }\nfn two() -> u64 { 2 }\nfn three() -> str { \"}\" }"
+        assert by_base(base, base.replace("{ 2 }", "{ 3 }"), mid) == "base mid top"
+        let made = "@derive(abi.C) fn area() -> u64 { 1 }"
+        assert by_base(made, made.replace("{ 1 }", "{ 2 }"), "fn used() -> u64 { base.C_for_area() }") == "base mid top"
+    }
+    assert lines("namespace a\n@deriver(a.b, outputs: [c])\ntrait T { }").is_empty() && !lines("namespace a\n@deriver(a.b)\ntrait T { }").is_empty()
+}
+
+fn with_bare(code: str, tests: str, rules: str) -> str needs { std.tasks.Tasks } {
+    let all = pack("base", "", code, tests)
+    all.append_cloned(pack("top", "Dep { name: \"base\" }", "fn t() -> u64 { base.a() }", "assert t() == 1"))
+    all.push(Src { path: "bloodtest.rules", text: rules.clone() })
+    let prints = fingerprints(plan_of(all))
+    prints[prints.len() - 1].clone()
+}
+
+test "blood: a package whose tests do not run counts whole, as nobody else would find what is wrong in it" {
+    provide { std.tasks.PoolTasks } {
+        let one = "fn a() -> u64 { 1 }\nfn b() -> u64 { 1 }"
+        let two = "fn a() -> u64 { 1 }\nfn b() -> u64 { 2 }"
+        assert with_bare(one, "", "") != with_bare(two, "", "")
+        assert with_bare(one, "assert true", "") == with_bare(two, "assert true", "")
+        assert with_bare(one, "assert true", "skip base/**") != with_bare(two, "assert true", "skip base/**")
+    }
+}
+
+fn with_words(said: str, words: str) -> str needs { std.tasks.Tasks } {
+    let all = pack("base", "", "fn a() -> str { std.sys.Fs.read(\"base/words.md\") }\nfn b() -> u64 { 1 }", "assert true")
+    all.append_cloned(pack("top", "Dep { name: \"base\" }", "fn t() { $said }", "t()"))
+    all.push(Src { path: "base/words.md", text: words.clone() })
+    fingerprints(plan_of(all))[1].clone()
+}
+
+test "blood: what a file of another package reads counts with any part of it" {
+    provide { std.tasks.PoolTasks } {
+        assert with_words("base.b()", "one") != with_words("base.b()", "two")
+        assert with_words("one()", "one") == with_words("one()", "two")
+    }
+}

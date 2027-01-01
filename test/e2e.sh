@@ -109,6 +109,8 @@ expect "rust, the dependent only" "rs/tool/src"
 passes "rust passes again"
 
 printf 'pub fn three() -> u64 { 3 }\n' >>bl/base/base.blood
+expect "blood, a function that nobody else uses" "bl/base"
+put bl/base/base.blood <<<$'namespace base;\n\npub fn one() -> u64 { 2 - 1 }\npub fn three() -> u64 { 3 }'
 expect "blood, both packages" "bl/base bl/top"
 passes "blood passes"
 printf 'pub fn four() -> u64 { 4 }\n' >>bl/top/top.blood

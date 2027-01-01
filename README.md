@@ -62,7 +62,7 @@ What a failed run printed is kept in `.bloodtest/said/` until the next run, and 
 | C# (xunit, NUnit, MSTest, also on Microsoft.Testing.Platform) | a test file | names of types and extension methods, within the projects that the test's own refers to and the namespaces that the file can name; an interface leads to what implements it; `WebApplicationFactory<Program>` leads to the app; EF Core, MediatR, AutoMapper, FluentValidation and controllers lead to the classes they find by themselves |
 | Go | a package | imports, `go:embed` |
 | Rust (`cargo test`, or nextest where `.config/nextest.toml` is) | a crate's own tests, and each file in `tests/` | `Cargo.toml`; a change to test code alone does not reach other crates |
-| Blood | a package | `package.blood`; `test_deps` count for tests only |
+| Blood | a package | `package.blood`; `test_deps` count for tests only. Of another package only the functions, types and constants count that the code leads to, by their names |
 | Lean | a module | `import`; a proof with `sorry` fails |
 | TLA+ | a `.cfg` beside its module, with TLC; proofs with tlapm | `EXTENDS`, `INSTANCE` |
 
@@ -153,6 +153,15 @@ What a test really reads can be measured:
 
 It runs each test alone and looks which files of the repository were read meanwhile, by the test or by anything it started. A file that the graph does not link to the test is named, and the exit status is then 1: this is a test that picking could miss, and a `link` rule mends it. Where the graph had only a wide guess, a narrower `reads` rule is printed. Look at such a rule before you take it: it says what was read this time, on this machine. A guess can also come from a file further on, so a second run may print more. On Linux and macOS it goes by the times of reading, so it needs a file system that keeps them (not one mounted with `noatime`). On Windows it goes by locks that end when somebody opens a file, so a file that was opened counts as read, and one that another program has open is not watched, which it then says.
 
+### Where tests run, and which do not
+
+Blood runs its tests in the folder of the workspace. Where they look for files from another one, or cannot run on any machine as they stand in the repository, two rules say so:
+
+    runs   {src,bench}/**          -> src
+    skip   probes/with-rust/**
+
+`runs` goes by the folder of the package, and its right side is the one folder that the tests start in. `skip` goes by what `bloodtest list` calls a test, in any language: it is then neither run nor listed, which a run and `list` say. A Blood package that is left out counts whole for those that use it, as one without tests does.
+
 ### Front end and back end
 
 A change to the API's code runs the API's tests. The front end's tests run when the client they import changes, and when the answer to a request in the code they use changes its looks: `api.get('/todos/' + id)` is matched to the action behind `GET /todos/{id}`, and its attributes, its parameters and the types it names count, with the types within those. What the action does inside does not, as a test with a mock cannot see it. Routes are read from controllers, `MapGet` and its like with their groups, and FastEndpoints; for other languages by a `route` rule.
@@ -173,9 +182,11 @@ If the client is generated, generate it before `bloodtest`: a client that Git ig
 
 **.NET** is picked by the method. After an edit the test project is built, and a small reader looks up in the compiled code what each test class can reach: the methods it calls, what those call, and every class that is made or handed on along the way. A class whose reachable code and data are as they were when it passed does not run again, so an edit of one method in a file that everything uses runs the tests that get to it. Where the code looks through whole assemblies, or uses a library that may (ASP.NET, EF Core and any other that is not known to leave that alone), it counts as reaching everything, and nothing is saved. It needs the SDK of .NET 8 or later. The reader is built once, into `~/.cache/bloodtest`. Not seen is a class that only a setting names as text.
 
-**Blood** runs package by package, side by side, as many as half the cores and the free memory allow (1.3 GB for each); `--jobs N` sets it. A package with more than 60 files of tests runs in up to four parts. Each has its own store in `~/.cache/bloodtest/stores/`, up to 4 GB together for a checkout, or `BLOODTEST_STORES_GB`. What does not fit, or leaves less than 10 GB on the disk, is dropped as soon as its package is done, and the stores of a checkout that was deleted go with the next run in any other. If you set `BLOODTEST_STORES_GB`, only that limit counts, and the 10 GB no longer do.
+**Blood** runs package by package, side by side, as many as three quarters of the cores and the free memory allow (2.4 GB for each); `--jobs N` sets it. Each has its own store in `~/.cache/bloodtest/stores/`, up to 16 GB together for a checkout, or `BLOODTEST_STORES_GB`. What does not fit, or leaves less than 10 GB on the disk, is dropped as soon as its package is done, and the stores of a checkout that was deleted go with the next run in any other. If you set `BLOODTEST_STORES_GB`, only that limit counts, and the 10 GB no longer do.
 
-Blood 0.0.22 can run old code from its store (0.0.23 does not in what was tried, but gets the same care): after `g(a, b)` became `g(b, a)`, with two values of one type, the test may run what was there before. So a test that fails with a store in use is run again from nothing before it is said to have failed, and a pass counts for everybody only if the store was empty. One with a store in use counts in this checkout alone, not in other worktrees and not in CI. `bloodtest --fresh` runs those from nothing; with `CI` set, that is always so.
+Of the packages that a package uses, only what it can reach counts, as Blood compiles nothing else for its tests. Blood has no imports, so whatever is used is called by its name: bloodtest follows the names from all code of the package through the functions, types and constants of the others. What nobody names counts with its type (an `impl`, a `layer`), and what is called from C always does. What is broken elsewhere in a package is for its own tests to find, so one without tests counts whole. So does a package with a file that bloodtest does not understand.
+
+Blood before 0.0.24 can run old code from its store: after `g(a, b)` became `g(b, a)`, with two values of one type, the test may run what was there before. So there a test that fails with a store in use is run again from nothing before it is said to have failed. With any version a pass counts for everybody only if the store was empty. One with a store in use counts in this checkout alone, not in other worktrees and not in CI. `bloodtest --fresh` runs those from nothing; with `CI` set, that is always so.
 
 ## Several worktrees and agents
 
@@ -262,7 +273,7 @@ Before that, old commits of one large repository were put back under their later
 | `test/vue_dotnet.sh` | Vue with automatic imports and ASP.NET in one repository |
 | `test/browser.sh` | Playwright in front of a back end in C#, without a browser |
 | `test/picks.sh` | Vue, ASP.NET and Playwright in Chrome: each file broken once, and each test that fails must have been picked |
-| `test/blood.sh` | Blood packages side by side, old code in their stores, limits, signals, what killed runs leave, parts and shards |
+| `test/blood.sh` | Blood packages side by side, their stores, what one reaches in another, rules, limits, signals, what killed runs leave, and shards |
 | `test/ci.sh` | `--since`, `watch`, interrupted runs |
 | `test/same.sh` | Rust: programs that are as they were when they passed |
 | `test/dropin.sh` | repositories as they are after a clone: packages missing or not built, modules with the same name, tools only in the flake |

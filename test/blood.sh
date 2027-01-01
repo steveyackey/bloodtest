@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Packages of Blood side by side, each with a store of its own; what an ended run leaves behind;
-# limits, parts, and the tool's version. usage: test/blood.sh [/path/to/bloodtest]
+# limits, what one reaches in another, rules, and the tool's version. usage: test/blood.sh [/path/to/bloodtest]
 set -uo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 bt=${BLOODTEST:-${1:-$here/build/bloodtest}}
@@ -128,17 +128,39 @@ touch "$work/newer" "$work/bin/blood"; run list; has "a new version runs all" '3
 has "and says so" 'version of blood'
 rm "$work/newer"; touch "$work/bin/blood"
 
-# A large package in parts, and a run for two machines.
-mkdir big; printf 'Package {\n    name: "big"\n}\n' >big/package.blood
-sed -i.bak 's/"more"/"more", "big"/' workspace.blood && rm ./*.bak
-for i in $(seq 70); do printf 'namespace big;\n\ntest "number %s" { assert "%s".len() > 0 }\n' $i $i >big/n${i}_tests.blood; done
-run big; has "a large package runs in parts" 'big \(2 of 2\): passed'
-sed -i.bak 's/len() > 0/len() > 7/' big/n1_tests.blood && rm big/*.bak
-run big; has "of which only one has failed" '1 passed, 1 failed'
-run big; has "and only that one runs again" '^1 to run'
+# What one package reaches in another.
+mkdir part; printf 'Package {\n    name: "part"\n    deps: [Dep { name: "more", source: .Path { path: "../more" } }]\n}\n' >part/package.blood
+sed -i.bak 's/"more"/"more", "part"/' workspace.blood && rm ./*.bak
+printf 'namespace part;\n\ntest "two" { assert more.two() == 2 }\n' >part/part_tests.blood
+run; has "a package that uses another runs" ' 0 failed'
+sed -i.bak 's/{ 3 }/{ 4 }/' more/lib.blood && rm more/*.bak
+run list; has "what it does not use is not its concern" '^1 to run'
+sed -i.bak 's/{ 2 }/{ 1 + 1 }/' more/lib.blood && rm more/*.bak
+run list; has "what it uses is" '^2 to run'
+has "and says by which way" 'changed: more/lib.blood'
+run; has "both pass" '2 passed, 0 failed'
+
+# Rules: where tests start, and which do not run here.
+mkdir place; echo here >place/mark.txt
+cat >part/place_tests.blood <<'E'
+namespace part;
+
+test "it starts in the folder that a rule says" {
+    provide { std.sys.Host } { assert std.sys.Fs.read("mark.txt")?.len() == 5 }
+}
+E
+run part; has "from the root it does not find the file" '0 passed, 1 failed'
+echo 'runs part/** -> place' >bloodtest.rules
+run part; has "from the folder of a rule it does" '1 passed, 0 failed'
+echo 'skip calm/**' >>bloodtest.rules
+run list; has "what a rule leaves out is said" '1 not run here'
+run --all; hasnt "and not run" 'calm:'
+rm -r bloodtest.rules part/place_tests.blood place
+
+# A run for two machines.
 run times; has "times are written" 'bloodtest.times is written'
 "$bt" list --all --shard 1/2 >"$work/one" 2>&1; "$bt" list --all --shard 2/2 >"$work/two" 2>&1
 cat "$work/one" "$work/two" >"$work/out"
 n=$(grep -c '^  ' "$work/out"); u=$(grep '^  ' "$work/out" | sort -u | wc -l | tr -d ' ')
-if [ "$n" = 5 ] && [ "$u" = 5 ]; then ok "two shards are the whole, and nothing twice"; else no "two shards are the whole, and nothing twice ($n, $u)"; fi
+if [ "$n" = 4 ] && [ "$u" = 4 ]; then ok "two shards are the whole, and nothing twice"; else no "two shards are the whole, and nothing twice ($n, $u)"; fi
 exit $bad

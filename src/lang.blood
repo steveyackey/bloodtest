@@ -54,6 +54,17 @@ pub fn under(path: str, dir: str) -> bool {
 /// `path` as seen from `dir`, which it lies under.
 pub fn below(path: str, dir: str) -> str { if dir.is_empty() { path.clone() } else { path[dir.len() + 1..path.len()].clone() } }
 
+/// The way to `path` from the folder `dir`, wherever both are in the repository.
+pub fn way_to(path: str, dir: str) -> str {
+    let (base, out) = (dir.clone(), "")
+    while !(path == base || under(path, base)) {
+        out.push("../")
+        base = dir_name(base)
+    }
+    let rest = if path == base { "" } else { below(path, base) }
+    if out.is_empty() && rest.is_empty() { "." } else if rest.is_empty() { out[0..out.len() - 1].clone() } else { "$out$rest" }
+}
+
 pub fn ends_with_any(s: str, tails: Vec<str>) -> bool { tails.any { t => s.ends_with(t) } }
 
 pub fn inert_exts() -> Vec<str> {

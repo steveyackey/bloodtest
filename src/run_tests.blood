@@ -45,8 +45,8 @@ test "blood says which tests failed" {
 }
 
 test "blood: as many at once as there are cores and memory for" {
-    assert blood_width(28, 18, .Some(30000000000), 0) == 9
-    assert blood_width(28, 18, .Some(4000000000), 0) == 3
+    assert blood_width(28, 18, .Some(60000000000), 0) == 13
+    assert blood_width(28, 18, .Some(7300000000), 0) == 3
     assert blood_width(28, 18, .Some(5), 0) == 1
     assert blood_width(3, 18, .None, 0) == 3 && blood_width(28, 18, .None, 2) == 2
 }

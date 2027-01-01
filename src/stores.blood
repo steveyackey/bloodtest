@@ -1,7 +1,7 @@
 namespace bloodtest;
 
-// Blood 0.0.22 can run old code from what it keeps: after `g(a, b)` becomes `g(b, a)`, two values of
-// one type, the test may run what was there before. Both its store and its cache of machine code do
+// Blood 0.0.22 could run old code from what it kept: after `g(a, b)` becomes `g(b, a)`, two values of
+// one type, the test could run what was there before. Both its store and its cache of machine code do
 // that. So each package has a folder of its own for both, and only a pass from an empty one is told to
 // others. Kept apart, packages can also run side by side, and an edit is checked faster than in a
 // store that several have filled.
@@ -9,11 +9,13 @@ namespace bloodtest;
 /// Blood's own limit is 30 s, which a good test can miss on a busy machine.
 const BLOOD_SECONDS: u64 = 120
 
-/// The memory that one `blood test` from nothing takes.
-const BLOOD_MEMORY: u64 = 1300000000
+/// The memory that one `blood test` of a large package from nothing takes.
+const BLOOD_MEMORY: u64 = 2400000000
 
 /// How much all stores of a checkout may take, in units of 1024 bytes, unless BLOODTEST_STORES_GB says so.
-const STORES_KB: u64 = 4194304
+/// What a run keeps of 25 packages can be 5 GB, and a package whose store is gone takes ten times as long
+/// after an edit, so this is for what nobody needs any more. The disk has its own limit, below.
+const STORES_KB: u64 = 16777216
 
 /// With less than this left on the disk, no store is kept, unless BLOODTEST_STORES_GB is set.
 const DISK_KB: u64 = 10485760
@@ -59,7 +61,8 @@ fn open_store(dir: str, fresh: bool) -> bool needs { std.sys.Fs } fails { std.sy
 /// How many packages of Blood run at once.
 pub fn blood_width(n: u64, cores: u64, free: Option<u64>, asked: u64) -> u64 {
     if asked > 0 { return std.num.min(n, asked) }
-    let by_cores = std.num.max(1, cores / 2)
+    // Checking is most of the work and takes one core, so more at once than half of them pays.
+    let by_cores = std.num.max(1, cores * 3 / 4)
     let by_memory = std.num.max(1, (free ?? 18446744073709551615) / BLOOD_MEMORY)
     std.num.max(1, std.num.min(n, std.num.min(by_cores, by_memory)))
 }
@@ -138,4 +141,15 @@ fn trim_stores(dir: str, most: u64) needs { std.sys.Fs } {
         std.sys.Fs.remove_tree(s.2) ?? ()
         sum -= s.1
     }
+}
+
+/// Whether this version of Blood takes no old code for new, by what it says of itself (`blood 0.0.30 (...)`).
+/// Since 0.0.24 no walk of edits found one that does (scoot's `bench/cache-edits.py`), so a test that fails
+/// with a store in use has failed.
+pub fn keeps_well(said: str) -> bool {
+    let words = std.text.split_whitespace(said)
+    if words.len() < 2 || words[0] != "blood" { return false }
+    let n: Vec<u64> = []
+    for p in words[1].split(".") { n.push(std.num.parse_u64(p) ?? return false) }
+    n.len() == 3 && (n[0] > 0 || n[1] > 0 || n[2] >= 24)
 }
