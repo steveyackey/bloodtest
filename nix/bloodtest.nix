@@ -43,7 +43,7 @@ let
     '';
     dontFixup = true;
     outputHashMode = "recursive";
-    outputHash = "sha256-gideZCjKhS8OZIOOTwis5fUtpfbM5I5U2uCu9qALd6c=";
+    outputHash = "sha256-WHge8tfgpgnD+3YxMAhUjI846Rx3zVw6kguea0H8Bvw=";
   };
   build =
     { flags, setup }:
