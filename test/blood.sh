@@ -42,7 +42,7 @@ git add -A && git commit -qm start
 
 run; has "three packages pass, each by itself" '3 passed, 0 failed'
 hasnt "a pass from nothing is for all" 'counts in this checkout only'
-if [ "$(ls -d "$work"/cache/bloodtest/stores/*/*/ | wc -l | tr -d ' ')" = 3 ]; then ok "each has a store"; else no "each has a store"; fi
+if [ "$(ls -d "$work"/cache/bloodtest/stores/*/*/ | wc -l | tr -d ' ')" = 4 ]; then ok "each has a store, and one is for compiling them"; else no "each has a store, and one is for compiling them"; fi
 run; has "then nothing runs" '0 to run, 3 unchanged'
 git worktree add -q ../other && (cd ../other && "$bt" >"$work/out" 2>&1); has "nor in another worktree" '0 to run, 3 unchanged'
 
@@ -56,6 +56,39 @@ CI=1 "$bt" list >"$work/out" 2>&1; has "nor in CI" 'passed only with what Blood 
 run --fresh; has "--fresh runs it from nothing" '1 passed, 0 failed, 2 unchanged'
 hasnt "and then it is for all" 'counts in this checkout only'
 (cd ../other && "$bt" list >"$work/out" 2>&1); has "also in the other worktree" '0 to run'
+
+# Blood 0.0.30 compiles for a test only what it uses.
+printf 'fn unused() -> u32 { "x" }\n' >>calm/lib.blood
+run; has "what no test uses has to compile too" 'failed: blood test calm'
+git checkout -q calm
+mkdir main && printf 'Package {\n    name: "main"\n    deps: [Dep { name: "calm", source: .Path { path: "../calm" } }]\n}\n' >main/package.blood
+printf 'namespace main;\n\npub fn twice() -> u32 { calm.one() + calm.one() }\n' >main/lib.blood
+run list; hasnt "a package without tests that no workspace names is left alone" 'blood check'
+sed -i.bak 's/"more"/"more", "main"/' workspace.blood && rm workspace.blood.bak
+run; has "one that it names is compiled" '^blood check main: passed'
+run; has "once" '0 to run'
+sed -i.bak 's/fn one() -> u32 { 1 }/fn one() -> u64 { 1 }/; s/$/ /' calm/lib.blood && rm calm/*.bak
+run list; has "and again when what it uses changes" '^  main  '
+run; has "which can break it" 'failed: blood check main'
+mkdir side && printf 'Package {\n    name: "side"\n}\n' >side/package.blood && printf 'namespace side;\n\npub fn three() -> u32 { 3 }\n' >side/lib.blood
+sed -i.bak 's/"main"/"main", "side"/' workspace.blood && rm workspace.blood.bak
+run; has "of several without tests it says which is broken" '^blood check main: failed'
+has "and which is not" '^blood check side: passed'
+if [ "$(grep -c '^failed: blood check' "$work/out")" = 1 ]; then ok "only the broken one fails"; else no "only the broken one fails"; fi
+git checkout -q calm && git add -A && git commit -qm more && run
+printf 'fn unused() -> u32 { "x" }\n' >>side/lib.blood && echo 'pub fn four() -> u32 { 4 }' >>calm/lib.blood
+run; has "beside a broken package the others are tested" '^1 passed, 1 failed'
+run calm; has "and what was not asked for does not count" '0 to run'
+echo 'pub fn five() -> u32 { 5 }' >>calm/lib.blood
+run calm; has "nor does it stand in the way" '^1 passed, 0 failed'
+git reset -q --hard HEAD~1 && rm -rf main side
+run
+
+for f in $(find "$work"/cache/bloodtest/stores -path '*/db/k2*' -type f); do printf 'an older one' >"$f"; done
+echo 'pub fn more() -> u32 { 1 }' >>calm/lib.blood
+run; has "a store that Blood cannot read is made anew" '[1-9] passed, 0 failed'
+git checkout -q calm
+run
 
 sed -i.bak 's/g(A, B)/g(B, A)/' swap/lib.blood && rm swap/*.bak
 run --fresh; has "arguments that changed places fail from nothing" 'failed: blood test swap'

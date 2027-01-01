@@ -113,3 +113,16 @@ test "a class that is of its file alone has the name that the source gives it" {
     assert unfiled("N.<A_b>F${hash}__ATests") == "N.ATests"
     for s in ["N.ATests", "N.ATests<int>", "ATests<System.Func>F__x", "<"] { assert unfiled(s) == s }
 }
+
+test "blood: a store that cannot be read is told from code that is wrong" {
+    assert blood_unopened("error: the store at /c/stores/a/b/db/k2 cannot be opened: store recovery failed: DiskFault.Corrupt\n")
+    assert blood_unopened("refused request: cannot open /c/stores/a/b/db/k2: store recovery failed: DiskFault.Corrupt\n")
+    assert !blood_unopened("blood failure: the store at noon cannot be opened (a/shop_tests.blood:3)\n  fail cases=1\n")
+}
+
+test "blood: an error is that of the package where it is" {
+    let said = "[check] rejected type_mismatch: expected `u32`, found `str` (a.b) at src/shop/lib.blood:8:22 (expr 0)\n --> src/shop/lib.blood:8:22\n  --> src/till/lib.blood:1:1\n"
+    assert blood_blames(said, "src/shop")
+    assert !blood_blames(said, "src/till")
+    assert !blood_blames(said, "src/sho")
+}

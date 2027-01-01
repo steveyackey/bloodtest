@@ -9,7 +9,7 @@ fn tool_for(r: Runner) -> (str, Vec<str>) {
         .Dotnet => ("dotnet", ["--version"]),
         .Go => ("go", ["version"]),
         .Cargo => ("rustc", ["-vV"]),
-        .Blood => ("blood", ["--version"]),
+        .Blood | .BloodCheck => ("blood", ["--version"]),
         .Lake => ("lean", ["--version"]),
         .Tlc => ("java", ["-version"]),
         .Tlapm => ("tlapm", ["--version"]),
@@ -91,7 +91,9 @@ fn add_tools(root: str, man: Map<str, str>, mut p: Plan, mut known: Map<str, Vec
         let path = own ?? in_path(name) ?? ""
         if !met.contains(path) || path.is_empty() {
             let version = if path.is_empty() { "none" } else { version_at(root, path, ask, mut known) }
-            if makes_blood && u.runner == .Blood && !path.is_empty() { version = whole_tool(path, version, mut known) }
+            if makes_blood && u.runner.of_blood() && !path.is_empty() { version = whole_tool(path, version, mut known) }
+            // What passed before its package was checked too says less.
+            if u.runner.of_blood() { version = "$version, checked" }
             let node = p.graph.set(if own.is_some() { "version of $name in ${path[root.len() + 1..path.len()]}" } else { "version of $name" })
             p.graph.hash[node] = hash_of(std.bytes.of_str("$system\n$version"))
             met.insert(path.clone(), node)

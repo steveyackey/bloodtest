@@ -444,7 +444,7 @@ fn narrow_of(mut w: World, mut apps: Map<u64, App>, u: Unit, asks: Vec<str>) -> 
 /// Whether a unit is at a path: a file, or a package that has the file or lies in the folder.
 fn lies_at(u: Unit, p: str) -> bool {
     let home = u.name.clone()
-    p == home || home == "." || under(home, p) || (u.runner == .Go || u.runner == .Cargo || u.runner == .Blood) && under(p, if home == "." { "" } else { home })
+    p == home || home == "." || under(home, p) || (u.runner == .Go || u.runner == .Cargo || u.runner.of_blood()) && under(p, if home == "." { "" } else { home })
 }
 
 /// What has to run, how many have passed already, and the browser tests that would have to run if
@@ -530,7 +530,7 @@ fn will_take(w: World, chosen: Vec<Choice>) -> (u64, u64) {
             unknown += 1
             continue
         }
-        if u.runner == .Blood {
+        if u.runner.of_blood() {
             blood += ms
             n += 1
             longest = std.num.max(longest, ms)
@@ -656,15 +656,16 @@ fn Tally.note(mut t: Tally, units: Vec<Unit>, prints: Map<u64, str>, b: Batch, v
     let root = t.w.root.clone()
     let lost = [i for i in b.units if !v.passed.contains(i) && !v.failed.contains(i) && !v.idle.contains(i)]
     let path = if v.failed.is_empty() && lost.is_empty() { "" } else { keep_said(mut t, root, b, v.said) }
-    if b.runner == .Blood {
-        let u = units[b.units[0]].clone()
-        let how = if !v.passed.is_empty() { "passed" } else if !v.late.is_empty() { "timed out" } else if !v.failed.is_empty() { "failed" } else { "no result" }
+    if b.runner.of_blood() {
         // All packages of a workspace that cannot be loaded say the same.
-        if v.passed.is_empty() && v.said != t.last {
+        if v.passed.len() < b.units.len() && v.said != t.last {
             say(v.said.trim())
             t.last = v.said.clone()
         }
-        say("${u.key}: $how, ${span(v.ms.get(b.units[0]) ?? 0)}")
+        for i in b.units {
+            let how = if v.passed.contains(i) { "passed" } else if v.late.contains(i) { "timed out" } else if v.failed.contains(i) { "failed" } else { "no result" }
+            say("${units[i].key}: $how, ${span(v.ms.get(i) ?? 0)}")
+        }
     }
     if v.lost > 0 { say("${b.runner.tag()} was ended by signal ${v.lost}, which is no verdict${if v.lost == 9 { ": mostly the system does that when memory runs out" } else { "" }}") }
     if !path.is_empty() { say("${if v.said.ends_with("\n") { "" } else { "\n" }}all it said is in $path") }
@@ -727,7 +728,8 @@ fn run(move w: World, ask: Ask) -> u8 needs { std.os.Libc, Kernel, Vars, std.sys
     let place = t.w.place.clone()
     let all = batches(units, [c.unit for c in chosen])
     let blood = [b.clone() for b in all if b.runner == .Blood]
-    let others = [b.clone() for b in all if b.runner != .Blood]
+    let checks = check_batches(units, [c.unit for c in chosen])
+    let others = [b.clone() for b in all if !b.runner.of_blood()]
     let unready: Vec<str> = []
     let left: Vec<u64> = []
     let could: Vec<Batch> = []
@@ -810,10 +812,27 @@ fn run(move w: World, ask: Ask) -> u8 needs { std.os.Libc, Kernel, Vars, std.sys
         if v.lost == 0 { for i in same { if !v.passed.contains(i) && !v.failed.contains(i) { v.passed.push(i) } } }
         t.note(units, prints, b, v, ours, n + 1 == others.len())?
     }
-    if blood.len() > 0 {
+    if checks.len() > 0 {
         say("")
         sweep_stores(root)
         trim_stores(how.kept, how.stores)
+    }
+    let old = false
+    for b in mut checks {
+        let v = run_blood(how, units, b) catch { std.sys.IoError { .. } => {
+            say("cannot start blood in ${start_dir(root, b)}: is it installed?")
+            Verdict { passed: [], failed: [] }
+        } }
+        if v.warm { old = true }
+        // A package that does not compile is not tested; of one that does its tests tell the rest.
+        blood = [t.clone() for t in blood if !b.units.contains(t.units[0]) || v.passed.contains(t.units[0])]
+        b.units = [i for i in b.units if units[i].runner == .BloodCheck || !v.passed.contains(i)]
+        if b.units.is_empty() { continue }
+        v.passed = [i for i in v.passed if b.units.contains(i)]
+        for i in v.ms.keys() { if !b.units.contains(i) { let _ = v.ms.remove(i) } }
+        t.note(units, prints, b, v, true, true)?
+    }
+    if blood.len() > 0 {
         // The longest first, as it is what the others can run beside. One that is new may be long.
         blood.sort_by { a, b => (times.lookup(units[b.units[0]].key) ?? 3600000).cmp(times.lookup(units[a.units[0]].key) ?? 3600000) }
         let width = blood_width(blood.len(), cores, free_memory(), ask.jobs)
@@ -824,7 +843,7 @@ fn run(move w: World, ask: Ask) -> u8 needs { std.os.Libc, Kernel, Vars, std.sys
         defer std.sync.Channel.release(move ends)
         let heard = scope {
             let work = fork {
-                let _ = std.tasks.for_n_bounded(blood.len(), width) { k => blood_one(how, units, blood, k, busy_, ends) }
+                let _ = std.tasks.for_n_bounded(blood.len(), width) { k => blood_one(how, units, blood, k, old, busy_, ends) }
             }
             let heard = try hear(mut t, units, prints, blood, ends)
             let _ = work.join()
@@ -870,12 +889,16 @@ fn audit(units: Vec<Unit>, all: Vec<u64>, picked: Set<u64>, bad: Vec<u64>, ms: M
     if missed.is_empty() { say("audit: ${bad.len()} failed, and none of them would have been missed") }
 }
 
-/// Tests one package of Blood, as soon as there is memory for it beside the others.
-fn blood_one(how: How, units: Vec<Unit>, all: Vec<Batch>, k: u64, on: std.sync.Atomic<u64>, ends: std.sync.Channel<(u64, Option<Verdict>)>) needs { Kernel, Vars, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+/// Tests a package of Blood, as soon as there is memory for it beside the others. `old`: what Blood had
+/// kept helped to check it.
+fn blood_one(how: How, units: Vec<Unit>, all: Vec<Batch>, k: u64, old: bool, on: std.sync.Atomic<u64>, ends: std.sync.Channel<(u64, Option<Verdict>)>) needs { Kernel, Vars, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     while on.load(.Acquire) > 0 && (free_memory() ?? BLOOD_MEMORY) < BLOOD_MEMORY { std.sys.Clock.sleep(std.time.millis(300)) }
     let _ = on.fetch_add(1, .AcqRel)
-    let i = all[k].units[0]
-    let v: Option<Verdict> = try { .Some(run_blood(how, units[i], i)?) } catch { std.sys.IoError { .. } => .None }
+    let v: Option<Verdict> = try {
+        let got = run_blood(how, units, all[k])?
+        got.warm = got.warm || old
+        .Some(got)
+    } catch { std.sys.IoError { .. } => .None }
     let _ = on.fetch_sub(1, .AcqRel)
     let _ = ends.try_send((k, move v))
 }
@@ -1076,10 +1099,10 @@ fn reads(place: Place, ask: Ask) -> u8 needs { Kernel, Vars, std.os.Libc, std.sy
             // Compilers read what the tests do not, so it is built before.
             let twice = u.runner == .Cargo || u.runner == .Dotnet || u.runner == .Go
             if twice { let _ = run_apart(how, units, b, "$own/report")? }
-            let (how_it_went, seen, blind) = while_watched(root, files) { try { if u.runner == .Blood { run_blood(how, u, c.unit)? } else { run_apart(how, units, b, "$own/report")? } } }
+            let (how_it_went, seen, blind) = while_watched(root, files) { try { if u.runner.of_blood() { run_blood(how, units, b)? } else { run_apart(how, units, b, "$own/report")? } } }
             let went = how_it_went?
             // Blood reads all packages of a workspace.
-            let found = compared(w.plan.graph, u.node, seen, if u.runner == .Blood { "blood" } else { "" })
+            let found = compared(w.plan.graph, u.node, seen, if u.runner.of_blood() { "blood" } else { "" })
             say("")
             say("${u.key}: ${[f.clone() for f in seen.items_view() if w.plan.graph.index.contains(f)].len()} files read, of ${found.known} that it is taken to use${if went.passed.is_empty() { ". It did not pass, so that may not be all" } else { "" }}")
             for f in found.gaps { say("  not in the graph: $f") }

@@ -48,6 +48,9 @@ fn sweep_stores(root: str) needs { std.sys.Env, std.sys.Fs } {
 
 pub fn store_of(dir: str, u: Unit) -> str { "$dir/${hash_of(std.bytes.of_str(u.key))[0..12]}" }
 
+/// That for checking whatever starts in the folder `from`.
+fn check_store(dir: str, from: str) -> str { "$dir/${hash_of(std.bytes.of_str("blood check in $from"))[0..12]}" }
+
 /// Makes a store ready and says whether it holds something of earlier runs. One whose run did not
 /// come to its end is not used again.
 fn open_store(dir: str, fresh: bool) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -67,13 +70,13 @@ pub fn blood_width(n: u64, cores: u64, free: Option<u64>, asked: u64) -> u64 {
     std.num.max(1, std.num.min(n, std.num.min(by_cores, by_memory)))
 }
 
-/// The call that tests one package, or a part of it, with its own store. Where `jobs` or `seconds` is
+/// The call that checks or tests one package, or tests a part of it, with its own store. Where `jobs` or `seconds` is
 /// 0, the environment has said it already.
-fn blood_line(targets: Vec<str>, store: str, jobs: u64, seconds: u64) -> Vec<str> {
+fn blood_line(verb: str, targets: Vec<str>, store: str, jobs: u64, seconds: u64) -> Vec<str> {
     let line: Vec<str> = ["env", "BLOOD_DB=$store/db", "BLOOD_OBJ_CACHE=$store/code"]
     if jobs > 0 { line.push("BLOOD_JOBS=$jobs") }
     if seconds > 0 { line.push("BLOOD_TEST_TIMEOUT_MS=${seconds * 1000}") }
-    line.append_cloned(["blood", "test"])
+    line.append_cloned(["blood", verb.clone()])
     line.append_cloned(targets)
     line
 }
@@ -88,6 +91,14 @@ pub fn blood_failures(said: str) -> Vec<str> {
     }
     out
 }
+
+/// Whether Blood could not read its store: an older Blood made it, or it is damaged.
+pub fn blood_unopened(said: str) -> bool {
+    said.lines().any({ l => (l.starts_with("error: the store at ") && l.contains(" cannot be opened")) || (l.starts_with("refused request: cannot open ") && l.contains("store recovery failed")) })
+}
+
+/// Whether Blood found an error in the package of this folder.
+pub fn blood_blames(said: str, dir: str) -> bool { said.lines().any({ l => l.starts_with("[") && l.contains("] rejected ") && l.contains(" at $dir/") }) }
 
 /// Whether the only thing wrong was that a test took too long.
 pub fn blood_late(said: str) -> bool {
