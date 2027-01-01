@@ -69,7 +69,7 @@ pub fn batches(units: Vec<Unit>, chosen: Vec<u64>) -> Vec<Batch> {
     for i in chosen {
         let u = units[i].clone()
         // These tell how it went by their exit status alone; packages of Blood run side by side.
-        let alone = u.runner == .Blood || u.runner == .Tlc || u.runner == .Tlapm || (u.runner == .Lake && !u.target.starts_with("+"))
+        let alone = u.runner.of_blood() || u.runner == .Tlc || u.runner == .Tlapm || (u.runner == .Lake && !u.target.starts_with("+"))
         let n = out.len()
         let joins = n > 0 && !alone && fits(units, chosen, out[n - 1], u) && out[n - 1].runner == u.runner && out[n - 1].dir == u.dir && out[n - 1].settings == u.settings && out[n - 1].units.len() < MOST
         if joins { out[n - 1].units.push(i) } else { out.push(Batch { runner: u.runner, dir: u.dir.clone(), units: [i], whole: false, settings: u.settings.clone() }) }
@@ -252,8 +252,8 @@ pub fn command_line(root: str, units: Vec<Unit>, b: Batch, report: str, man: Map
             cmd.append_cloned(targets)
         }
         .Cargo => { cmd = cargo_line(units, b, "") }
-        .Blood => {
-            cmd = ["blood", "test"]
+        .Blood | .BloodCheck => {
+            cmd = ["blood", if b.runner == .Blood { "test" } else { "check" }]
             for t in targets { cmd.append_cloned(t.split("|")) }
         }
         .Lake => {
@@ -643,7 +643,7 @@ fn verdict_of(units: Vec<Unit>, b: Batch, code: u8, report: str, out: str, man: 
             judge(units, b, go_results(out)) { u, name => name == module && u.target == "." || name == "$module/${u.target.replace("./", "")}" }
         }
         .Cargo => if code == 101 { all_but(units, b, cargo_failures(report)) { u, name => is_target(u, name) } } else if code == 100 { all_but(units, b, nextest_results(report)) { u, name => is_target(u, name) } } else { Verdict { passed: [], failed: b.units.clone() } },
-        .Blood | .Node | .Tsx | .Lake | .Tlc | .Tlapm => Verdict { passed: [], failed: b.units.clone() },
+        .Blood | .BloodCheck | .Node | .Tsx | .Lake | .Tlc | .Tlapm => Verdict { passed: [], failed: b.units.clone() },
     }
 }
 
@@ -806,37 +806,107 @@ pub const BUILT: str = "built"
 /// More failed tests than this are not checked one by one.
 const CHECKED_MOST: u64 = 20
 
-/// Tests one package of Blood and prints nothing. What an old Blood had kept can make a good
+/// Tests a package of Blood, or checks several, and prints nothing. What an old Blood had kept can make a good
 /// test fail as well as a bad one pass, so there tests that fail with it are run once more from nothing. If
 /// they pass there, the store is no good, and all of the package runs without it.
-pub fn run_blood(how: How, u: Unit, i: u64) -> Verdict needs { Kernel, Vars, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
-    let store = store_of(how.kept, u)
+pub fn run_blood(how: How, units: Vec<Unit>, b: Batch) -> Verdict needs { Kernel, Vars, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let i = b.units[0]
+    let u = units[i].clone()
+    let store = if b.runner == .BloodCheck { check_store(how.kept, b.dir) } else { store_of(how.kept, u) }
     let from = std.sys.Clock.now()
     let warm = open_store(store, how.fresh)?
-    let v = blood_once(how, u, i, store, [u.target.clone()])?
+    let v = blood_whole(how, units, b, store)?
+    if warm && !v.failed.is_empty() && blood_unopened(v.said) {
+        warm = open_store(store, true)?
+        v = blood_whole(how, units, b, store)?
+    }
     let wrong = blood_failures(v.said)
     if warm && !how.sound && !v.failed.is_empty() && !wrong.is_empty() {
         let apart = "$store.check"
         let _ = open_store(apart, true)?
-        let real = wrong.len() <= CHECKED_MOST && blood_once(how, u, i, apart, wrong)?.passed.is_empty()
+        let real = wrong.len() <= CHECKED_MOST && blood_once(how, u, i, apart, "test", wrong)?.passed.is_empty()
         std.sys.Fs.remove_tree(apart) ?? ()
         if !real {
             warm = open_store(store, true)?
-            v = blood_once(how, u, i, store, [u.target.clone()])?
+            v = blood_whole(how, units, b, store)?
         }
     }
-    v.warm = warm
+    v.warm = v.warm || warm
+    if v.lost == 0 { std.sys.write_text("$store/whole", "")? }
     if how.ci || no_room(how.kept, how.stores, how.floor) { std.sys.Fs.remove_tree(store) ?? () }
-    v.ms.insert(i, (std.sys.Clock.now() - from) / 1000000)
+    for k in b.units { v.ms.insert(k, (std.sys.Clock.now() - from) / 1000000 / b.units.len()) }
     v
 }
 
-/// One call of Blood for these files, packages or tests.
+/// Checks all of the workspace: what Blood has kept of that helps it after an edit, while for other packages
+/// than the last time it begins anew. Where nothing is kept, or there is no workspace, it checks those chosen.
+fn blood_checks(how: How, units: Vec<Unit>, all: Vec<u64>, store: str) -> Verdict needs { Kernel, Vars, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    if how.ci || all.any({ i => units[i].target == "." }) { return blood_parts(how, units, all, store)? }
+    let v = blood_once(how, units[all[0]], all[0], store, "check", [])?
+    if !v.passed.is_empty() { return Verdict { passed: all.clone(), failed: [] } }
+    if v.failed.is_empty() || blood_unopened(v.said) { return v }
+    // Blood names files from the workspace on, and units go from the repository on.
+    let same = how.man.contains("workspace.blood")
+    v.failed = [i for i in all if same && blood_blames(v.said, units[i].name)]
+    // One error can hide others, and it can be in a package that nobody asked for.
+    let rest = [i for i in all if !v.failed.contains(i)]
+    let said = v.said.clone()
+    if v.failed.is_empty() { v.said = "" }
+    if rest.is_empty() { return v }
+    let part = "$store.part"
+    let warm = open_store(part, how.fresh)?
+    let more = blood_parts(how, units, rest, part)?
+    if warm && blood_unopened(more.said) {
+        warm = open_store(part, true)?
+        more = blood_parts(how, units, rest, part)?
+    }
+    if more.lost == 0 { std.sys.write_text("$part/whole", "")? }
+    if no_room(how.kept, how.stores, how.floor) { std.sys.Fs.remove_tree(part) ?? () }
+    v.join(more)
+    v.warm = warm
+    // Nobody chosen is to blame: the caller says that something is.
+    if v.passed.len() == all.len() { v.said = said }
+    v
+}
+
+/// Checks packages in one call, and when that fails each half by itself, to know which it was.
+fn blood_parts(how: How, units: Vec<Unit>, all: Vec<u64>, store: str) -> Verdict needs { Kernel, Vars, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let v = blood_once(how, units[all[0]], all[0], store, "check", [units[i].target.clone() for i in all])?
+    if !v.passed.is_empty() { return Verdict { passed: all.clone(), failed: [] } }
+    if v.failed.is_empty() || all.len() == 1 || blood_unopened(v.said) { return v }
+    let half = (all.len() + 1) / 2
+    let each = blood_parts(how, units, all.slice(0, half).clone(), store)?
+    each.join(blood_parts(how, units, all.slice(half, all.len()).clone(), store)?)
+    // They fail only together, as two of one name do.
+    if each.failed.is_empty() && each.lost == 0 { Verdict { passed: [], failed: all.clone(), said: v.said.clone() } } else { each }
+}
+
+fn blood_whole(how: How, units: Vec<Unit>, b: Batch, store: str) -> Verdict needs { Kernel, Vars, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    if b.runner == .BloodCheck { return blood_checks(how, units, b.units, store)? }
+    blood_once(how, units[b.units[0]], b.units[0], store, "test", [units[b.units[0]].target.clone()])?
+}
+
+/// What has to compile before anything is tested, one call for each folder that Blood starts in. For a test
+/// Blood since 0.0.30 compiles only what it uses, so what no test uses could be broken and all pass.
+pub fn check_batches(units: Vec<Unit>, chosen: Vec<u64>) -> Vec<Batch> {
+    let out: Vec<Batch> = []
+    for i in chosen {
+        if !units[i].runner.of_blood() { continue }
+        let at = out.find_index({ b => b.dir == units[i].dir }) ?? {
+            out.push(Batch { runner: .BloodCheck, dir: units[i].dir.clone(), units: [], whole: false })
+            out.len() - 1
+        }
+        out[at].units.push(i)
+    }
+    out
+}
+
 /// What Blood says where the packages of the lock file are not on this machine yet.
 const UNFETCHED: str = "run blood pkg fetch"
 
-fn blood_once(how: How, u: Unit, i: u64, store: str, targets: Vec<str>) -> Verdict needs { Kernel, Vars, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
-    let line = blood_line(targets, store, how.jobs, how.seconds)
+/// One call of Blood for these files, packages or tests.
+fn blood_once(how: How, u: Unit, i: u64, store: str, verb: str, targets: Vec<str>) -> Verdict needs { Kernel, Vars, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let line = blood_line(verb, targets, store, how.jobs, how.seconds)
     if how.watched { line = watched_line(line) }
     let dir = if u.dir.is_empty() { how.root.clone() } else { "${how.root}/${u.dir}" }
     let done = run_tool(how.root, line, dir, .Kept, 0)?
@@ -850,9 +920,8 @@ fn blood_once(how: How, u: Unit, i: u64, store: str, targets: Vec<str>) -> Verdi
         .Code { code } => {
             if code == 127 { fail std.sys.io(.NotFound, "blood") }
             if code == 137 { v.lost = 9 } else {
-                std.sys.write_text("$store/whole", "")?
-                // It ends well too when there was nothing to run.
-                if code == 0 { if done.said.contains("picked=") && !done.said.contains("picked=0 ") { v.passed.push(i) } } else { v.failed.push(i) }
+                // A test ends well too when there was nothing to run.
+                if code == 0 { if verb == "check" || done.said.contains("picked=") && !done.said.contains("picked=0 ") { v.passed.push(i) } } else { v.failed.push(i) }
                 if code != 0 && blood_late(done.said) { v.late.push(i) }
             }
         }

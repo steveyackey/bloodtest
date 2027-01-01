@@ -496,6 +496,49 @@ test "blood: the library that is at home here is used by all" {
     assert uses(p, "a").contains("std/text.blood")
 }
 
+test "blood: a package without tests is checked if a workspace names it" {
+    let code = "namespace x;\npub fn one() -> u32 { 1 }"
+    let p = plan_of([
+        Src { path: "workspace.blood", text: "Workspace { members: [\"a\", \"b\", \"c\"] }" },
+        Src { path: "a/package.blood", text: "Package { name: \"a\" }" },
+        Src { path: "a/a.blood", text: code.clone() },
+        Src { path: "b/package.blood", text: "Package { name: \"b\" }" },
+        Src { path: "b/b_tests.blood", text: "namespace b;\ntest \"b\" { assert true }" },
+        Src { path: "c/package.blood", text: "Package { name: \"c\" }" },
+        Src { path: "c/c.blood", text: code.clone() },
+        Src { path: "broken/package.blood", text: "Package { name: \"broken\" }" },
+        Src { path: "broken/x.blood", text: code.clone() },
+    ])
+    let keys = [u.key.clone() for u in p.units]
+    keys.sort()
+    assert keys == ["blood check a", "blood check c", "blood test b"]
+    // One call checks them all, also the one that is tested after it.
+    let all = check_batches(p.units, [0, 1, 2])
+    assert all.len() == 1 && all[0].units.len() == 3
+}
+
+test "blood: a package beside a workspace that does not name it is said" {
+    for (said, wrong) in [("\"a\"", 1u64), ("\".\", \"a\"", 0u64)] {
+        let p = plan_of([
+            Src { path: "workspace.blood", text: "Workspace { members: [$said] }" },
+            Src { path: "package.blood", text: "Package { name: \"top\" }" },
+            Src { path: "top_tests.blood", text: "namespace top;\ntest \"top\" { assert true }" },
+            Src { path: "a/package.blood", text: "Package { name: \"a\" }" },
+        ])
+        assert p.wrong.len() == wrong
+    }
+}
+
+test "blood: a workspace names its packages by folder or by pattern" {
+    assert blood_members("// \"no\"\nWorkspace {\n    default: \"no\",\n    members: [\"a\", // \"no\"\n        \"./b/\"],\n    grants: [\"no\"]\n}\n") == ["a", "./b/"]
+    for (said, dir, is_one) in [
+        ("a", "a", true), ("./a", "a", true), ("a/", "a", true), ("a", "a/b", false), ("a", "b", false), (".", ".", true), ("./", ".", true),
+        ("*", "a", true), ("./*", "a", true), ("*", "a/b", false), ("*", ".", false), ("*", ".a", false),
+        ("p/*", "p/a", true), ("p/*", "p", false), ("p/*", "p/a/b", false), ("p/*", "pa", false),
+        ("**", "a/b/c", true), ("**", "a/.b/c", false), ("p/**", "p/a/b", true), ("p/**", "p", false), ("p/**", "q/a", false),
+    ] { assert is_member([said.clone()], dir) == is_one }
+}
+
 test "tla+: a model beside the module can define what a configuration needs" {
     let p = plan_of([
         Src { path: "X.tla", text: "EXTENDS Naturals\nCONSTANT Limit\nInit == x = 0\nNext == x\n" },
