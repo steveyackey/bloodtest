@@ -2490,9 +2490,10 @@ fn blood_packs(nodes: Vec<Node>, man: Map<str, str>, rules: Vec<Rule>, all: Vec<
         // Blood is told a folder, from the workspace's or from where a rule has its tests start.
         // One that the workspace does not name is only known in its own folder.
         let space = nearest(k.dir, spaces) ?? k.dir.clone()
-        let inside = space == k.dir || (man.get(in_dir(space, "workspace.blood")) ?? "").contains("\"${below(k.dir, space)}\"")
+        let named = is_member(blood_members(man.get(in_dir(space, "workspace.blood")) ?? ""), if space == k.dir { "." } else { below(k.dir, space).clone() })
+        let inside = space == k.dir || named
         // One without tests that no workspace names may be there to be broken.
-        if !tested[a] && !(inside && spaces.contains(space)) { continue }
+        if !tested[a] && !named { continue }
         let start = starts_in(rules, k.dir)
         // Elsewhere Blood would not find the workspace.
         let base = if !inside { k.dir.clone() } else if start is .Some(s) { if fits_start(nodes, s, space) { s } else { space } } else { space }
@@ -2520,6 +2521,54 @@ fn blood_packs(nodes: Vec<Node>, man: Map<str, str>, rules: Vec<Rule>, all: Vec<
         }
     }
     for r in rules { if r.act == .Runs && !all.any({ k => in_files(r.files, in_dir(k.dir, "package.blood")) && fits_start(nodes, r.to, nearest(k.dir, spaces) ?? k.dir) }) { p.idle.push(r.text.clone()) } }
+}
+
+/// What a workspace.blood has in its list `members`.
+fn blood_members(text: str) -> Vec<str> {
+    let d = std.bytes.of_str(text)
+    let out: Vec<str> = []
+    let named = false
+    let open = false
+    let i: u64 = 0
+    while i < d.len() {
+        let c = d[i]
+        if c == '/' && at(d, i + 1) == '/' {
+            i = std.bytes.find_byte(d, i, d.len(), '\n')
+            continue
+        }
+        if c == '"' {
+            let end = std.bytes.find_byte(d, i + 1, d.len(), '"')
+            if open { out.push(std.text.from_utf8_lossy(d[i + 1..end])) }
+            i = end + 1
+            continue
+        }
+        if open && c == ']' { return out }
+        if named && c == '[' { open = true }
+        if is_word(c) {
+            let end = i
+            while end < d.len() && is_word(d[end]) { end += 1 }
+            if !open { named = text[i..end] == "members" }
+            i = end
+            continue
+        }
+        i += 1
+    }
+    out
+}
+
+/// Whether the list names this folder, by itself or with `x/*`, one level, or `x/**`, all. Like Blood, those
+/// two pass over folders with a dot in front.
+fn is_member(members: Vec<str>, dir: str) -> bool {
+    members.any { said =>
+        let m = if said.starts_with("./") { said[2..said.len()].clone() } else { said.clone() }
+        if m.ends_with("/") { m = m[0..m.len() - 1].clone() }
+        let deep = m == "**" || m.ends_with("/**")
+        if !deep && m != "*" && !m.ends_with("/*") { m == dir } else {
+            let above = if deep { m[0..m.len() - 2].clone() } else { m[0..m.len() - 1].clone() }
+            let rest = if dir != "." && dir.starts_with(above) { dir[above.len()..dir.len()].clone() } else { "" }
+            !rest.is_empty() && (deep || !rest.contains("/")) && !rest.split("/").any({ x => x.starts_with(".") })
+        }
+    }
 }
 
 /// Whether tests of a workspace can start in a folder: one that is there, and not outside.

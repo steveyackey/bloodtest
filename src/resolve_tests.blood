@@ -517,6 +517,16 @@ test "blood: a package without tests is checked if a workspace names it" {
     assert all.len() == 1 && all[0].units.len() == 3
 }
 
+test "blood: a workspace names its packages by folder or by pattern" {
+    assert blood_members("// \"no\"\nWorkspace {\n    default: \"no\",\n    members: [\"a\", // \"no\"\n        \"./b/\"],\n    grants: [\"no\"]\n}\n") == ["a", "./b/"]
+    for (said, dir, is_one) in [
+        ("a", "a", true), ("./a", "a", true), ("a/", "a", true), ("a", "a/b", false), ("a", "b", false), (".", ".", true),
+        ("*", "a", true), ("./*", "a", true), ("*", "a/b", false), ("*", ".", false), ("*", ".a", false),
+        ("p/*", "p/a", true), ("p/*", "p", false), ("p/*", "p/a/b", false), ("p/*", "pa", false),
+        ("**", "a/b/c", true), ("**", "a/.b/c", false), ("p/**", "p/a/b", true), ("p/**", "p", false), ("p/**", "q/a", false),
+    ] { assert is_member([said.clone()], dir) == is_one }
+}
+
 test "tla+: a model beside the module can define what a configuration needs" {
     let p = plan_of([
         Src { path: "X.tla", text: "EXTENDS Naturals\nCONSTANT Limit\nInit == x = 0\nNext == x\n" },

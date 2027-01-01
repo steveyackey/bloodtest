@@ -81,6 +81,12 @@ run; has "beside a broken package the others are tested" '^1 passed, 1 failed'
 run calm; has "and what was not asked for does not count" '0 to run'
 echo 'pub fn five() -> u32 { 5 }' >>calm/lib.blood
 run calm; has "nor does it stand in the way" '^1 passed, 0 failed'
+has "but it is said" 'errors in packages that do not run now'
+git checkout -q . && printf 'Workspace {\n    // "side" comes later\n    members: ["swap", "calm", "more"]\n}\n' >workspace.blood
+run list; hasnt "a name in a comment is no member" 'side'
+printf 'Workspace {\n    members: ["swap", "./*"]\n}\n' >workspace.blood
+printf 'fn unused() -> u32 { "x" }\n' >>side/lib.blood
+run; has "a pattern names packages too" 'failed: blood check side'
 git reset -q --hard HEAD~1 && rm -rf main side
 run
 

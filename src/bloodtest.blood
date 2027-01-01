@@ -824,6 +824,7 @@ fn run(move w: World, ask: Ask) -> u8 needs { std.os.Libc, Kernel, Vars, std.sys
             Verdict { passed: [], failed: [] }
         } }
         if v.warm { old = true }
+        if v.passed.len() == b.units.len() && !v.said.is_empty() { t.w.notes.push("the workspace has errors in packages that do not run now: `blood check` in ${start_dir(root, b)} says where") }
         // A package that does not compile is not tested; of one that does its tests tell the rest.
         blood = [t.clone() for t in blood if !b.units.contains(t.units[0]) || v.passed.contains(t.units[0])]
         b.units = [i for i in b.units if units[i].runner == .BloodCheck || !v.passed.contains(i)]

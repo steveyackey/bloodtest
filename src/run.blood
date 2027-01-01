@@ -845,9 +845,12 @@ fn blood_checks(how: How, units: Vec<Unit>, all: Vec<u64>, store: str) -> Verdic
     let v = blood_once(how, units[all[0]], all[0], store, "check", [])?
     if !v.passed.is_empty() { return Verdict { passed: all.clone(), failed: [] } }
     if v.failed.is_empty() || blood_unopened(v.said) { return v }
-    v.failed = [i for i in all if blood_blames(v.said, units[i].name)]
+    // Blood names files from the workspace on, and units go from the repository on.
+    let same = how.man.contains("workspace.blood")
+    v.failed = [i for i in all if same && blood_blames(v.said, units[i].name)]
     // One error can hide others, and it can be in a package that nobody asked for.
     let rest = [i for i in all if !v.failed.contains(i)]
+    let said = v.said.clone()
     if v.failed.is_empty() { v.said = "" }
     if rest.is_empty() { return v }
     let part = "$store.part"
@@ -861,6 +864,8 @@ fn blood_checks(how: How, units: Vec<Unit>, all: Vec<u64>, store: str) -> Verdic
     if no_room(how.kept, how.stores, how.floor) { std.sys.Fs.remove_tree(part) ?? () }
     v.join(more)
     v.warm = warm
+    // Nobody chosen is to blame: the caller says that something is.
+    if v.passed.len() == all.len() { v.said = said }
     v
 }
 
