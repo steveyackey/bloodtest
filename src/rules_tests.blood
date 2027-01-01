@@ -23,10 +23,10 @@ test "where tests start, and which are not run, are rules too" {
         Src { path: "old/c/package.blood", text: "Package { name: \"c\" }" },
         Src { path: "old/c/c_tests.blood", text: "namespace c\ntest \"x\" { }" },
         Src { path: "looks/one.txt", text: "1" },
-        Src { path: "bloodtest.rules", text: "runs {src,bench}/** -> src\nskip old/**\nskip gone/**\nruns gone/** -> src\ndata looks/** -> src/**" },
+        Src { path: "bloodtest.rules", text: "runs {src,bench}/** -> src\nskip old/c/**\nskip gone/**\nruns gone/** -> src\ndata looks/** -> src/**" },
     ])
     assert [("${u.dir} ${u.target}", u.name.clone()) for u in p.units] == [("src ../bench/b", "bench/b"), ("src a", "src/a")]
-    assert p.idle == ["runs gone/** -> src", "skip gone/**"] && p.spared == [("skip old/**", 1)]
+    assert p.idle == ["runs gone/** -> src", "skip gone/**"] && p.spared == [("skip old/c/**", 1)]
     // It starts in src/, so that is where its path leads from.
     assert p.graph.index.contains("text of looks/one.txt")
 }

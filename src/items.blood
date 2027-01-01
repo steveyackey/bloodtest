@@ -1,0 +1,436 @@
+namespace bloodtest;
+
+// Which functions, types and constants of other packages the tests of a package of Blood can reach.
+// Blood compiles for a test only what that leads to, and there are no imports: whatever is used is
+// called by its name. So a change to a function is of no matter to a package in which nothing leads to
+// that name. In doubt about one name all that could be meant counts; in doubt about a file, all files do.
+
+/// One definition of a file. Written `kind;namespace;owner;name;hash;says`, where `says` are the names
+/// in it with what stands before their dot: `f` for a bare one, `a.f`, and `.f` behind anything else.
+struct Item { file: u64, pack: u64, kind: str, space: str, owner: str, name: str, hash: str, says: Vec<u64> }
+
+/// Words that begin a definition, and those that may stand before them.
+const KINDS: [str; 13] = ["fn", "const", "struct", "enum", "impl", "layer", "service", "bundle", "trait", "type", "test", "let", "static"]
+const BEFORE: [str; 6] = ["pub", "priv", "extern", "linear", "unique", "shareable"]
+/// Words with which a definition goes on in a new line.
+const GOES_ON: [str; 9] = ["needs", "fails", "requires", "ensures", "where", "else", "from", "catch", "for"]
+/// Signs after which it does.
+const OPEN_ENDED: str = "=|&+-*/,.:?!%^"
+/// Notes on a definition that change nothing of who reaches it. One with another counts for all: what is
+/// called from C has such a one, and nobody in Blood says its name.
+const PLAIN_NOTES: [str; 9] = ["budget", "cold", "derive", "deriver", "indirect", "inline", "overflow", "repr", "target"]
+/// Words that cannot be the name of a definition. Those of types can: `u16(d, 4)` may be a function.
+const NO_NAMES: [str; 19] = ["let", "if", "else", "match", "for", "in", "while", "loop", "return", "break", "continue", "fn", "pub", "mut", "move", "is", "true", "false", "const"]
+const TYPES: [str; 6] = ["struct", "enum", "type", "trait", "service", "bundle"]
+
+fn among(all: [str], word: str) -> bool {
+    for w in all { if w == word { return true } }
+    false
+}
+
+fn begins_word(b: u8) -> bool { is_word(b) && !(b >= '0' && b <= '9') }
+
+fn blank(b: u8) -> bool { b == ' ' || b == '\n' }
+
+fn word_end(d: [u8], from: u64) -> u64 {
+    let i = from
+    while i < d.len() && is_word(d[i]) { i += 1 }
+    i
+}
+
+/// A path of names with dots from `i`, and where it ends.
+fn path_at(d: [u8], i: u64) -> (Vec<str>, u64) {
+    let out: Vec<str> = []
+    let at_ = i
+    loop {
+        if at(d, at_) == 'r' && at(d, at_ + 1) == '#' { at_ += 2 }
+        if at_ >= d.len() || !begins_word(d[at_]) { break }
+        let e = word_end(d, at_)
+        out.push(text(d[at_..e]))
+        at_ = e
+        if at(d, at_) != '.' { break }
+        at_ += 1
+    }
+    (out, at_)
+}
+
+/// Behind what is between angle brackets, if `i` is at one.
+fn past_angles(d: [u8], i: u64) -> u64 {
+    if at(d, i) != '<' { return i }
+    let depth: u64 = 0
+    let j = i
+    while j < d.len() {
+        if d[j] == '<' { depth += 1 }
+        if d[j] == '>' && d[j - 1] != '-' {
+            depth -= 1
+            if depth == 0 { return j + 1 }
+        }
+        j += 1
+    }
+    i
+}
+
+fn past_blanks(d: [u8], i: u64) -> u64 {
+    let j = i
+    while j < d.len() && blank(d[j]) { j += 1 }
+    j
+}
+
+/// Whose an `impl` is, from behind that word: the type behind `for`, or the one that stands alone.
+/// Nothing if that has no name.
+fn impl_owner(d: [u8], from: u64) -> str {
+    let i = past_blanks(d, past_angles(d, from))
+    let (one, after) = path_at(d, i)
+    i = past_blanks(d, past_angles(d, after))
+    if !word_at(d, i, "for") { return if one.is_empty() || at(d, i) != '{' { "" } else { one[one.len() - 1].clone() } }
+    let (two, _) = path_at(d, past_blanks(d, i + 3))
+    if two.is_empty() { "" } else { two[two.len() - 1].clone() }
+}
+
+/// The names between two places, with what stands before their dot.
+fn names_in(d: [u8], from: u64, to: u64, mut out: Set<str>) -> Option<()> {
+    let i = from
+    while i < to {
+        let c = d[i]
+        if c == '\'' {
+            i = string_end(.Blood, d, i)?
+            continue
+        }
+        if c == '"' {
+            let end = string_end(.Blood, d, i)?
+            let h = i
+            while h > from && d[h - 1] == '#' { h -= 1 }
+            let raw = h > from && d[h - 1] == 'r' && (h < from + 2 || !is_word(d[h - 2]) || d[h - 2] == 'b' || d[h - 2] == 'c')
+            let j = i + 1
+            while !raw && j < end {
+                if d[j] == '\\' {
+                    j += 2
+                    continue
+                }
+                if d[j] == '$' {
+                    if at(d, j + 1) == '$' {
+                        j += 2
+                        continue
+                    }
+                    if at(d, j + 1) == '{' {
+                        let close = hole_end(.Blood, d, j + 2)?
+                        names_in(d, j + 2, close - 1, mut out)?
+                        j = close
+                        continue
+                    }
+                    let e = word_end(d, j + 1)
+                    if e > j + 1 { out.insert(text(d[j + 1..e])) }
+                    j = e
+                    continue
+                }
+                j += 1
+            }
+            i = end
+            continue
+        }
+        if !is_word(c) {
+            i += 1
+            continue
+        }
+        let e = word_end(d, i)
+        let quoted = false
+        // `r#type` is the name `type`.
+        if e == i + 1 && c == 'r' && at(d, e) == '#' && begins_word(at(d, e + 1)) {
+            quoted = true
+            i = e + 1
+            e = word_end(d, i)
+        } else if !begins_word(c) {
+            i = e
+            continue
+        }
+        let word = text(d[i..e])
+        let k = if i >= from + 2 && d[i - 1] == '#' { i - 2 } else { i }
+        while k > from && blank(d[k - 1]) { k -= 1 }
+        // Behind `..` stands the end of a range.
+        let dotted = k > from && d[k - 1] == '.' && !(k > from + 1 && d[k - 2] == '.')
+        if dotted {
+            k -= 1
+            while k > from && blank(d[k - 1]) { k -= 1 }
+            let s = k
+            while s > from && is_word(d[s - 1]) { s -= 1 }
+            out.insert(if s < k && begins_word(d[s]) { "${text(d[s..k])}.$word" } else { ".$word" })
+        } else if quoted || !among(NO_NAMES, word) { out.insert(word) }
+        i = e
+    }
+    .Some(())
+}
+
+/// What a file of Blood defines, from its code without comments; no line at all when that is not certain.
+pub fn items_of(d: [u8]) -> Vec<str> {
+    let all = try_items(d) ?? return []
+    if all.is_empty() { all.push("none;;;;;") }
+    all
+}
+
+struct Open { at: u64, kind: str, space: str, owner: str, name: str }
+
+fn try_items(d: [u8]) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    // Of each namespace what its tests say, as one.
+    let tests: Map<str, Set<str>> = Map.new()
+    let space = ""
+    let open: Option<Open> = .None
+    let depth: u64 = 0
+    let i: u64 = 0
+    // Where the notes before a definition begin, and whether one of them is not plain.
+    let noted: Option<u64> = .None
+    let odd = false
+    while i <= d.len() {
+        i = past_blanks(d, i)
+        let last: u8 = if i == 0 { ';' } else if d[i - 1] == '\n' { '\n' } else { at(d, if blank(d[i - 1]) && i > 1 { i - 2 } else { i - 1 }) }
+        let fresh = depth == 0 && (i == d.len() || last == '\n' || last == ';' || last == '}' || noted is .Some(_))
+        if fresh && at(d, i) == '@' {
+            if noted is .None { noted = .Some(i) }
+            let (name, e) = path_at(d, i + 1)
+            if name.len() != 1 || !among(PLAIN_NOTES, name[0]) { odd = true }
+            i = e
+            if at(d, i) == '(' { i = past_closing(d, i)? }
+            continue
+        }
+        if fresh && (i == d.len() || begins_word(d[i])) {
+            let j = i
+            let e = word_end(d, j)
+            while among(BEFORE, text(d[j..e])) {
+                j = past_blanks(d, e)
+                e = word_end(d, j)
+            }
+            let kind = text(d[j..e])
+            let begins = if kind == "test" { at(d, past_blanks(d, e)) == '"' } else if kind == "impl" { true } else if kind == "namespace" { j == i } else { among(KINDS, kind) && begins_word(at(d, past_blanks(d, e))) }
+            if begins || i == d.len() {
+                if open is .Some(o) {
+                    let end = noted ?? i
+                    let says: Set<str> = Set.new()
+                    names_in(d, o.at, end, mut says)?
+                    if o.kind.ends_with("test") {
+                        let held = tests.remove(o.space) ?? Set.new()
+                        for s in says.items_view() { held.insert(s.clone()) }
+                        tests.insert(o.space.clone(), move held)
+                    } else { out.push(item_line(o, hash_of(std.bytes.trim_ascii_end(d[o.at..end])), says)) }
+                }
+                open = .None
+                if i == d.len() { break }
+                if kind == "namespace" {
+                    if noted is .Some(_) { return .None }
+                    let (path, after) = path_at(d, past_blanks(d, e))
+                    space = std.text.join(path, ".")
+                    i = after
+                    continue
+                }
+                let (path, _) = path_at(d, past_blanks(d, e))
+                let name = if path.is_empty() { "" } else { path[path.len() - 1].clone() }
+                let owner = if kind == "impl" { impl_owner(d, e) } else if path.len() > 1 { path[path.len() - 2].clone() } else { "" }
+                open = .Some(Open { at: noted ?? i, kind: if odd { "!$kind" } else { kind.clone() }, space: space.clone(), owner, name: if kind == "impl" { "" } else { name } })
+                noted = .None
+                odd = false
+                i = e
+                continue
+            }
+            // Something that is not known here.
+            if noted is .Some(_) || j != i || open is .None { return .None }
+            if last == '\n' && !among(GOES_ON, kind) && i >= 2 && !OPEN_ENDED.contains(text(d[i - 2..i - 1])) { return .None }
+            i = e
+            continue
+        }
+        if i >= d.len() { break }
+        if open is .None && at(d, i) != ';' { return .None }
+        let c = d[i]
+        if c == '"' || c == '\'' {
+            i = string_end(.Blood, d, i)?
+            continue
+        }
+        if c == '(' || c == '[' || c == '{' { depth += 1 }
+        if c == ')' || c == ']' || c == '}' {
+            if depth == 0 { return .None }
+            depth -= 1
+        }
+        i = if is_word(c) { word_end(d, i) } else { i + 1 }
+    }
+    if depth != 0 { return .None }
+    for s in tests.keys_view() { out.push(item_line(Open { at: 0, kind: "test", space: s.clone(), owner: "", name: "" }, "", tests.get(s) ?? Set.new())) }
+    .Some(out)
+}
+
+fn item_line(o: Open, hash: str, says: Set<str>) -> str {
+    let all: Vec<str> = [s.clone() for s in says.items_view()]
+    all.sort_unstable()
+    "${o.kind};${o.space};${o.owner};${o.name};$hash;${std.text.join(all, ",")}"
+}
+
+/// Behind the bracket that closes the one at `i`.
+fn past_closing(d: [u8], i: u64) -> Option<u64> {
+    let depth: u64 = 0
+    let j = i
+    while j < d.len() {
+        let c = d[j]
+        if c == '"' || c == '\'' {
+            j = string_end(.Blood, d, j)?
+            continue
+        }
+        if c == '(' || c == '[' || c == '{' { depth += 1 }
+        if c == ')' || c == ']' || c == '}' {
+            depth -= 1
+            if depth == 0 { return .Some(j + 1) }
+        }
+        j += 1
+    }
+    .None
+}
+
+/// What the packages of a repository define, and who leads to what.
+pub struct Shelf {
+    items: Vec<Item>
+    /// The names in all of them, each once with the place it is said in, and what it can mean there.
+    says: Vec<Said>
+    /// Of each package the numbers of its items.
+    of: Vec<Vec<u64>>
+    /// Packages with a file that is not understood.
+    unsure: Vec<bool>
+    /// The names of types as numbers.
+    types: Map<str, u64>
+    /// Of each item that is a type its number, and of each that belongs to one that of the other.
+    is_type: Vec<u64>
+    of_type: Vec<u64>
+}
+
+/// `by`: the type whose name stands before the dot, if one has it. `plain` are items that the name alone
+/// leads to, `held` those that belong to a type, which has to be reached as well.
+struct Said { by: u64, plain: Vec<u64>, held: Vec<u64> }
+
+const NO_TYPE: u64 = std.u64.MAX
+
+fn bare_kind(kind: str) -> str { if kind.starts_with("!") { kind[1..kind.len()].clone() } else { kind.clone() } }
+
+/// `packs`: of each package the files, by their numbers.
+pub fn Shelf.of(nodes: Vec<Node>, packs: Vec<Vec<u64>>) -> Shelf {
+    let s = Shelf { items: [], says: [], of: [], unsure: [], types: Map.new(), is_type: [], of_type: [] }
+    // A name in a namespace, as a number.
+    let known: Map<str, u64> = Map.new()
+    let said: Vec<(str, str, str)> = []
+    for k in 0..packs.len() {
+        let mine: Vec<u64> = []
+        let unsure = false
+        for f in packs[k] {
+            if nodes[f].facts.defs.is_empty() { unsure = true }
+            for line in nodes[f].facts.defs {
+                let p = line.split(";")
+                let says: Vec<u64> = []
+                for w in p[5].split(",") {
+                    if w.is_empty() { continue }
+                    // Only a bare name depends on where it is said.
+                    let dot = w.find(".") ?? w.len()
+                    let key = if dot == w.len() { "${p[1]} $w" } else { w.clone() }
+                    if known.get_cloned(key) is .Some(n) {
+                        says.push(n)
+                        continue
+                    }
+                    let n = said.len()
+                    known.insert(key, n)
+                    said.push(if dot < w.len() { (w[0..dot].clone(), w[dot + 1..w.len()].clone(), "") } else { ("", w.clone(), p[1].clone()) })
+                    says.push(n)
+                }
+                mine.push(s.items.len())
+                s.items.push(Item { file: f, pack: k, kind: p[0].clone(), space: p[1].clone(), owner: p[2].clone(), name: p[3].clone(), hash: p[4].clone(), says })
+            }
+        }
+        s.of.push(mine)
+        s.unsure.push(unsure)
+    }
+    for x in s.items { if among(TYPES, bare_kind(x.kind)) && !s.types.contains(x.name) { s.types.insert(x.name.clone(), s.types.len()) } }
+    let plain: Map<str, Vec<u64>> = Map.new()
+    let held: Map<str, Vec<u64>> = Map.new()
+    for i in 0..s.items.len() {
+        let x = s.items[i].clone()
+        s.is_type.push(if among(TYPES, bare_kind(x.kind)) { s.types.get(x.name) ?? NO_TYPE } else { NO_TYPE })
+        s.of_type.push(if x.owner.is_empty() { NO_TYPE } else { s.types.get(x.owner) ?? NO_TYPE })
+        if x.name.is_empty() { continue }
+        if x.owner.is_empty() { hold(mut plain, x.name, i) } else { hold(mut held, x.name, i) }
+    }
+    for (by, name, space) in said {
+        let fits = [i for i in plain.get_cloned(name) ?? [] if if by.is_empty() && space != "" { s.items[i].space == space } else { !by.is_empty() && last_part_of(s.items[i].space) == by }]
+        s.says.push(Said { by: s.types.get(by) ?? NO_TYPE, plain: fits, held: held.get_cloned(name) ?? [] })
+    }
+    s
+}
+
+fn last_part_of(name: str) -> str { name[(name.rfind(".") ?? { return name.clone() }) + 1..name.len()].clone() }
+
+/// One walk from a package.
+struct Reach { got: Vec<bool>, next: Vec<u64>, met: Vec<bool>, here: Vec<bool>, have: Vec<bool>, waiting: Vec<Vec<u64>> }
+
+fn Reach.add(mut r: Reach, i: u64) {
+    if r.got[i] { return }
+    r.got[i] = true
+    r.next.push(i)
+}
+
+/// An item that belongs to a type: once that is reached.
+fn Reach.try_add(mut r: Reach, i: u64, of: u64) { if of == NO_TYPE || !r.here[of] || r.have[of] { r.add(i) } else { r.waiting[of].push(i) } }
+
+/// What the package `from` can reach in the packages `libs`, by their numbers: for each of their files that
+/// it has to do with a hash of that. `.None` when that is not certain.
+pub fn Shelf.reached(s: Shelf, nodes: Vec<Node>, from: u64, libs: Vec<u64>) -> Option<Vec<(u64, str)>> {
+    if s.unsure[from] || libs.any({ k => s.unsure[k] }) { return .None }
+    let n = s.items.len()
+    let t = s.types.len()
+    let r = Reach { got: Vec.filled(n, false), next: [], met: Vec.filled(s.says.len(), false), here: Vec.filled(t, false), have: Vec.filled(t, false), waiting: [] }
+    for _ in 0..t { r.waiting.push([]) }
+    let lib: Vec<bool> = Vec.filled(n, false)
+    // Types of which others can be told apart by their name: an alias is another name for one.
+    let strict: Vec<bool> = Vec.filled(t, false)
+    for k in libs { for i in s.of[k] {
+        if s.items[i].kind.ends_with("test") || test_name(nodes[s.items[i].file].path, .Blood) { continue }
+        lib[i] = true
+        let of = s.is_type[i]
+        if of != NO_TYPE {
+            r.here[of] = true
+            if !s.items[i].kind.ends_with("type") { strict[of] = true }
+        }
+    } }
+    for k in libs { for i in s.of[k] { if lib[i] && s.items[i].kind.ends_with("type") { strict[s.is_type[i]] = false } } }
+    for k in libs {
+        for i in s.of[k] {
+            if !lib[i] { continue }
+            let kind = s.items[i].kind
+            if kind.starts_with("!") { r.add(i) }
+            // Nobody has to say the name of these.
+            if kind.ends_with("impl") || (kind.ends_with("layer") && s.of_type[i] != NO_TYPE) { r.try_add(i, s.of_type[i]) }
+        }
+    }
+    for i in s.of[from] { r.next.push(i) }
+    while r.next.len() > 0 {
+        let i = r.next.pop() ?? break
+        if lib[i] && s.is_type[i] != NO_TYPE && !r.have[s.is_type[i]] {
+            let of = s.is_type[i]
+            r.have[of] = true
+            let due = r.waiting[of].clone()
+            for w in due { r.add(w) }
+        }
+        for m in s.items[i].says {
+            if r.met[m] { continue }
+            r.met[m] = true
+            for j in s.says[m].plain { if lib[j] { r.add(j) } }
+            let by = s.says[m].by
+            for j in s.says[m].held { if lib[j] && !(by != NO_TYPE && strict[by] && s.of_type[j] != by) { r.try_add(j, s.of_type[j]) } }
+        }
+    }
+    let out: Vec<(u64, str)> = []
+    for k in libs {
+        let lines: Vec<str> = []
+        for a in 0..s.of[k].len() {
+            let i = s.of[k][a]
+            if r.got[i] { lines.push("${s.items[i].space} ${s.items[i].hash}") }
+            let file = s.items[i].file
+            if (a + 1 == s.of[k].len() || s.items[s.of[k][a + 1]].file != file) && !lines.is_empty() {
+                lines.sort_unstable()
+                out.push((file, hash_of(std.bytes.of_str(std.text.join(lines, "\n")))))
+                lines = []
+            }
+        }
+    }
+    .Some(out)
+}

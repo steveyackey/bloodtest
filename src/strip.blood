@@ -164,6 +164,25 @@ fn holed_end(lang: Lang, d: [u8], from: u64, stop: str, doubled: bool, lines: bo
     .None
 }
 
+/// The end of a string of Blood, in whose holes strings of their own may stand. It can go over lines.
+fn blood_end(d: [u8], from: u64, stop: str) -> Option<u64> {
+    let i = from
+    while i < d.len() {
+        let b = d[i]
+        if b == '\\' {
+            i += 2
+            continue
+        }
+        if d[i..d.len()].starts_with(stop) { return .Some(i + stop.len()) }
+        if b == '$' {
+            if at(d, i + 1) == '{' { i = hole_end(.Blood, d, i + 2)? } else { i += if at(d, i + 1) == '$' { 2 } else { 1 } }
+            continue
+        }
+        i += 1
+    }
+    .None
+}
+
 /// The end of a hole, from behind its bracket: code, and then perhaps how to write its value.
 fn hole_end(lang: Lang, d: [u8], from: u64) -> Option<u64> {
     let i = from
@@ -495,8 +514,8 @@ fn string_end(lang: Lang, d: [u8], i: u64) -> Option<u64> {
                 return until(d, i + 1, stop, false)
             }
             if lang == .Rust { return until(d, i + 1, "\"", true) }
-            if d[i..d.len()].starts_with("\"\"\"") { return holes_end(d, i + 3, "\"\"\"", true, true, true) }
-            holes_end(d, i + 1, "\"", true, false, true)
+            if d[i..d.len()].starts_with("\"\"\"") { return blood_end(d, i + 3, "\"\"\"") }
+            blood_end(d, i + 1, "\"")
         }
         .Lean | .Tla | .Data | .Inert => .None,
     }
