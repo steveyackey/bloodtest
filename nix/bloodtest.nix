@@ -115,7 +115,7 @@ let
     cp ${portable}/bin/bloodtest ${../LICENSE} .
     mv *LICENSE LICENSE
     chmod 755 bloodtest
-    test "$(./bloodtest --version)" = "bloodtest ${version}"
+    test "$(./bloodtest --version)" = "bloodtest ${version}" || { echo "the program of a release does not run"; exit 1; }
     ${lib.optionalString stdenv.hostPlatform.isLinux ''
       # It asks for no loader, which here would be one of Nix.
       ${stdenv.cc.bintools.bintools}/bin/readelf -lW bloodtest > headers

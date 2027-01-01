@@ -269,7 +269,7 @@ Before that, old commits of one large repository were put back under their later
 | `test/reach.sh` | .NET: test classes that reach only code that is as it was |
 | `test/reads.sh` | `bloodtest reads` |
 | `test/worktrees.sh` | ten worktrees that watch at once, two runs in one |
-| `nix flake check` | the package, `grow.sh`, `ci.sh`, `worktrees.sh` and `blood.sh`, on Linux too |
+| `nix flake check` | the package, the program of a release, `grow.sh`, `ci.sh`, `worktrees.sh` and `blood.sh`, on Linux too |
 
 Those with real tools need `nix develop` and the network.
 
